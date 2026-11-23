@@ -8,8 +8,11 @@
 package swagger
 
 import (
+	"bytes"
 	_ "embed"
 	"net/http"
+
+	"github.com/RealisLux/NeoDSE/internal/webasset"
 )
 
 //go:embed openapi.yaml
@@ -46,46 +49,14 @@ func RegisterRoutes(mux *http.ServeMux) {
 		}
 		http.Redirect(w, r, "/docs/", http.StatusTemporaryRedirect)
 	})
-	mux.HandleFunc("/docs/", swaggerUIHandler)
+	const policy = "default-src 'self'; connect-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+	mux.Handle("/docs/{$}", webasset.Handler(swaggerHTML, webasset.HTML, webasset.NoStore, policy))
+	mux.Handle("/docs/swagger-init.js", webasset.Handler(swaggerInitJS, webasset.JavaScript, webasset.NoStore, ""))
+	mux.Handle("/docs/swagger-ui.css", webasset.Handler(swaggerCSS, "text/css; charset=utf-8", webasset.CacheDay, ""))
+	mux.Handle("/docs/swagger-ui-bundle.js", webasset.Handler(swaggerBundleJS, webasset.JavaScript, webasset.CacheDay, ""))
+	notices := bytes.Join([][]byte{swaggerLicense, swaggerBundleNotices, swaggerSupplementalNotices}, []byte("\n\n"))
+	mux.Handle("/docs/swagger-ui-bundle.js.LICENSE.txt", webasset.Handler(notices, "text/plain; charset=utf-8", webasset.CacheDay, ""))
 	mux.HandleFunc("/openapi.yaml", openAPIHandler)
-}
-
-// swaggerUIHandler serves only pinned local documentation assets with strict methods.
-func swaggerUIHandler(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		http.NotFound(w, r)
-		return
-	}
-
-	switch r.URL.Path {
-	case "/docs/":
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.Header().Set("Cache-Control", "no-store")
-		w.Header().Set("Content-Security-Policy", "default-src 'self'; connect-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
-		_, _ = w.Write(swaggerHTML)
-	case "/docs/swagger-init.js":
-		w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
-		w.Header().Set("Cache-Control", "no-store")
-		_, _ = w.Write(swaggerInitJS)
-	case "/docs/swagger-ui.css":
-		w.Header().Set("Content-Type", "text/css; charset=utf-8")
-		w.Header().Set("Cache-Control", "public, max-age=86400")
-		_, _ = w.Write(swaggerCSS)
-	case "/docs/swagger-ui-bundle.js":
-		w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
-		w.Header().Set("Cache-Control", "public, max-age=86400")
-		_, _ = w.Write(swaggerBundleJS)
-	case "/docs/swagger-ui-bundle.js.LICENSE.txt":
-		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		w.Header().Set("Cache-Control", "public, max-age=86400")
-		_, _ = w.Write(swaggerLicense)
-		_, _ = w.Write([]byte("\n\n"))
-		_, _ = w.Write(swaggerBundleNotices)
-		_, _ = w.Write([]byte("\n\n"))
-		_, _ = w.Write(swaggerSupplementalNotices)
-	default:
-		http.NotFound(w, r)
-	}
 }
 
 // openAPIHandler serves the embedded contract without cache or remote validation.

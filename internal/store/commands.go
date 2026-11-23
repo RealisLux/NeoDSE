@@ -9,8 +9,6 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"errors"
-	"io"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -68,7 +66,7 @@ func (store *Store) CreateStateEvent(ctx context.Context, eventID, source, agent
 		return DesiredRecord{}, err
 	}
 	stamp := now.UTC().Format(time.RFC3339Nano)
-	if _, err = tx.ExecContext(ctx, `INSERT INTO command_events(event_id,source,created_at,updated_at) VALUES(?,?,?,?)`, eventID, source, stamp, stamp); err != nil {
+	if err := insertEvent(ctx, tx, eventID, source, stamp); err != nil {
 		return DesiredRecord{}, err
 	}
 	if _, err = tx.ExecContext(ctx, `INSERT INTO event_targets(event_id,agent_id,desired_generation,desired_revision) VALUES(?,?,?,?)`,
@@ -94,9 +92,21 @@ func (store *Store) CreateCommand(ctx context.Context, eventID, source string, t
 		return nil, err
 	}
 	defer tx.Rollback()
+	records, err := queueCommands(ctx, tx, eventID, source, targets, command, now, expiresAt)
+	if err != nil {
+		return nil, err
+	}
+	if err = tx.Commit(); err != nil {
+		return nil, err
+	}
+	return records, nil
+}
+
+// queueCommands records the event, its targets, and every outbox entry in the caller's transaction.
+func queueCommands(ctx context.Context, tx *sql.Tx, eventID, source string, targets []string, command instruction.Command, now, expiresAt time.Time) ([]PendingCommand, error) {
 	stamp := now.UTC().Format(time.RFC3339Nano)
 	expiry := expiresAt.UTC().Format(time.RFC3339Nano)
-	if _, err = tx.ExecContext(ctx, `INSERT INTO command_events(event_id,source,created_at,updated_at) VALUES(?,?,?,?)`, eventID, source, stamp, stamp); err != nil {
+	if err := insertEvent(ctx, tx, eventID, source, stamp); err != nil {
 		return nil, err
 	}
 	records := make([]PendingCommand, 0, len(targets))
@@ -105,18 +115,20 @@ func (store *Store) CreateCommand(ctx context.Context, eventID, source string, t
 		return nil, errorsInvalid("command payload cannot be stored")
 	}
 	for _, agentID := range targets {
-		if _, err = tx.ExecContext(ctx, `INSERT INTO event_targets(event_id,agent_id) VALUES(?,?)`, eventID, agentID); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO event_targets(event_id,agent_id) VALUES(?,?)`, eventID, agentID); err != nil {
 			return nil, err
 		}
-		if _, err = tx.ExecContext(ctx, `INSERT INTO pending_deliveries(event_id,agent_id,command_type,command_json,expires_at,created_at) VALUES(?,?,?,?,?,?)`, eventID, agentID, command.Type(), commandJSON, expiry, stamp); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO pending_deliveries(event_id,agent_id,command_type,command_json,expires_at,created_at) VALUES(?,?,?,?,?,?)`, eventID, agentID, command.Type(), commandJSON, expiry, stamp); err != nil {
 			return nil, err
 		}
 		records = append(records, PendingCommand{EventID: eventID, AgentID: agentID, Command: command, CreatedAt: now.UTC(), ExpiresAt: expiresAt.UTC()})
 	}
-	if err = tx.Commit(); err != nil {
-		return nil, err
-	}
 	return records, nil
+}
+
+func insertEvent(ctx context.Context, tx *sql.Tx, eventID, source, stamp string) error {
+	_, err := tx.ExecContext(ctx, `INSERT INTO command_events(event_id,source,created_at,updated_at) VALUES(?,?,?,?)`, eventID, source, stamp, stamp)
+	return err
 }
 
 // PendingCommands returns unexpired operations in stable delivery order.
@@ -145,9 +157,6 @@ func (store *Store) PendingCommands(ctx context.Context, agentID string, now tim
 		}
 		record.Command, err = decodeStoredCommand(instruction.CommandType(commandType), commandJSON)
 		if err != nil {
-			return nil, errorsInvalid("stored command is invalid")
-		}
-		if err := record.Command.Validate(); err != nil {
 			return nil, errorsInvalid("stored command is invalid")
 		}
 		if record.CreatedAt, err = time.Parse(time.RFC3339Nano, created); err != nil {
@@ -179,12 +188,7 @@ func decodeStoredCommand(commandType instruction.CommandType, payload string) (i
 		return instruction.Command{}, errorsInvalid("invalid command payload")
 	}
 	var command instruction.Command
-	decoder := json.NewDecoder(strings.NewReader(payload))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&command); err != nil || command.Type() != commandType {
-		return instruction.Command{}, errorsInvalid("invalid command payload")
-	}
-	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+	if err := json.Unmarshal([]byte(payload), &command); err != nil || command.Type() != commandType {
 		return instruction.Command{}, errorsInvalid("invalid command payload")
 	}
 	return command, nil
@@ -312,8 +316,13 @@ func validateReceipt(eventID string, receipt Receipt) error {
 // Event returns targets and receipts for one persisted operation.
 func (store *Store) Event(ctx context.Context, eventID string) (EventState, error) {
 	var state EventState
+	tx, err := store.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return state, mapSQLError(err)
+	}
+	defer tx.Rollback()
 	var created, updated string
-	err := store.db.QueryRowContext(ctx, `SELECT event_id,created_at,updated_at FROM command_events WHERE event_id=?`, eventID).Scan(&state.EventID, &created, &updated)
+	err = tx.QueryRowContext(ctx, `SELECT event_id,created_at,updated_at FROM command_events WHERE event_id=?`, eventID).Scan(&state.EventID, &created, &updated)
 	if err != nil {
 		return state, mapSQLError(err)
 	}
@@ -323,39 +332,23 @@ func (store *Store) Event(ctx context.Context, eventID string) (EventState, erro
 	if state.UpdatedAt, err = time.Parse(time.RFC3339Nano, updated); err != nil {
 		return state, err
 	}
-	state.Targets, err = store.eventTargets(ctx, eventID)
+	state.Receipts, err = eventReceipts(ctx, tx, eventID)
 	if err != nil {
 		return state, err
 	}
-	state.Receipts, err = store.eventReceipts(ctx, eventID)
+	state.Deliveries, err = readDeliveries(tx.QueryContext(ctx, selectDeliveries, eventID))
 	if err != nil {
 		return state, err
 	}
-	state.Deliveries, err = store.Deliveries(ctx, eventID)
-	return state, err
-}
-
-// eventTargets loads an event's authorized agent identifiers.
-func (store *Store) eventTargets(ctx context.Context, eventID string) ([]string, error) {
-	rows, err := store.db.QueryContext(ctx, `SELECT agent_id FROM event_targets WHERE event_id=? ORDER BY agent_id`, eventID)
-	if err != nil {
-		return nil, err
+	for _, delivery := range state.Deliveries {
+		state.Targets = append(state.Targets, delivery.AgentID)
 	}
-	defer rows.Close()
-	var targets []string
-	for rows.Next() {
-		var target string
-		if err := rows.Scan(&target); err != nil {
-			return nil, err
-		}
-		targets = append(targets, target)
-	}
-	return targets, rows.Err()
+	return state, tx.Commit()
 }
 
 // eventReceipts loads authenticated receipt history in insertion order.
-func (store *Store) eventReceipts(ctx context.Context, eventID string) ([]Receipt, error) {
-	rows, err := store.db.QueryContext(ctx, `SELECT agent_id,status,operation,error,details,value,reported_at FROM command_receipts WHERE event_id=? ORDER BY id`, eventID)
+func eventReceipts(ctx context.Context, tx *sql.Tx, eventID string) ([]Receipt, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT agent_id,status,operation,error,details,value,reported_at FROM command_receipts WHERE event_id=? ORDER BY id`, eventID)
 	if err != nil {
 		return nil, err
 	}
@@ -367,7 +360,6 @@ func (store *Store) eventReceipts(ctx context.Context, eventID string) ([]Receip
 		if err := rows.Scan(&receipt.AgentID, &receipt.Status, &receipt.Operation, &receipt.Error, &receipt.Details, &receipt.Value, &reportedAt); err != nil {
 			return nil, err
 		}
-		var err error
 		receipt.Timestamp, err = time.Parse(time.RFC3339Nano, reportedAt)
 		if err != nil {
 			return nil, err

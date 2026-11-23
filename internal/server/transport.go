@@ -8,7 +8,6 @@ package server
 import (
 	"context"
 	"crypto/hmac"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -24,6 +23,7 @@ import (
 	"time"
 
 	"github.com/RealisLux/NeoDSE/internal/config"
+	"github.com/RealisLux/NeoDSE/internal/identity"
 	"github.com/RealisLux/NeoDSE/internal/keyderivation"
 	"github.com/RealisLux/NeoDSE/internal/protocol"
 	"github.com/RealisLux/NeoDSE/internal/wire"
@@ -115,11 +115,7 @@ func (l *controllerLink) session(ctx context.Context) error {
 	u.Path = strings.TrimRight(u.Path, "/") + "/v1/controller"
 	ts := time.Now().UTC().Format(time.RFC3339)
 	mac := hmac.New(sha256.New, key)
-	nonceBytes := make([]byte, 32)
-	if _, err = rand.Read(nonceBytes); err != nil {
-		return err
-	}
-	nonce := hex.EncodeToString(nonceBytes)
+	nonce := identity.RandomHex(32)
 	_, _ = mac.Write([]byte("neodse/transport/v1\x00" + ts + "\x00" + nonce))
 	header := http.Header{"Authorization": []string{"NeoDSE " + ts + ":" + hex.EncodeToString(mac.Sum(nil))}}
 	header.Set("X-NeoDSE-Nonce", nonce)
@@ -144,17 +140,6 @@ func (l *controllerLink) session(ctx context.Context) error {
 	l.mu.Unlock()
 	l.s.clearSessions()
 	log.Printf("| Transport connected")
-	defer func() {
-		l.mu.Lock()
-		owned := l.conn == ws
-		if owned {
-			l.conn = nil
-		}
-		l.mu.Unlock()
-		if owned {
-			l.s.clearSessions()
-		}
-	}()
 	workCtx, cancel := context.WithCancel(ctx)
 	var group sync.WaitGroup
 	var queuedBytes atomic.Int64
@@ -170,7 +155,6 @@ func (l *controllerLink) session(ctx context.Context) error {
 		l.mu.Unlock()
 		l.s.clearSessions()
 		group.Wait()
-		l.s.clearSessions()
 	}()
 	for {
 		var f routedFrame
@@ -314,16 +298,8 @@ func (s *Server) handleHello(agentID, connectionID string, payload, psk, handsha
 	if err := s.helloReplay.AcceptScoped(agentID, hello.ClientNonce, timestamp, time.Now().UTC(), helloReplayPerAgent); err != nil {
 		return fmt.Errorf("hello freshness or replay check failed: %w", err)
 	}
-	serverNonceBytes := make([]byte, 32)
-	sessionIDBytes := make([]byte, 16)
-	if _, err = rand.Read(serverNonceBytes); err != nil {
-		return fmt.Errorf("generate server nonce: %w", err)
-	}
-	if _, err = rand.Read(sessionIDBytes); err != nil {
-		return fmt.Errorf("generate session ID: %w", err)
-	}
-	serverNonce := hex.EncodeToString(serverNonceBytes)
-	sessionID := hex.EncodeToString(sessionIDBytes)
+	serverNonce := identity.RandomHex(32)
+	sessionID := identity.RandomHex(16)
 	keys, err := keyderivation.DeriveSessionKeys(psk, agentID, hello.ClientNonce, serverNonce)
 	if err != nil {
 		return fmt.Errorf("derive session keys: %w", err)
@@ -332,11 +308,9 @@ func (s *Server) handleHello(agentID, connectionID string, payload, psk, handsha
 	welcome := protocol.Welcome{Protocol: protocol.Version, AgentID: agentID, ClientNonce: hello.ClientNonce, ServerNonce: serverNonce, SessionID: sessionID, Timestamp: time.Now().UTC().Format(time.RFC3339Nano)}
 	welcome.Signature, err = protocol.SignWelcome(welcome, handshakeKey)
 	if err != nil {
-		s.clearSession(agentID, session)
 		return fmt.Errorf("sign welcome message: %w", err)
 	}
 	if err := s.sendFrame(agentID, connectionID, "welcome", welcome); err != nil {
-		s.clearSession(agentID, session)
 		return fmt.Errorf("deliver welcome message: %w", err)
 	}
 	s.mu.Lock()
@@ -378,31 +352,35 @@ func (s *Server) sendFrame(agentID, connectionID, kind string, value any) error 
 
 // agentConnected removes stale authority before a transport connection performs a fresh handshake.
 func (s *Server) agentConnected(id string) {
-	s.closeDisplayRelays(id)
 	s.mu.Lock()
-	delete(s.sessions, id)
+	s.removeSessionLocked(id)
 	s.mu.Unlock()
 }
 
 // clearSessions revokes all agent authority when the controller transport link changes.
 func (s *Server) clearSessions() {
-	s.closeDisplayRelays("")
 	s.mu.Lock()
-	clear(s.sessions)
+	for id := range s.sessions {
+		s.removeSessionLocked(id)
+	}
 	s.mu.Unlock()
 }
 
 // clearSession removes a session only when it is still the caller's expected instance.
 func (s *Server) clearSession(agentID string, expected *agentSession) {
 	s.mu.Lock()
-	removed := false
 	if s.sessions[agentID] == expected {
-		delete(s.sessions, agentID)
-		removed = true
+		s.removeSessionLocked(agentID)
 	}
 	s.mu.Unlock()
-	if removed {
-		s.closeDisplayRelays(agentID)
+}
+
+// removeSessionLocked revokes authority and releases its viewer slot atomically.
+func (s *Server) removeSessionLocked(agentID string) {
+	delete(s.sessions, agentID)
+	if relay := s.displayRelays[agentID]; relay != nil {
+		delete(s.displayRelays, agentID)
+		relay.close()
 	}
 }
 

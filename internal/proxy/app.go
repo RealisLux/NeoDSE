@@ -13,7 +13,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"io"
 	"log"
 	"net"
 	"net/http"
@@ -25,6 +24,7 @@ import (
 	"github.com/RealisLux/NeoDSE/internal/config"
 	"github.com/RealisLux/NeoDSE/internal/netlimit"
 	"github.com/RealisLux/NeoDSE/internal/proxyauth"
+	"github.com/RealisLux/NeoDSE/internal/regularfile"
 )
 
 // Config is the strict explicit-proxy configuration contract.
@@ -130,34 +130,16 @@ func proxyRootCAs(path string) (*x509.CertPool, error) {
 
 // readTrustAnchor loads one bounded, trusted regular file without following its final path element.
 func readTrustAnchor(path string) ([]byte, error) {
-	// Reject FIFOs without waiting for a writer before inspecting the file type.
-	fd, err := syscall.Open(path, syscall.O_RDONLY|syscall.O_CLOEXEC|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
-	if err != nil {
-		return nil, err
-	}
-	file := os.NewFile(uintptr(fd), path)
-	defer file.Close()
-	info, err := file.Stat()
-	if err != nil {
-		return nil, err
-	}
-	if !info.Mode().IsRegular() {
-		return nil, errors.New("trust anchor is not a regular file")
-	}
-	if info.Mode().Perm()&0o022 != 0 {
-		return nil, errors.New("trust anchor is group or world writable")
-	}
-	if stat, ok := info.Sys().(*syscall.Stat_t); ok && stat.Uid != 0 && int(stat.Uid) != os.Geteuid() {
-		return nil, fmt.Errorf("trust anchor has unexpected owner uid %d", stat.Uid)
-	}
-	contents, err := io.ReadAll(io.LimitReader(file, 1<<20+1))
-	if err != nil {
-		return nil, err
-	}
-	if len(contents) > 1<<20 {
-		return nil, errors.New("trust anchor exceeds 1 MiB")
-	}
-	return contents, nil
+	return regularfile.Read(path, 1<<20, func(info os.FileInfo) error {
+		if info.Mode().Perm()&0o022 != 0 {
+			return errors.New("trust anchor is group or world writable")
+		}
+		stat, ok := info.Sys().(*syscall.Stat_t)
+		if !ok || stat.Uid != 0 && int(stat.Uid) != os.Geteuid() {
+			return errors.New("trust anchor must be owned by root or the current user")
+		}
+		return nil
+	})
 }
 
 // newBackendClient creates the short-deadline client used only for authorization decisions.

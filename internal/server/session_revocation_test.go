@@ -29,7 +29,7 @@ func TestCancelledCredentialLookupDoesNotRevokeSession(t *testing.T) {
 				s := testServerWithAgents(t, Config{}, map[string]string{"display": ""})
 				old := s.sessions["display"]
 				relay := &displayRelay{agentID: "display", streamID: "viewer", session: old, done: make(chan struct{})}
-				s.displayRelays[relay.streamID] = relay
+				s.displayRelays[relay.agentID] = relay
 				var ctx context.Context
 				var cancel context.CancelFunc
 				if failure == "cancelled" {

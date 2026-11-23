@@ -29,7 +29,7 @@ GOFLAGS ?= -trimpath -buildmode=pie -mod=readonly
 # Strip DWARF only. The Go symbol table lets binary-mode govulncheck attribute
 # findings to linked packages; without it, every symbol of a required module
 # with an advisory counts as reachable.
-GO_LDFLAGS := -w -X main.version=$(VERSION)
+GO_LDFLAGS := -w -X github.com/RealisLux/NeoDSE/internal/cli.Version=$(VERSION)
 UI_WARNING_FLAGS := -Wall -Wextra -Wformat=2 -Wformat-signedness -Werror -Wpedantic
 UI_HARDENING_CFLAGS := -fPIE -fstack-protector-strong -fno-common -D_FORTIFY_SOURCE=3
 UI_CFLAGS := -std=c17 -O2 -pipe $(UI_HARDENING_CFLAGS) $(UI_WARNING_FLAGS) \
@@ -51,21 +51,12 @@ all: build ui vnc-auth-helper
 
 build: agent server transport proxy
 
-agent:
-	mkdir -p "$(BUILD_DIR)"
-	CGO_ENABLED=0 go build $(GOFLAGS) -ldflags "$(GO_LDFLAGS)" -o "$(BUILD_DIR)/neodse-agent" ./cmd/neodse-agent
+.PHONY: vnc-auth
+vnc-auth-helper: vnc-auth
 
-server:
+agent server transport proxy vnc-auth:
 	mkdir -p "$(BUILD_DIR)"
-	CGO_ENABLED=0 go build $(GOFLAGS) -ldflags "$(GO_LDFLAGS)" -o "$(BUILD_DIR)/neodse-server" ./cmd/neodse-server
-
-transport:
-	mkdir -p "$(BUILD_DIR)"
-	CGO_ENABLED=0 go build $(GOFLAGS) -ldflags "$(GO_LDFLAGS)" -o "$(BUILD_DIR)/neodse-transport" ./cmd/neodse-transport
-
-proxy:
-	mkdir -p "$(BUILD_DIR)"
-	CGO_ENABLED=0 go build $(GOFLAGS) -ldflags "$(GO_LDFLAGS)" -o "$(BUILD_DIR)/neodse-proxy" ./cmd/neodse-proxy
+	CGO_ENABLED=0 go build $(GOFLAGS) -ldflags "$(GO_LDFLAGS)" -o "$(BUILD_DIR)/neodse-$@" ./cmd/neodse-$@
 
 .PHONY: verify-native-dependencies
 verify-native-dependencies:
@@ -77,10 +68,6 @@ ui: verify-native-dependencies
 		$(call system_cflags,gtk4 webkitgtk-6.0 json-glib-1.0) \
 		$$(pkg-config --libs gtk4 webkitgtk-6.0 json-glib-1.0) \
 		$(UI_LDFLAGS)
-
-vnc-auth-helper:
-	mkdir -p "$(BUILD_DIR)"
-	CGO_ENABLED=0 go build $(GOFLAGS) -ldflags "$(GO_LDFLAGS)" -o "$(BUILD_DIR)/neodse-vnc-auth" ./cmd/neodse-vnc-auth
 
 ui-test:
 	mkdir -p "$(BUILD_DIR)"

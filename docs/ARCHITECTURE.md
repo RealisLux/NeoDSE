@@ -294,7 +294,6 @@ For individual files, including nested assets and vendored files, run
 | `selinux/` | Enterprise Linux server policy and file contexts |
 | `sudoers/` | Narrow agent hardware and system-action privileges |
 | `systemd/` | Server, transport, proxy, agent, renderer and Weston service units |
-| `tools/` | Isolated Go tool graphs: `analysis/`, `security/`, `packaging/` and `sbom/`, each with `go.mod` and `go.sum` |
 | `udev/` | Display hotplug rule that starts the compositor when a monitor is connected after boot |
 | `ui/` | C renderer, browser policy, Unix IPC, overlays and native tests |
 
@@ -310,10 +309,12 @@ For individual files, including nested assets and vendored files, run
 | `internal/provisioning` | Atomic configuration and enrollment |
 | `internal/destination`, `internal/proxyauth` | Destination policy and the proxy's controller credential |
 | `internal/netlimit` | Shared total and per-source TCP connection admission before protocol parsing |
+| `internal/relay` | Bidirectional TCP forwarding and idle deadlines for the agent and proxy |
+| `internal/regularfile`, `internal/strictjson` | Checked file reads and single-value JSON decoding at service boundaries |
 | `internal/dashboard`, `internal/swagger` | Embedded web dashboard, JavaScript/browser tests, OpenAPI and vendored Swagger UI |
 | `internal/cec` | Linux HDMI-CEC control |
 | `internal/peercred` | Kernel-authenticated Unix socket peers of the unlock and VNC credential sockets |
-| `internal/brand`, `internal/cli`, `internal/logging` | Embedded branding, service startup and version reporting, and logging |
+| `internal/webasset`, `internal/cli`, `internal/logging` | Embedded web assets, service startup and version reporting, and logging |
 | `internal/wire` | Shared routing, authorization, display and VNC credential contracts and protocol limits |
 | `internal/quality` | Repository, packaging and release contract tests |
 

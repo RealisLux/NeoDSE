@@ -10,18 +10,17 @@ package transport
 import (
 	"context"
 	"crypto/hmac"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
-	"io"
 	"log"
+	"maps"
 	"net"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -32,6 +31,7 @@ import (
 	"github.com/RealisLux/NeoDSE/internal/keyderivation"
 	"github.com/RealisLux/NeoDSE/internal/netlimit"
 	"github.com/RealisLux/NeoDSE/internal/replay"
+	"github.com/RealisLux/NeoDSE/internal/strictjson"
 	"github.com/RealisLux/NeoDSE/internal/wire"
 	"github.com/gorilla/websocket"
 )
@@ -58,11 +58,7 @@ type routedFrame = wire.RoutedFrame
 
 type service struct {
 	queueBudget atomic.Int64
-	agentFrames atomic.Int64
-	frameInit   sync.Once
 	frameSlots  chan struct{}
-	helloFrames atomic.Int64
-	helloInit   sync.Once
 	helloSlots  chan struct{}
 	closing     bool
 	peers       map[*peer]struct{}
@@ -121,6 +117,20 @@ func (s *service) reserveAgent(id string, candidate *peer) (*peer, bool) {
 	return s.controller, true
 }
 
+func newService(psk []byte) *service {
+	return &service{
+		psk:        psk,
+		agents:     make(map[string]*peer),
+		authNonces: replay.New(wire.MaxClockSkew, 8192),
+		frameSlots: make(chan struct{}, maxConcurrentAgentFrames),
+		helloSlots: make(chan struct{}, maxConcurrentHandshakes),
+		upgrader: websocket.Upgrader{
+			HandshakeTimeout: 10 * time.Second,
+			CheckOrigin:      func(r *http.Request) bool { return r.Header.Get("Origin") == "" },
+		},
+	}
+}
+
 // Run loads configuration and serves until cancellation.
 func Run(ctx context.Context, args []string, _ string) error {
 	path := config.DefaultTransportPath
@@ -143,10 +153,7 @@ func Run(ctx context.Context, args []string, _ string) error {
 	if err != nil {
 		return fmt.Errorf("controller credential: %w", err)
 	}
-	s := &service{psk: psk, agents: make(map[string]*peer), authNonces: replay.New(wire.MaxClockSkew, 8192), upgrader: websocket.Upgrader{
-		HandshakeTimeout: 10 * time.Second,
-		CheckOrigin:      func(r *http.Request) bool { return r.Header.Get("Origin") == "" },
-	}}
+	s := newService(psk)
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
@@ -207,10 +214,7 @@ func (s *service) handleController(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	old := s.controller
 	s.controller = p
-	agents := make([]*peer, 0, len(s.agents))
-	for _, agent := range s.agents {
-		agents = append(agents, agent)
-	}
+	agents := slices.Collect(maps.Values(s.agents))
 	s.mu.Unlock()
 	if old != nil {
 		_ = old.conn.Close()
@@ -225,10 +229,7 @@ func (s *service) handleController(w http.ResponseWriter, r *http.Request) {
 		var agents []*peer
 		if s.controller == p {
 			s.controller = nil
-			agents = make([]*peer, 0, len(s.agents))
-			for _, agent := range s.agents {
-				agents = append(agents, agent)
-			}
+			agents = slices.Collect(maps.Values(s.agents))
 		}
 		s.mu.Unlock()
 		// An agent session is valid only while a controller owns the transport.
@@ -295,16 +296,11 @@ func (s *service) handleAgent(w http.ResponseWriter, r *http.Request) {
 	}
 	releasePending := sync.OnceFunc(func() { s.releasePendingSource(source) })
 	defer releasePending()
-	var connectionID [16]byte
-	if _, err := rand.Read(connectionID[:]); err != nil {
-		http.Error(w, "connection unavailable", http.StatusServiceUnavailable)
-		return
-	}
 	c, err := s.upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		return
 	}
-	p := &peer{conn: c, connectionID: hex.EncodeToString(connectionID[:])}
+	p := &peer{conn: c, connectionID: identity.RandomHex(16)}
 	p.start(&s.queueBudget, 32, peerQueueBytes)
 	p.handshake = time.AfterFunc(10*time.Second, p.stop)
 	if !s.trackPeer(p) {
@@ -352,7 +348,7 @@ func (s *service) handleAgent(w http.ResponseWriter, r *http.Request) {
 	// Do not enter the active pool until the trusted controller replies: a
 	// pipelined second frame must not reserve active capacity before approval.
 	c.SetReadLimit(maxHandshakeMessageBytes)
-	if !s.readHandshakeFrame(c, route) {
+	if !s.readFrame(c, s.helloSlots, route) {
 		return
 	}
 	select {
@@ -362,77 +358,32 @@ func (s *service) handleAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c.SetReadLimit(maxMessageBytes)
-	for {
-		if !s.readAgentFrame(c, route) {
-			return
-		}
+	for s.readFrame(c, s.frameSlots, route) {
 	}
 }
 
-// readHandshakeFrame bounds the first opaque message independently of active
-// traffic, consuming its entire frame before allowing controller approval.
-func (s *service) readHandshakeFrame(c *websocket.Conn, route func([]byte) bool) bool {
+// readFrame reserves a decoder only after a message arrives. The caller sets
+// the WebSocket message limit and selects a separate pool for unapproved peers.
+func (s *service) readFrame(c *websocket.Conn, slots chan struct{}, route func([]byte) bool) bool {
 	_, reader, err := c.NextReader()
 	if err != nil {
 		return false
 	}
-	s.helloInit.Do(func() { s.helloSlots = make(chan struct{}, maxConcurrentHandshakes) })
-	timer := time.NewTimer(agentFrameAdmissionWait)
-	defer timer.Stop()
-	if !waitForFrameCapacity(s.helloSlots, timer.C) {
-		return false
-	}
-	s.helloFrames.Add(1)
-	defer func() {
-		s.helloFrames.Add(-1)
-		<-s.helloSlots
-	}()
-	encoded, err := io.ReadAll(io.LimitReader(reader, maxHandshakeMessageBytes+1))
-	if err != nil || len(encoded) > maxHandshakeMessageBytes {
-		return false
-	}
-	var payload []byte
-	if json.Unmarshal(encoded, &payload) != nil {
-		return false
-	}
-	return route(payload)
-}
-
-// readAgentFrame bounds allocations before decoding untrusted agent JSON and
-// retains the reservation through routing and queue admission. Idle connections
-// wait in NextReader without consuming capacity. The authenticated controller
-// has its own reader so agent saturation cannot prevent session rejections.
-func (s *service) readAgentFrame(c *websocket.Conn, route func([]byte) bool) bool {
-	_, reader, err := c.NextReader()
-	if err != nil {
-		return false
-	}
-	s.frameInit.Do(func() { s.frameSlots = make(chan struct{}, maxConcurrentAgentFrames) })
 	select {
-	case s.frameSlots <- struct{}{}:
+	case slots <- struct{}{}:
 	default:
-		// Backpressure a complete-frame burst while busy readers finish their
-		// decoding and routing. Waiting allocates no decoded payload, and the
-		// existing agent limit bounds waiting readers. The one-second budget
-		// tolerates short CPU contention while still rejecting sustained
-		// saturation without raising the simultaneous receive allocation bound.
 		timer := time.NewTimer(agentFrameAdmissionWait)
 		defer timer.Stop()
-		if !waitForFrameCapacity(s.frameSlots, timer.C) {
-			log.Print("! Transport agent frame rejected: receive capacity exhausted")
+		if !waitForFrameCapacity(slots, timer.C) {
+			if slots == s.frameSlots {
+				log.Print("! Transport agent frame rejected: receive capacity exhausted")
+			}
 			return false
 		}
 	}
-	s.agentFrames.Add(1)
-	defer func() {
-		s.agentFrames.Add(-1)
-		<-s.frameSlots
-	}()
+	defer func() { <-slots }()
 	var payload []byte
-	if err := json.NewDecoder(reader).Decode(&payload); err != nil {
-		return false
-	}
-	return route(payload)
+	return strictjson.Decode(reader, &payload) == nil && route(payload)
 }
 
 // waitForFrameCapacity prefers available capacity when both cases become ready

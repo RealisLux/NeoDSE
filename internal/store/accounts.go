@@ -8,14 +8,14 @@ package store
 import (
 	"context"
 	"crypto/hmac"
-	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
-	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
-	"sort"
 	"time"
+
+	"github.com/RealisLux/NeoDSE/internal/identity"
 )
 
 // Account is the durable public projection of a service account without its token.
@@ -54,12 +54,8 @@ type Authentication struct {
 
 // CreateAccount atomically creates an account and returns its token exactly once.
 func (store *Store) CreateAccount(ctx context.Context, input AccountInput, requireEmpty bool, now time.Time) (Account, string, error) {
-	identifier, tokenID, secret, err := accountSecrets()
-	if err != nil {
-		return Account{}, "", err
-	}
-	token := "nds_" + tokenID + "_" + secret
-	digest := sha256.Sum256([]byte(token))
+	identifier := identity.RandomHex(16)
+	tokenID, token, digest := newAccountToken()
 	tx, err := store.db.BeginTx(ctx, nil)
 	if err != nil {
 		return Account{}, "", err
@@ -75,12 +71,8 @@ func (store *Store) CreateAccount(ctx context.Context, input AccountInput, requi
 		}
 	}
 	stamp := now.UTC().Format(time.RFC3339)
-	var expiry any
-	if input.ExpiresAt != nil {
-		expiry = input.ExpiresAt.UTC().Format(time.RFC3339)
-	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO service_accounts(id,name,description,all_agents,token_id,token_hash,expires_at,disabled,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)`,
-		identifier, input.Name, input.Description, input.AllAgents, tokenID, digest[:], expiry, input.Disabled, stamp, stamp)
+		identifier, input.Name, input.Description, input.AllAgents, tokenID, digest[:], accountExpiry(input.ExpiresAt), input.Disabled, stamp, stamp)
 	if err != nil {
 		return Account{}, "", mapSQLError(err)
 	}
@@ -89,7 +81,7 @@ func (store *Store) CreateAccount(ctx context.Context, input AccountInput, requi
 	}
 	// Resolve the response before committing. A failed projection must not leave
 	// a bootstrap account whose one-time token can no longer be retrieved.
-	account, err := loadAccount(ctx, tx, identifier)
+	account, err := scanAccount(tx.QueryRowContext(ctx, accountByID, identifier))
 	if err != nil {
 		return Account{}, "", err
 	}
@@ -106,26 +98,15 @@ func (store *Store) ReplaceAccount(ctx context.Context, id string, input Account
 		return Account{}, err
 	}
 	defer tx.Rollback()
-	var expiry any
-	if input.ExpiresAt != nil {
-		expiry = input.ExpiresAt.UTC().Format(time.RFC3339)
-	}
 	result, err := tx.ExecContext(ctx, `UPDATE service_accounts SET name=?,description=?,all_agents=?,expires_at=?,disabled=?,updated_at=? WHERE id=?`,
-		input.Name, input.Description, input.AllAgents, expiry, input.Disabled, now.UTC().Format(time.RFC3339), id)
-	if err != nil {
+		input.Name, input.Description, input.AllAgents, accountExpiry(input.ExpiresAt), input.Disabled, now.UTC().Format(time.RFC3339), id)
+	if err := requireChanged(result, err); err != nil {
 		return Account{}, mapSQLError(err)
-	}
-	count, err := result.RowsAffected()
-	if err != nil {
-		return Account{}, err
-	}
-	if count == 0 {
-		return Account{}, ErrNotFound
 	}
 	if err := replaceAccountScopes(ctx, tx, id, input.Roles, input.Agents); err != nil {
 		return Account{}, err
 	}
-	account, err := loadAccount(ctx, tx, id)
+	account, err := scanAccount(tx.QueryRowContext(ctx, accountByID, id))
 	if err != nil {
 		return Account{}, err
 	}
@@ -137,22 +118,10 @@ func (store *Store) ReplaceAccount(ctx context.Context, id string, input Account
 
 // RotateAccountToken replaces token material and returns the new token exactly once.
 func (store *Store) RotateAccountToken(ctx context.Context, id string, now time.Time) (string, error) {
-	_, tokenID, secret, err := accountSecrets()
-	if err != nil {
-		return "", err
-	}
-	token := "nds_" + tokenID + "_" + secret
-	digest := sha256.Sum256([]byte(token))
+	tokenID, token, digest := newAccountToken()
 	result, err := store.db.ExecContext(ctx, `UPDATE service_accounts SET token_id=?,token_hash=?,updated_at=? WHERE id=?`, tokenID, digest[:], now.UTC().Format(time.RFC3339), id)
-	if err != nil {
+	if err := requireChanged(result, err); err != nil {
 		return "", err
-	}
-	count, err := result.RowsAffected()
-	if err != nil {
-		return "", err
-	}
-	if count == 0 {
-		return "", ErrNotFound
 	}
 	return token, nil
 }
@@ -162,36 +131,26 @@ func (store *Store) RotateAccountToken(ctx context.Context, id string, now time.
 // exactly once. Host-local recovery uses it when every administrator token has
 // been lost, disabled or has expired.
 func (store *Store) RestoreAdministrator(ctx context.Context, name string, now time.Time) (Account, string, error) {
-	identifier, tokenID, secret, err := accountSecrets()
-	if err != nil {
-		return Account{}, "", err
-	}
-	token := "nds_" + tokenID + "_" + secret
-	digest := sha256.Sum256([]byte(token))
+	identifier := identity.RandomHex(16)
+	tokenID, token, digest := newAccountToken()
 	tx, err := store.db.BeginTx(ctx, nil)
 	if err != nil {
 		return Account{}, "", mapSQLError(err)
 	}
 	defer tx.Rollback()
 	stamp := now.UTC().Format(time.RFC3339)
-	var existing string
-	err = tx.QueryRowContext(ctx, `SELECT id FROM service_accounts WHERE name=?`, name).Scan(&existing)
-	switch {
-	case err == nil:
-		identifier = existing
-		_, err = tx.ExecContext(ctx, `UPDATE service_accounts SET all_agents=1,token_id=?,token_hash=?,expires_at=NULL,disabled=0,updated_at=? WHERE id=?`,
-			tokenID, digest[:], stamp, identifier)
-	case errors.Is(err, sql.ErrNoRows):
-		_, err = tx.ExecContext(ctx, `INSERT INTO service_accounts(id,name,description,all_agents,token_id,token_hash,expires_at,disabled,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)`,
-			identifier, name, "Restored on the controller host", true, tokenID, digest[:], nil, false, stamp, stamp)
-	}
+	err = tx.QueryRowContext(ctx, `INSERT INTO service_accounts(id,name,description,all_agents,token_id,token_hash,created_at,updated_at)
+		VALUES(?,?, 'Restored on the controller host',1,?,?,?,?)
+		ON CONFLICT(name) DO UPDATE SET all_agents=1,token_id=excluded.token_id,token_hash=excluded.token_hash,
+			expires_at=NULL,disabled=0,updated_at=excluded.updated_at
+		RETURNING id`, identifier, name, tokenID, digest[:], stamp, stamp).Scan(&identifier)
 	if err != nil {
 		return Account{}, "", mapSQLError(err)
 	}
 	if err := replaceAccountScopes(ctx, tx, identifier, []string{"administrator"}, nil); err != nil {
 		return Account{}, "", mapSQLError(err)
 	}
-	account, err := loadAccount(ctx, tx, identifier)
+	account, err := scanAccount(tx.QueryRowContext(ctx, accountByID, identifier))
 	if err != nil {
 		return Account{}, "", err
 	}
@@ -203,81 +162,49 @@ func (store *Store) RestoreAdministrator(ctx context.Context, name string, now t
 
 // DeleteAccount removes an account and its scopes.
 func (store *Store) DeleteAccount(ctx context.Context, id string) error {
-	result, err := store.db.ExecContext(ctx, `DELETE FROM service_accounts WHERE id=?`, id)
-	if err != nil {
-		return err
-	}
-	count, err := result.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if count == 0 {
-		return ErrNotFound
-	}
-	return nil
+	return requireChanged(store.db.ExecContext(ctx, `DELETE FROM service_accounts WHERE id=?`, id))
 }
+
+// Read account metadata and both sorted scope lists from the same snapshot.
+const selectAccounts = `SELECT id,name,description,all_agents,expires_at,disabled,created_at,updated_at,last_used_at,
+	(SELECT nullif(json_group_array(role ORDER BY role),'[]') FROM service_account_roles WHERE service_account_id=a.id),
+	(SELECT nullif(json_group_array(agent_id ORDER BY agent_id),'[]') FROM service_account_agents WHERE service_account_id=a.id)
+	FROM service_accounts a`
+const accountByID = selectAccounts + ` WHERE a.id=?`
 
 // Accounts lists public account projections in stable name order.
 func (store *Store) Accounts(ctx context.Context) ([]Account, error) {
-	tx, err := store.db.BeginTx(ctx, nil)
+	rows, err := store.db.QueryContext(ctx, selectAccounts+` ORDER BY name`)
 	if err != nil {
 		return nil, mapSQLError(err)
 	}
-	defer tx.Rollback()
-	rows, err := tx.QueryContext(ctx, `SELECT id FROM service_accounts ORDER BY name`)
-	if err != nil {
-		return nil, err
-	}
 	defer rows.Close()
-	var identifiers []string
+	accounts := make([]Account, 0)
 	for rows.Next() {
-		var identifier string
-		if err := rows.Scan(&identifier); err != nil {
-			return nil, err
-		}
-		identifiers = append(identifiers, identifier)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	accounts := make([]Account, 0, len(identifiers))
-	for _, identifier := range identifiers {
-		account, err := loadAccount(ctx, tx, identifier)
+		account, err := scanAccount(rows)
 		if err != nil {
 			return nil, err
 		}
 		accounts = append(accounts, account)
 	}
-	return accounts, mapSQLError(tx.Commit())
+	return accounts, rows.Err()
 }
 
 // Account returns one public account projection with sorted roles and agents.
 func (store *Store) Account(ctx context.Context, id string) (Account, error) {
-	tx, err := store.db.BeginTx(ctx, nil)
-	if err != nil {
-		return Account{}, mapSQLError(err)
-	}
-	defer tx.Rollback()
-	account, err := loadAccount(ctx, tx, id)
-	if err != nil {
-		return Account{}, err
-	}
-	return account, mapSQLError(tx.Commit())
+	return scanAccount(store.db.QueryRowContext(ctx, accountByID, id))
 }
 
-// loadAccount reads metadata and scopes from the caller's committed or pending snapshot.
-func loadAccount(ctx context.Context, tx *sql.Tx, id string) (Account, error) {
+func scanAccount(row rowScanner) (Account, error) {
 	var account Account
 	var expiry, lastUsed sql.NullString
-	var allAgents, disabled int
 	var created, updated string
-	err := tx.QueryRowContext(ctx, `SELECT id,name,description,all_agents,expires_at,disabled,created_at,updated_at,last_used_at FROM service_accounts WHERE id=?`, id).Scan(
-		&account.ID, &account.Name, &account.Description, &allAgents, &expiry, &disabled, &created, &updated, &lastUsed)
+	var roles, agents []byte
+	err := row.Scan(&account.ID, &account.Name, &account.Description, &account.AllAgents, &expiry,
+		&account.Disabled, &created, &updated, &lastUsed, &roles, &agents)
 	if err != nil {
 		return account, mapSQLError(err)
 	}
-	account.AllAgents = allAgents != 0
-	account.Disabled = disabled != 0
 	if account.CreatedAt, err = time.Parse(time.RFC3339, created); err != nil {
 		return account, err
 	}
@@ -290,11 +217,14 @@ func loadAccount(ctx context.Context, tx *sql.Tx, id string) (Account, error) {
 	if account.LastUsedAt, err = parseNullableTime(lastUsed); err != nil {
 		return account, err
 	}
-	account.Roles, err = databaseValues(ctx, tx, `SELECT role FROM service_account_roles WHERE service_account_id=? ORDER BY role`, id)
-	if err != nil {
-		return account, err
+	if roles != nil {
+		if err := json.Unmarshal(roles, &account.Roles); err != nil {
+			return account, err
+		}
 	}
-	account.Agents, err = databaseValues(ctx, tx, `SELECT agent_id FROM service_account_agents WHERE service_account_id=? ORDER BY agent_id`, id)
+	if agents != nil {
+		err = json.Unmarshal(agents, &account.Agents)
+	}
 	return account, err
 }
 
@@ -312,17 +242,17 @@ func (store *Store) AuthenticateAccountDigest(ctx context.Context, tokenID strin
 	defer tx.Rollback()
 	var authentication Authentication
 	var digest []byte
-	var disabled, allAgents int
+	var disabled bool
 	var expiry sql.NullString
 	err = tx.QueryRowContext(ctx, `SELECT id,token_hash,disabled,all_agents,expires_at FROM service_accounts WHERE token_id=?`, tokenID).Scan(
-		&authentication.AccountID, &digest, &disabled, &allAgents, &expiry)
+		&authentication.AccountID, &digest, &disabled, &authentication.AllAgents, &expiry)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Authentication{}, ErrNotFound
 	}
 	if err != nil {
 		return Authentication{}, fmt.Errorf("%w: authenticate account: %v", ErrUnavailable, err)
 	}
-	if disabled != 0 || !hmac.Equal(digest, want[:]) {
+	if disabled || !hmac.Equal(digest, want[:]) {
 		return Authentication{}, ErrNotFound
 	}
 	if expiry.Valid {
@@ -331,15 +261,14 @@ func (store *Store) AuthenticateAccountDigest(ctx context.Context, tokenID strin
 			return Authentication{}, ErrNotFound
 		}
 	}
-	authentication.AllAgents = allAgents != 0
-	authentication.Roles, err = databaseValues(ctx, tx, `SELECT role FROM service_account_roles WHERE service_account_id=?`, authentication.AccountID)
+	authentication.Roles, err = collectStrings(tx.QueryContext(ctx, `SELECT role FROM service_account_roles WHERE service_account_id=?`, authentication.AccountID))
 	if err != nil {
 		return Authentication{}, mapSQLError(err)
 	}
 	if len(authentication.Roles) == 0 {
 		return Authentication{}, ErrNotFound
 	}
-	authentication.Agents, err = databaseValues(ctx, tx, `SELECT agent_id FROM service_account_agents WHERE service_account_id=?`, authentication.AccountID)
+	authentication.Agents, err = collectStrings(tx.QueryContext(ctx, `SELECT agent_id FROM service_account_agents WHERE service_account_id=?`, authentication.AccountID))
 	if err != nil {
 		return Authentication{}, mapSQLError(err)
 	}
@@ -359,8 +288,6 @@ func replaceAccountScopes(ctx context.Context, tx *sql.Tx, id string, roles, age
 	if _, err := tx.ExecContext(ctx, `DELETE FROM service_account_agents WHERE service_account_id=?`, id); err != nil {
 		return err
 	}
-	sort.Strings(roles)
-	sort.Strings(agents)
 	for _, role := range roles {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO service_account_roles(service_account_id,role) VALUES(?,?)`, id, role); err != nil {
 			return err
@@ -374,37 +301,17 @@ func replaceAccountScopes(ctx context.Context, tx *sql.Tx, id string, roles, age
 	return nil
 }
 
-// databaseValues scans a single string column from a concrete queryer.
-func databaseValues(ctx context.Context, queryer interface {
-	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
-}, query, id string) ([]string, error) {
-	rows, err := queryer.QueryContext(ctx, query, id)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var values []string
-	for rows.Next() {
-		var value string
-		if err := rows.Scan(&value); err != nil {
-			return nil, err
-		}
-		values = append(values, value)
-	}
-	return values, rows.Err()
+func newAccountToken() (id, token string, digest [sha256.Size]byte) {
+	id = identity.RandomHex(16)
+	token = "nds_" + id + "_" + identity.RandomHex(32)
+	return id, token, sha256.Sum256([]byte(token))
 }
 
-// accountSecrets generates independent account, token, and secret identifiers.
-func accountSecrets() (string, string, string, error) {
-	values := make([]string, 3)
-	for index, size := range []int{16, 16, 32} {
-		buffer := make([]byte, size)
-		if _, err := rand.Read(buffer); err != nil {
-			return "", "", "", err
-		}
-		values[index] = hex.EncodeToString(buffer)
+func accountExpiry(t *time.Time) any {
+	if t == nil {
+		return nil
 	}
-	return values[0], values[1], values[2], nil
+	return t.UTC().Format(time.RFC3339)
 }
 
 // parseNullableTime decodes an optional RFC3339 database timestamp.

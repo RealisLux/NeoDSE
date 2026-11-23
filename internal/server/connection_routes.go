@@ -92,6 +92,6 @@ func (s *Server) clearRouteSession(agentID, connectionID string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if session := s.sessions[agentID]; session != nil && session.connectionID == connectionID {
-		delete(s.sessions, agentID)
+		s.removeSessionLocked(agentID)
 	}
 }

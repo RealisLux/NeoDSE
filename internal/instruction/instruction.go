@@ -11,7 +11,7 @@ package instruction
 import (
 	"errors"
 	"fmt"
-	"sort"
+	"slices"
 
 	"github.com/RealisLux/NeoDSE/internal/destination"
 )
@@ -95,6 +95,26 @@ func (operation DisplayOperation) Valid() bool {
 
 // Validate enforces mode-specific content fields and all playlist bounds.
 func (content ContentState) Validate() error {
+	return content.validate(nil)
+}
+
+// ProxyTargets returns the sorted canonical playlist and supporting-resource
+// destinations authorized by content. An error means no policy may be installed.
+func (content ContentState) ProxyTargets() ([]string, error) {
+	unique := make(map[string]struct{})
+	if err := content.validate(unique); err != nil {
+		return nil, err
+	}
+	targets := make([]string, 0, len(unique))
+	for target := range unique {
+		targets = append(targets, target)
+	}
+	slices.Sort(targets)
+	return targets, nil
+}
+
+// validate optionally collects canonical origins as it checks the content.
+func (content ContentState) validate(targets map[string]struct{}) error {
 	switch content.Mode {
 	case ContentDefault:
 		if len(content.URLs) != 0 || len(content.ProxyAllow) != 0 || content.Interval != 0 || content.StartAt != 0 {
@@ -102,41 +122,10 @@ func (content ContentState) Validate() error {
 		}
 		return nil
 	case ContentPlaylist:
-		return validatePlaylist(content)
+		// Validate playlist bounds and origins below.
 	default:
 		return fmt.Errorf("invalid content mode %q", content.Mode)
 	}
-}
-
-// ProxyTargets returns the sorted canonical playlist and supporting-resource
-// destinations authorized by content. An error means no policy may be installed.
-func (content ContentState) ProxyTargets() ([]string, error) {
-	if err := content.Validate(); err != nil {
-		return nil, err
-	}
-	if content.Mode != ContentPlaylist {
-		return []string{}, nil
-	}
-	unique := make(map[string]struct{}, len(content.URLs)+len(content.ProxyAllow))
-	for _, source := range [][]string{content.URLs, content.ProxyAllow} {
-		for _, rawURL := range source {
-			target, err := destination.FromURL(rawURL)
-			if err != nil {
-				return nil, err
-			}
-			unique[target] = struct{}{}
-		}
-	}
-	targets := make([]string, 0, len(unique))
-	for target := range unique {
-		targets = append(targets, target)
-	}
-	sort.Strings(targets)
-	return targets, nil
-}
-
-// validatePlaylist checks playlist sizes, timing values, and every remote URL.
-func validatePlaylist(content ContentState) error {
 	if len(content.URLs) == 0 || len(content.URLs) > MaxPlaylistURLs {
 		return fmt.Errorf("playlist must contain 1-%d URLs", MaxPlaylistURLs)
 	}
@@ -152,14 +141,18 @@ func validatePlaylist(content ContentState) error {
 	if content.StartAt < 0 || content.StartAt > MaxPlaylistStartAt {
 		return errors.New("playlist start time is outside supported bounds")
 	}
-	for _, rawURL := range content.URLs {
-		if _, err := destination.ParseURL(rawURL); err != nil {
-			return fmt.Errorf("invalid playlist URL: %w", err)
-		}
-	}
-	for _, rawURL := range content.ProxyAllow {
-		if _, err := destination.FromURL(rawURL); err != nil {
-			return fmt.Errorf("invalid proxy URL: %w", err)
+	for _, group := range []struct {
+		name string
+		urls []string
+	}{{"playlist", content.URLs}, {"proxy", content.ProxyAllow}} {
+		for _, rawURL := range group.urls {
+			target, err := destination.FromURL(rawURL)
+			if err != nil {
+				return fmt.Errorf("invalid %s URL: %w", group.name, err)
+			}
+			if targets != nil {
+				targets[target] = struct{}{}
+			}
 		}
 	}
 	return nil

@@ -7,6 +7,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"time"
 )
 
@@ -108,7 +109,12 @@ func (store *Store) expireDeliveries(ctx context.Context, now time.Time, eventID
 
 // Deliveries returns stable, durable per-target outcomes for the event API.
 func (store *Store) Deliveries(ctx context.Context, eventID string) ([]Delivery, error) {
-	rows, err := store.db.QueryContext(ctx, `SELECT agent_id,delivery_status,delivery_reason FROM event_targets WHERE event_id=? ORDER BY agent_id`, eventID)
+	return readDeliveries(store.db.QueryContext(ctx, selectDeliveries, eventID))
+}
+
+const selectDeliveries = `SELECT agent_id,delivery_status,delivery_reason FROM event_targets WHERE event_id=? ORDER BY agent_id`
+
+func readDeliveries(rows *sql.Rows, err error) ([]Delivery, error) {
 	if err != nil {
 		return nil, err
 	}

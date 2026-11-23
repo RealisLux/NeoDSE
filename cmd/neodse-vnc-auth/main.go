@@ -9,7 +9,7 @@
 package main
 
 import (
-	"context"
+	"bytes"
 	"io"
 	"net"
 	"os"
@@ -23,20 +23,16 @@ import (
 	"github.com/RealisLux/NeoDSE/internal/wire"
 )
 
-var version = "dev"
-
 const (
-	authSocketPath = wire.VNCAuthSocketPath
 	agentUser      = "neodse-agent"
 	allowedUser    = "neodse-ui"
 	allowedService = "weston-remote-access"
-	maxTokenBytes  = wire.MaxVNCTokenBytes
 )
 
 // main converts the helper's fail-closed result into pam_exec's process status.
 func main() {
 	logging.Configure()
-	if cli.WriteVersion(os.Stdout, "neodse-vnc-auth", version, os.Args[1:]) {
+	if cli.WriteVersion(os.Stdout, "neodse-vnc-auth", cli.Version, os.Args[1:]) {
 		return
 	}
 	if err := cli.DisableProcessDumping(); err != nil {
@@ -54,12 +50,12 @@ func run(getenv func(string) string, input io.Reader, authenticate func([]byte) 
 	case "account":
 		return 0
 	case "auth":
-		token, err := io.ReadAll(io.LimitReader(input, maxTokenBytes+1))
+		token, err := io.ReadAll(io.LimitReader(input, wire.MaxVNCTokenBytes+1))
 		if err != nil {
 			return 1
 		}
 		defer clear(token)
-		if len(token) < wire.MinVNCTokenBytes || len(token) > maxTokenBytes || !authenticate(token) {
+		if len(token) < wire.MinVNCTokenBytes || len(token) > wire.MaxVNCTokenBytes || bytes.ContainsAny(token, "\r\n\x00") || !authenticate(token) {
 			return 1
 		}
 		return 0
@@ -78,28 +74,19 @@ func authenticateToken(token []byte) bool {
 	if err != nil {
 		return false
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	connection, err := (&net.Dialer{}).DialContext(ctx, "unix", authSocketPath)
+	const timeout = 3 * time.Second
+	connection, err := net.DialTimeout("unix", wire.VNCAuthSocketPath, timeout)
 	if err != nil {
 		return false
 	}
 	defer connection.Close()
-	unixConnection, ok := connection.(*net.UnixConn)
-	if !ok || peercred.UID(unixConnection) != uint32(expectedUID) {
+	if !peercred.Matches(connection, uint32(expectedUID)) || connection.SetDeadline(time.Now().Add(timeout)) != nil {
 		return false
 	}
-	_ = connection.SetDeadline(time.Now().Add(3 * time.Second))
-	request := make([]byte, len(token)+1)
-	copy(request, token)
-	request[len(token)] = '\n'
+	request := append(token, '\n')
 	defer clear(request)
-	for sent := 0; sent < len(request); {
-		written, err := connection.Write(request[sent:])
-		if err != nil || written == 0 {
-			return false
-		}
-		sent += written
+	if n, err := connection.Write(request); err != nil || n != len(request) {
+		return false
 	}
 	response := []byte{0}
 	if _, err := io.ReadFull(connection, response); err != nil {

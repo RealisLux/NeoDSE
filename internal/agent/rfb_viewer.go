@@ -56,7 +56,7 @@ func (viewer *rfbViewer) initialize() error {
 	if string(version) != "RFB 003.008\n" {
 		return errors.New("invalid RFB version")
 	}
-	if err := writeRFBMessage(viewer.connection, []byte("RFB 003.008\n")); err != nil {
+	if err := writeMessage(viewer.connection, []byte("RFB 003.008\n")); err != nil {
 		return err
 	}
 	var count uint8
@@ -67,13 +67,12 @@ func (viewer *rfbViewer) initialize() error {
 	if _, err := io.ReadFull(viewer.connection, types); err != nil {
 		return err
 	}
-	if !bytes.Contains(types, []byte{19}) {
+	if bytes.IndexByte(types, 19) < 0 {
 		return errors.New("RFB certificate-authenticated TLS unavailable")
 	}
 	if err := viewer.authenticateVeNCrypt(); err != nil {
 		return err
 	}
-	viewer.password = ""
 	var securityResult uint32
 	if err := binary.Read(viewer.connection, binary.BigEndian, &securityResult); err != nil {
 		return err
@@ -81,7 +80,7 @@ func (viewer *rfbViewer) initialize() error {
 	if securityResult != 0 {
 		return errors.New("RFB authentication rejected")
 	}
-	if err := writeRFBMessage(viewer.connection, []byte{1}); err != nil {
+	if err := writeMessage(viewer.connection, []byte{1}); err != nil {
 		return err
 	}
 	return viewer.readServerInit()
@@ -94,7 +93,7 @@ func (viewer *rfbViewer) authenticateVeNCrypt() error {
 	if viewer.tlsConfig == nil {
 		return errors.New("VNC TLS trust is unavailable")
 	}
-	if err := writeRFBMessage(viewer.connection, []byte{19}); err != nil {
+	if err := writeMessage(viewer.connection, []byte{19}); err != nil {
 		return err
 	}
 	var version [2]byte
@@ -104,7 +103,7 @@ func (viewer *rfbViewer) authenticateVeNCrypt() error {
 	if version != [2]byte{0, 2} {
 		return errors.New("unsupported VeNCrypt version")
 	}
-	if err := writeRFBMessage(viewer.connection, version[:]); err != nil {
+	if err := writeMessage(viewer.connection, version[:]); err != nil {
 		return err
 	}
 	var accepted [1]byte
@@ -154,35 +153,33 @@ func (viewer *rfbViewer) authenticateVeNCrypt() error {
 	binary.BigEndian.PutUint32(credentials[4:8], uint32(passwordLength))
 	copy(credentials[8:], username)
 	copy(credentials[8+len(username):], viewer.password)
-	return writeRFBMessage(viewer.connection, credentials)
+	return writeMessage(viewer.connection, credentials)
 }
 
 // readServerInit validates the framebuffer and selects the sole supported raw encoding.
 func (viewer *rfbViewer) readServerInit() error {
-	if err := binary.Read(viewer.connection, binary.BigEndian, &viewer.width); err != nil {
+	var header struct {
+		Width, Height uint16
+		_             [16]byte // Server pixel format is replaced below.
+		NameLength    uint32
+	}
+	if err := binary.Read(viewer.connection, binary.BigEndian, &header); err != nil {
 		return err
 	}
-	if err := binary.Read(viewer.connection, binary.BigEndian, &viewer.height); err != nil {
-		return err
-	}
+	viewer.width, viewer.height = header.Width, header.Height
 	if viewer.width == 0 || viewer.height == 0 || uint64(viewer.width)*uint64(viewer.height) > wire.MaxDisplayPixels {
 		return errors.New("invalid RFB framebuffer size")
 	}
-	pixelFormat := make([]byte, 16)
-	if _, err := io.ReadFull(viewer.connection, pixelFormat); err != nil {
-		return err
-	}
-	var nameLength uint32
-	if err := binary.Read(viewer.connection, binary.BigEndian, &nameLength); err != nil || nameLength > maxRFBNameBytes {
+	if header.NameLength > maxRFBNameBytes {
 		return errors.New("invalid RFB server name")
 	}
-	if _, err := io.CopyN(io.Discard, viewer.connection, int64(nameLength)); err != nil {
+	if _, err := io.CopyN(io.Discard, viewer.connection, int64(header.NameLength)); err != nil {
 		return err
 	}
 	viewer.frame = image.NewRGBA(image.Rect(0, 0, int(viewer.width), int(viewer.height)))
 	setPixelFormat := []byte{0, 0, 0, 0, 32, 24, 0, 1, 0, 255, 0, 255, 0, 255, 16, 8, 0, 0, 0, 0}
 	setEncodings := []byte{2, 0, 0, 1, 0, 0, 0, 0}
-	if err := writeRFBMessage(viewer.connection, append(setPixelFormat, setEncodings...)); err != nil {
+	if err := writeMessage(viewer.connection, append(setPixelFormat, setEncodings...)); err != nil {
 		return err
 	}
 	return viewer.requestUpdate(false)
@@ -251,37 +248,34 @@ func encodeBoundedJPEG(frame image.Image, limit int) ([]byte, error) {
 
 // readFramebufferUpdate validates and applies every raw rectangle in one server update.
 func (viewer *rfbViewer) readFramebufferUpdate() error {
-	var padding uint8
-	var rectangles uint16
-	if err := binary.Read(viewer.connection, binary.BigEndian, &padding); err != nil {
+	var update struct {
+		_          uint8
+		Rectangles uint16
+	}
+	if err := binary.Read(viewer.connection, binary.BigEndian, &update); err != nil {
 		return err
 	}
-	if err := binary.Read(viewer.connection, binary.BigEndian, &rectangles); err != nil {
-		return err
-	}
-	for rectangle := uint16(0); rectangle < rectangles; rectangle++ {
-		var x, y, width, height uint16
-		var encoding int32
-		for _, value := range []any{&x, &y, &width, &height, &encoding} {
-			if err := binary.Read(viewer.connection, binary.BigEndian, value); err != nil {
-				return err
-			}
+	for range update.Rectangles {
+		var rect struct {
+			X, Y, Width, Height uint16
+			Encoding            int32
 		}
-		if encoding != 0 || uint32(x)+uint32(width) > uint32(viewer.width) || uint32(y)+uint32(height) > uint32(viewer.height) {
-			return errors.New("unsupported or invalid RFB rectangle")
-		}
-		pixels := make([]byte, int(width)*int(height)*4)
-		if _, err := io.ReadFull(viewer.connection, pixels); err != nil {
+		if err := binary.Read(viewer.connection, binary.BigEndian, &rect); err != nil {
 			return err
 		}
-		for row := 0; row < int(height); row++ {
-			for column := 0; column < int(width); column++ {
-				source := (row*int(width) + column) * 4
-				destination := viewer.frame.PixOffset(int(x)+column, int(y)+row)
-				viewer.frame.Pix[destination] = pixels[source+2]
-				viewer.frame.Pix[destination+1] = pixels[source+1]
-				viewer.frame.Pix[destination+2] = pixels[source]
-				viewer.frame.Pix[destination+3] = 255
+		x, y, width, height := int(rect.X), int(rect.Y), int(rect.Width), int(rect.Height)
+		if rect.Encoding != 0 || x+width > int(viewer.width) || y+height > int(viewer.height) {
+			return errors.New("unsupported or invalid RFB rectangle")
+		}
+		// Read each raw BGRX row straight into its final position.
+		for row := range height {
+			offset := viewer.frame.PixOffset(x, y+row)
+			pixels := viewer.frame.Pix[offset : offset+4*width]
+			if _, err := io.ReadFull(viewer.connection, pixels); err != nil {
+				return err
+			}
+			for i := 0; i < len(pixels); i += 4 {
+				pixels[i], pixels[i+2], pixels[i+3] = pixels[i+2], pixels[i], 255
 			}
 		}
 	}
@@ -297,7 +291,7 @@ func (viewer *rfbViewer) requestUpdate(incremental bool) error {
 	if incremental {
 		request[1] = 1
 	}
-	return writeRFBMessage(viewer.connection, request)
+	return writeMessage(viewer.connection, request)
 }
 
 // discardServerCutText consumes bounded clipboard notifications without exposing them.
@@ -314,8 +308,8 @@ func (viewer *rfbViewer) discardServerCutText() error {
 	return err
 }
 
-// writeRFBMessage handles short writes so protocol messages cannot be truncated.
-func writeRFBMessage(writer io.Writer, message []byte) error {
+// writeMessage handles short writes so protocol messages cannot be truncated.
+func writeMessage(writer io.Writer, message []byte) error {
 	for len(message) > 0 {
 		written, err := writer.Write(message)
 		if err != nil {

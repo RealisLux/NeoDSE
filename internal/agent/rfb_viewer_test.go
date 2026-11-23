@@ -10,6 +10,7 @@ import (
 	"crypto/tls"
 	"encoding/binary"
 	"image"
+	"image/color"
 	"image/jpeg"
 	"io"
 	"net"
@@ -73,6 +74,31 @@ func TestRFBViewerProducesJPEGWithoutInputMessages(t *testing.T) {
 	}
 	if err := <-serverError; err != nil {
 		t.Fatal(err)
+	}
+}
+
+// TestRawRectangleWritesOnlyItsRows checks conversion and stride at a nonzero origin.
+func TestRawRectangleWritesOnlyItsRows(t *testing.T) {
+	client, server := net.Pipe()
+	defer client.Close()
+	go func() {
+		defer server.Close()
+		_, _ = server.Write([]byte{
+			0, 0, 1, // One rectangle
+			0, 1, 0, 1, 0, 1, 0, 2, 0, 0, 0, 0, // x=1, y=1, w=1, h=2, raw
+			1, 2, 3, 0, 4, 5, 6, 0, // BGRX pixels
+		})
+	}()
+	frame := image.NewRGBA(image.Rect(0, 0, 3, 3))
+	viewer := rfbViewer{connection: client, width: 3, height: 3, frame: frame}
+	if err := viewer.readFramebufferUpdate(); err != nil {
+		t.Fatal(err)
+	}
+	want := image.NewRGBA(frame.Rect)
+	want.SetRGBA(1, 1, color.RGBA{R: 3, G: 2, B: 1, A: 255})
+	want.SetRGBA(1, 2, color.RGBA{R: 6, G: 5, B: 4, A: 255})
+	if !bytes.Equal(frame.Pix, want.Pix) {
+		t.Fatalf("rectangle pixels %v, want %v", frame.Pix, want.Pix)
 	}
 }
 

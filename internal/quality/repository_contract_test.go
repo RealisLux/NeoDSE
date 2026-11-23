@@ -6,12 +6,14 @@
 package quality
 
 import (
+	"bytes"
 	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -22,104 +24,69 @@ var goSuppressionIDPattern = regexp.MustCompile(`#nosec\s+\S+\s+--\s+(EXC-[A-Z0-
 var cSuppressionIDPattern = regexp.MustCompile(`cppcheck-suppress\s+\S+\s+--\s+(EXC-[A-Z0-9-]+):`)
 var suppressionHeadingPattern = regexp.MustCompile(`(?m)^### (EXC-[A-Z0-9-]+)$`)
 
-// TestGoFilesUseCanonicalHeader enforces file provenance and purpose headers.
-func TestGoFilesUseCanonicalHeader(t *testing.T) {
-	root := repositoryRoot(t)
-	for _, directory := range []string{"cmd", "internal"} {
-		err := filepath.WalkDir(filepath.Join(root, directory), func(path string, entry fs.DirEntry, walkErr error) error {
-			if walkErr != nil {
-				return walkErr
-			}
-			if entry.IsDir() || filepath.Ext(path) != ".go" {
-				return nil
-			}
-			checkGoFileDocumentation(t, root, path)
-			return nil
-		})
-		if err != nil {
-			t.Fatalf("walk %s: %v", directory, err)
+// walkSources supplies checkout-relative paths in slash form to each contract.
+func walkSources(t *testing.T, dir string, check func(string, []byte), extensions ...string) {
+	t.Helper()
+	root := os.DirFS(repositoryRoot(t))
+	err := fs.WalkDir(root, dir, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.IsDir() || !slices.Contains(extensions, filepath.Ext(path)) {
+			return err
 		}
+		source, err := fs.ReadFile(root, path)
+		if err == nil {
+			check(path, source)
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 }
 
-// TestCFilesUseCanonicalHeader enforces the shared metadata block for C sources and headers.
-func TestCFilesUseCanonicalHeader(t *testing.T) {
-	root := repositoryRoot(t)
-	err := filepath.WalkDir(filepath.Join(root, "ui"), func(path string, entry fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
-		}
-		extension := filepath.Ext(path)
-		if entry.IsDir() || (extension != ".c" && extension != ".h") {
-			return nil
-		}
-		source, err := os.ReadFile(path)
-		if err != nil {
-			return err
-		}
-		if !hasCanonicalCHeader(source) {
-			relative, _ := filepath.Rel(root, path)
-			t.Errorf("%s: header must contain purpose, copyright, SPDX, and project lines in canonical order", relative)
-		}
-		return nil
-	})
-	if err != nil {
-		t.Fatalf("walk ui: %v", err)
+func walkGo(t *testing.T, check func(string, []byte)) {
+	t.Helper()
+	for _, dir := range []string{"cmd", "internal"} {
+		walkSources(t, dir, check, ".go")
 	}
+}
+
+func TestGoFilesUseCanonicalHeader(t *testing.T) {
+	walkGo(t, func(path string, source []byte) {
+		if !hasCanonicalHeader(source) {
+			t.Errorf("%s: invalid Go source header", path)
+		}
+	})
+}
+
+func TestCFilesUseCanonicalHeader(t *testing.T) {
+	walkSources(t, "ui", func(path string, source []byte) {
+		if !hasCanonicalCHeader(source) {
+			t.Errorf("%s: invalid C source header", path)
+		}
+	}, ".c", ".h")
 }
 
 // TestSecuritySuppressionsAreRegistered rejects anonymous, duplicate, and stale analyzer exceptions.
 func TestSecuritySuppressionsAreRegistered(t *testing.T) {
 	root := repositoryRoot(t)
 	sourceIDs := make(map[string]int)
-	for _, directory := range []string{"cmd", "internal"} {
-		err := filepath.WalkDir(filepath.Join(root, directory), func(path string, entry fs.DirEntry, walkErr error) error {
-			if walkErr != nil {
-				return walkErr
-			}
-			if entry.IsDir() || filepath.Ext(path) != ".go" || strings.HasSuffix(path, "_test.go") {
-				return nil
-			}
-			source, err := os.ReadFile(path)
-			if err != nil {
-				return err
-			}
-			if count := strings.Count(string(source), "#nosec"); count != len(goSuppressionIDPattern.FindAllSubmatch(source, -1)) {
-				relative, _ := filepath.Rel(root, path)
-				t.Errorf("%s: every #nosec needs a registered EXC identifier", relative)
-			}
-			for _, match := range goSuppressionIDPattern.FindAllSubmatch(source, -1) {
-				sourceIDs[string(match[1])]++
-			}
-			return nil
-		})
-		if err != nil {
-			t.Fatalf("walk %s: %v", directory, err)
+	countIDs := func(path string, source []byte, marker string, pattern *regexp.Regexp) {
+		matches := pattern.FindAllSubmatch(source, -1)
+		if bytes.Count(source, []byte(marker)) != len(matches) {
+			t.Errorf("%s: every %s needs a registered EXC identifier", path, marker)
 		}
-	}
-	err := filepath.WalkDir(filepath.Join(root, "ui"), func(path string, entry fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
-		}
-		if entry.IsDir() || (filepath.Ext(path) != ".c" && filepath.Ext(path) != ".h") {
-			return nil
-		}
-		source, err := os.ReadFile(path)
-		if err != nil {
-			return err
-		}
-		if count := strings.Count(string(source), "cppcheck-suppress"); count != len(cSuppressionIDPattern.FindAllSubmatch(source, -1)) {
-			relative, _ := filepath.Rel(root, path)
-			t.Errorf("%s: every cppcheck suppression needs a registered EXC identifier", relative)
-		}
-		for _, match := range cSuppressionIDPattern.FindAllSubmatch(source, -1) {
+		for _, match := range matches {
 			sourceIDs[string(match[1])]++
 		}
-		return nil
-	})
-	if err != nil {
-		t.Fatal(err)
 	}
+	walkGo(t, func(path string, source []byte) {
+		if !strings.HasSuffix(path, "_test.go") {
+			countIDs(path, source, "#nosec", goSuppressionIDPattern)
+		}
+	})
+	walkSources(t, "ui", func(path string, source []byte) {
+		countIDs(path, source, "cppcheck-suppress", cSuppressionIDPattern)
+	}, ".c", ".h")
 	documentation, err := os.ReadFile(filepath.Join(root, "docs", "SECURITY_EXCEPTIONS.md"))
 	if err != nil {
 		t.Fatal(err)
@@ -144,19 +111,10 @@ func TestSecuritySuppressionsAreRegistered(t *testing.T) {
 func TestClientPersistenceContract(t *testing.T) {
 	root := repositoryRoot(t)
 	forbidden := []string{"os.WriteFile(", "os.Create(", "os.OpenFile(", "os.Rename(", "os.Mkdir(", "os.MkdirAll(", "os.Remove(", "os.Chmod("}
-	err := filepath.WalkDir(filepath.Join(root, "internal", "agent"), func(path string, entry fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
-		}
-		// vnc_auth owns only an ephemeral AF_UNIX socket below /run/neodse-vnc-auth;
-		// provision.go is the separately reviewed durable configuration boundary.
-		if entry.IsDir() || filepath.Ext(path) != ".go" || strings.HasSuffix(path, "_test.go") ||
-			filepath.Base(path) == "provision.go" || filepath.Base(path) == "vnc_auth.go" {
-			return nil
-		}
-		source, err := os.ReadFile(path)
-		if err != nil {
-			return err
+	walkSources(t, "internal/agent", func(path string, source []byte) {
+		// Provisioning installs configuration. VNC authentication owns its /run socket.
+		if strings.HasSuffix(path, "_test.go") || filepath.Base(path) == "provision.go" || filepath.Base(path) == "vnc_auth.go" {
+			return
 		}
 		for _, operation := range forbidden {
 			// The serial boundary opens an existing tty without creating or
@@ -170,15 +128,10 @@ func TestClientPersistenceContract(t *testing.T) {
 				continue
 			}
 			if strings.Contains(string(source), operation) {
-				relative, _ := filepath.Rel(root, path)
-				t.Errorf("%s: runtime client persistence operation %s is forbidden", relative, operation)
+				t.Errorf("%s: runtime client persistence operation %s is forbidden", path, operation)
 			}
 		}
-		return nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	}, ".go")
 	requireFileText(t, root, "ui/webview.c", "webkit_network_session_new_ephemeral()")
 	for _, value := range []string{
 		"Environment=XDG_CACHE_HOME=/run/neodse-ui/cache",
@@ -200,31 +153,14 @@ func TestClientPersistenceContract(t *testing.T) {
 
 // TestControllerPersistenceContract keeps SQL ownership inside the concrete store package.
 func TestControllerPersistenceContract(t *testing.T) {
-	root := repositoryRoot(t)
-	for _, directory := range []string{"cmd", "internal"} {
-		err := filepath.WalkDir(filepath.Join(root, directory), func(path string, entry fs.DirEntry, walkErr error) error {
-			if walkErr != nil {
-				return walkErr
-			}
-			if entry.IsDir() || filepath.Ext(path) != ".go" || strings.HasSuffix(path, "_test.go") {
-				return nil
-			}
-			source, err := os.ReadFile(path)
-			if err != nil {
-				return err
-			}
-			usesSQL := strings.Contains(string(source), `"database/sql"`) || strings.Contains(string(source), `"github.com/ncruces/go-sqlite3`)
-			storeRoot := filepath.Join(root, "internal", "store") + string(filepath.Separator)
-			if usesSQL && !strings.HasPrefix(path, storeRoot) {
-				relative, _ := filepath.Rel(root, path)
-				t.Errorf("%s: durable SQL access must be owned by internal/store", relative)
-			}
-			return nil
-		})
-		if err != nil {
-			t.Fatalf("walk %s: %v", directory, err)
+	walkGo(t, func(path string, source []byte) {
+		if strings.HasSuffix(path, "_test.go") || strings.HasPrefix(path, "internal/store/") {
+			return
 		}
-	}
+		if bytes.Contains(source, []byte(`"database/sql"`)) || bytes.Contains(source, []byte(`"github.com/ncruces/go-sqlite3`)) {
+			t.Errorf("%s: durable SQL access must be owned by internal/store", path)
+		}
+	})
 }
 
 // TestControllerUnitProtectsDatabaseKey keeps the unlock socket directory and the
@@ -585,20 +521,6 @@ func repositoryRoot(t *testing.T) string {
 		t.Fatal("could not locate quality test source")
 	}
 	return filepath.Clean(filepath.Join(filepath.Dir(filename), "..", ".."))
-}
-
-// checkGoFileDocumentation validates one parsed source file and reports every local violation.
-func checkGoFileDocumentation(t *testing.T, root, path string) {
-	t.Helper()
-	source, err := os.ReadFile(path)
-	if err != nil {
-		t.Errorf("read %s: %v", path, err)
-		return
-	}
-	relative, _ := filepath.Rel(root, path)
-	if !hasCanonicalHeader(source) {
-		t.Errorf("%s: header must contain purpose, copyright, SPDX, and project lines in canonical order", relative)
-	}
 }
 
 // hasCanonicalHeader verifies the shared metadata block after any Go build constraint.

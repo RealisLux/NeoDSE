@@ -39,14 +39,17 @@ func TestTransportDialerFailsClosedWhenWireGuardDisappears(t *testing.T) {
 	}
 }
 
-// TestTransportReaderBoundsPendingWork floods an unconsumed real WebSocket
-// queue and requires both small-frame and large-payload pressure to fail closed.
+// TestTransportReaderBoundsPendingWork fills each queue budget exactly, then
+// checks that rejecting one more frame leaves the accounting intact.
 func TestTransportReaderBoundsPendingWork(t *testing.T) {
+	const raw = `{"type":"command","payload":{}}`
 	for _, scenario := range []struct {
-		name, payload, reason string
+		name, reason string
+		queuedBytes  int64
+		accepted     int
 	}{
-		{"frames", `{}`, "frame capacity"},
-		{"bytes", `{"value":"` + strings.Repeat("x", 2<<20) + `"}`, "byte capacity"},
+		{"frames", "frame capacity", 0, transportInboundFrames},
+		{"bytes", "byte capacity", transportInboundBytes - int64(len(raw)), 1},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			fixture := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -56,13 +59,8 @@ func TestTransportReaderBoundsPendingWork(t *testing.T) {
 					return
 				}
 				defer ws.Close()
-				raw, err := json.Marshal(protocol.Frame{Type: "command", Payload: json.RawMessage(scenario.payload)})
-				if err != nil {
-					return
-				}
-				for index := 0; index <= transportInboundFrames; index++ {
-					_ = ws.SetWriteDeadline(time.Now().Add(5 * time.Second))
-					if err := ws.WriteJSON(raw); err != nil {
+				for range scenario.accepted + 1 {
+					if err := ws.WriteJSON([]byte(raw)); err != nil {
 						return
 					}
 				}
@@ -74,16 +72,16 @@ func TestTransportReaderBoundsPendingWork(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer ws.Close()
-			ws.SetReadLimit(4 << 20)
-			_ = ws.SetReadDeadline(time.Now().Add(5 * time.Second))
 			frames := make(chan inboundFrame, transportInboundFrames)
 			var queuedBytes atomic.Int64
+			queuedBytes.Store(scenario.queuedBytes)
 			err = readTransportFrames(ws, frames, &queuedBytes)
 			if err == nil || !strings.Contains(err.Error(), scenario.reason) {
 				t.Fatalf("unbounded input returned %v", err)
 			}
-			if queuedBytes.Load() > transportInboundBytes || len(frames) > transportInboundFrames {
-				t.Fatal("pending work exceeded its memory bounds")
+			wantBytes := scenario.queuedBytes + int64(scenario.accepted*len(raw))
+			if got := queuedBytes.Load(); got != wantBytes || len(frames) != scenario.accepted {
+				t.Fatalf("queued %d bytes in %d new frames, want %d bytes and %d new frames", got, len(frames), wantBytes, scenario.accepted)
 			}
 		})
 	}

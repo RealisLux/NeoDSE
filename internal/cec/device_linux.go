@@ -8,6 +8,7 @@
 package cec
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -408,7 +409,8 @@ func (device *Device) userControl(target, command uint8) error {
 
 // transmit builds and synchronously exchanges one bounded Linux CEC message.
 func (device *Device) transmit(payload []uint8, target, reply uint8) (*cecMessage, error) {
-	if target > logicalAddressBroadcast || len(payload) > 15 {
+	length := len(payload)
+	if length > 15 || target > logicalAddressBroadcast {
 		return nil, errors.New("invalid CEC message")
 	}
 	fd, err := device.fd()
@@ -419,8 +421,7 @@ func (device *Device) transmit(payload []uint8, target, reply uint8) (*cecMessag
 	if initiator == logicalAddressInvalid {
 		initiator = logicalAddressBroadcast
 	}
-	messageLengths := [...]uint32{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}
-	message := &cecMessage{Length: messageLengths[len(payload)], Reply: reply}
+	message := &cecMessage{Length: uint32(length) + 1, Reply: reply}
 	message.Data[0] = initiator<<4 | target
 	copy(message.Data[1:], payload)
 	var started time.Time
@@ -494,10 +495,6 @@ func logicalAddressString(address uint8) string {
 
 // cString converts one fixed-width NUL-terminated UAPI string to Go.
 func cString(value []byte) string {
-	for index, current := range value {
-		if current == 0 {
-			return string(value[:index])
-		}
-	}
-	return string(value)
+	name, _, _ := bytes.Cut(value, []byte{0})
+	return string(name)
 }

@@ -37,6 +37,9 @@ require_total() {
 # hardware seams that are additionally covered by integration/package gates.
 require_total instruction 85
 require_total protocol 95
+require_total strictjson 90
+require_total regularfile 80
+require_total relay 80
 require_total store 80
 require_total storekey 85
 require_total config 80

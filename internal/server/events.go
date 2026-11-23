@@ -9,8 +9,11 @@ import (
 	"errors"
 	"net/http"
 
+	"github.com/RealisLux/NeoDSE/internal/identity"
 	"github.com/RealisLux/NeoDSE/internal/store"
 )
+
+func generateEventID() string { return "evt-" + identity.RandomHex(16) }
 
 // writeQueuedEvent returns the stable accepted response for committed operations.
 func writeQueuedEvent(w http.ResponseWriter, eventID string) {

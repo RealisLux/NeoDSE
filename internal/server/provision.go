@@ -297,10 +297,7 @@ func prepareAgentProvisioning(server *Server, options agentProvisionOptions, req
 	if err != nil {
 		return agentProvisionPlan{}, err
 	}
-	agentPSK, err := provisioning.RandomPSK()
-	if err != nil {
-		return agentProvisionPlan{}, err
-	}
+	agentPSK := provisioning.RandomPSK()
 	agentIP, err := nextAgentIP(network, serverIP, fields["allowedips"])
 	if err != nil {
 		return agentProvisionPlan{}, err

@@ -11,12 +11,11 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
-	"io"
 	"os"
 	"path/filepath"
 	"syscall"
 
-	"golang.org/x/sys/unix"
+	"github.com/RealisLux/NeoDSE/internal/regularfile"
 )
 
 const vncCertificatePath = "/var/lib/neodse-vnc/server.crt"
@@ -27,32 +26,24 @@ func loadVNCTLSConfig(path string) (*tls.Config, error) {
 	if err != nil {
 		return nil, err
 	}
-	parentOwner, ok := parent.Sys().(*syscall.Stat_t)
-	if !ok || !parent.IsDir() || parentOwner.Uid != 0 || parent.Mode().Perm()&0o022 != 0 {
+	if !parent.IsDir() || !rootControlled(parent) {
 		return nil, errors.New("VNC trust directory must be root-owned and not group/world writable")
 	}
-	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
+	contents, err := regularfile.Read(path, 16<<10, func(info os.FileInfo) error {
+		if !rootControlled(info) {
+			return errors.New("VNC trust file must be root-owned and not group/world writable")
+		}
+		return nil
+	})
 	if err != nil {
 		return nil, err
-	}
-	file := os.NewFile(uintptr(fd), path)
-	defer file.Close()
-	information, err := file.Stat()
-	if err != nil {
-		return nil, err
-	}
-	owner, ok := information.Sys().(*syscall.Stat_t)
-	if !ok || !information.Mode().IsRegular() || owner.Uid != 0 || information.Mode().Perm()&0o022 != 0 {
-		return nil, errors.New("VNC trust file must be regular, root-owned and not group/world writable")
-	}
-	contents, err := io.ReadAll(io.LimitReader(file, 16385))
-	if err != nil {
-		return nil, err
-	}
-	if len(contents) > 16384 {
-		return nil, errors.New("VNC trust certificate exceeds 16 KiB")
 	}
 	return vncTLSConfig(contents)
+}
+
+func rootControlled(info os.FileInfo) bool {
+	owner, ok := info.Sys().(*syscall.Stat_t)
+	return ok && owner.Uid == 0 && info.Mode().Perm()&0o022 == 0
 }
 
 // vncTLSConfig trusts only the provisioned certificate, never the system CA pool.

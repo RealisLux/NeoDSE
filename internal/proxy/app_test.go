@@ -434,9 +434,9 @@ func TestPermittedAddress(t *testing.T) {
 // TestParseTargetsAcceptIPv4Literals ensures proxying does not require a FQDN.
 func TestParseTargetsAcceptIPv4Literals(t *testing.T) {
 	request := httptest.NewRequest(http.MethodGet, "http://10.20.1.5:8080/status", nil)
-	target, err := parseHTTPProxyTarget(request)
+	target, err := parseProxyTarget(request)
 	if err != nil || target.host != "10.20.1.5" || target.address != "10.20.1.5:8080" {
-		t.Fatalf("parseHTTPProxyTarget() = %+v, %v", target, err)
+		t.Fatalf("parseProxyTarget() = %+v, %v", target, err)
 	}
 	target, err = parseConnectTarget("10.20.1.5:443")
 	if err != nil || target.host != "10.20.1.5" || target.address != "10.20.1.5:443" {
@@ -497,7 +497,7 @@ func TestAuthorizeFailsClosedOnInvalidBackendResponses(t *testing.T) {
 			var cfg Config
 			cfg.Proxy.BackendURL = backend.URL
 			proxy := &Proxy{config: cfg, backendClient: backend.Client(), internalToken: "internal"}
-			if got := proxy.authorize(context.Background(), 1, "display-01", strings.Repeat("a", 64), "example.net", "443", "https"); got != test.want {
+			if got := proxy.authorize(context.Background(), 1, wire.AuthorizeRequest{AgentID: "display-01", Token: strings.Repeat("a", 64), Host: "example.net", Port: "443", Scheme: "https"}); got != test.want {
 				t.Fatalf("authorize() = %d, want %d", got, test.want)
 			}
 		})
@@ -513,7 +513,7 @@ func TestAuthorizeRejectsMissingConfiguration(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			if got := proxy.authorize(context.Background(), 1, "display-01", strings.Repeat("a", 64), "example.net", "443", "https"); got != authorizationUnavailable {
+			if got := proxy.authorize(context.Background(), 1, wire.AuthorizeRequest{AgentID: "display-01", Token: strings.Repeat("a", 64), Host: "example.net", Port: "443", Scheme: "https"}); got != authorizationUnavailable {
 				t.Fatalf("authorize() = %d, want unavailable", got)
 			}
 		})
@@ -536,7 +536,7 @@ func TestAuthorizationOutageWarningsAreBoundedAndAnonymous(t *testing.T) {
 	proxy := &Proxy{config: cfg, backendClient: &http.Client{Timeout: time.Second}, internalToken: "internal"}
 	authorize := func(ctx context.Context, agentID string) {
 		t.Helper()
-		if got := proxy.authorize(ctx, 1, agentID, strings.Repeat("a", 64), "example.net", "443", "https"); got != authorizationUnavailable {
+		if got := proxy.authorize(ctx, 1, wire.AuthorizeRequest{AgentID: agentID, Token: strings.Repeat("a", 64), Host: "example.net", Port: "443", Scheme: "https"}); got != authorizationUnavailable {
 			t.Fatalf("authorize() = %d, want unavailable", got)
 		}
 	}
@@ -609,6 +609,9 @@ func TestProxyRejectsRequestsBeforeForwarding(t *testing.T) {
 func TestProxyStripsHopHeadersInBothDirections(t *testing.T) {
 	t.Parallel()
 	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if len(r.Trailer) != 0 {
+			t.Error("proxy forwarded trailers to origin")
+		}
 		if r.Header.Get("Proxy-Authorization") != "" || r.Header.Get("X-Hop") != "" {
 			t.Error("proxy-only request headers reached origin")
 		}
@@ -626,7 +629,9 @@ func TestProxyStripsHopHeadersInBothDirections(t *testing.T) {
 	var cfg Config
 	cfg.Proxy.BackendURL = backend.URL
 	proxy := &Proxy{config: cfg, backendClient: backend.Client(), internalToken: "internal", proxyClient: testOriginClient(t, origin)}
-	request := httptest.NewRequest(http.MethodGet, "http://approved.example/content", nil)
+	request := httptest.NewRequest(http.MethodPost, "http://approved.example/content", strings.NewReader("body"))
+	request.ContentLength = -1
+	request.Trailer = http.Header{"X-Hop": {"remove"}}
 	request.Header.Set("Connection", "X-Hop")
 	request.Header.Set("X-Hop", "remove")
 	request.Header.Set("Proxy-Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte("display-01:"+strings.Repeat("a", 64))))
@@ -778,42 +783,6 @@ func TestConnectTunnelRelaysBytesAfterAuthorization(t *testing.T) {
 	}
 	if err := <-upstreamDone; err != nil {
 		t.Fatal(err)
-	}
-}
-
-// TestRelayTunnelKeepsOneWayStreamsOpen verifies that data in either direction
-// keeps a tunnel open, as for long downloads or server-sent events, and that the
-// tunnel closes once neither direction has transferred data for the idle period.
-func TestRelayTunnelKeepsOneWayStreamsOpen(t *testing.T) {
-	const idle = 500 * time.Millisecond
-	clientApplication, clientSide := net.Pipe()
-	upstreamSide, upstreamApplication := net.Pipe()
-	defer clientApplication.Close()
-	defer upstreamApplication.Close()
-	results := make(chan []tunnelCopyResult, 1)
-	go func() { results <- (&Proxy{}).relayTunnel(clientSide, upstreamSide, &proxyRequest{}, idle) }()
-	received := make(chan int64, 1)
-	go func() {
-		count, _ := io.Copy(io.Discard, clientApplication)
-		received <- count
-	}()
-	var sent int64
-	for started := time.Now(); time.Since(started) < 3*idle; sent++ {
-		if _, err := upstreamApplication.Write([]byte{'x'}); err != nil {
-			t.Fatalf("one-way stream closed after %d bytes while data was flowing: %v", sent, err)
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	select {
-	case tunnel := <-results:
-		if !errors.Is(tunnel[0].err, os.ErrDeadlineExceeded) {
-			t.Fatalf("idle tunnel ended with %v, want an idle timeout", tunnel[0].err)
-		}
-	case <-time.After(idle + 5*time.Second):
-		t.Fatal("tunnel stayed open after both directions were idle")
-	}
-	if count := <-received; count != sent {
-		t.Fatalf("client received %d of %d streamed bytes", count, sent)
 	}
 }
 

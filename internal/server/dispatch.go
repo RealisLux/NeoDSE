@@ -30,8 +30,8 @@ func (s *Server) publishDesiredStateWithApply(record store.DesiredRecord, eventI
 	if session == nil {
 		return fmt.Errorf("%w: %s", errAgentOffline, record.AgentID)
 	}
-	session.mu.Lock()
-	defer session.mu.Unlock()
+	session.sendMu.Lock()
+	defer session.sendMu.Unlock()
 	if s.sessionFor(record.AgentID) != session {
 		return errAgentOffline
 	}
@@ -48,10 +48,7 @@ func (s *Server) publishDesiredStateWithApply(record store.DesiredRecord, eventI
 		// Keep the original publication bound to its requested revision. The
 		// latest state gets its own event so acceptance can expire superseded
 		// publications and accept the revision that the display actually applied.
-		eventID, err = generateEventID()
-		if err != nil {
-			return err
-		}
+		eventID = generateEventID()
 		latest, err = s.store.CreateStateEvent(ctx, eventID, "reconciliation", record.AgentID, time.Now().UTC())
 		if err != nil {
 			return err
@@ -101,8 +98,8 @@ func (s *Server) publishCommand(record store.PendingCommand) error {
 	if session == nil {
 		return fmt.Errorf("%w: %s", errAgentOffline, record.AgentID)
 	}
-	session.mu.Lock()
-	defer session.mu.Unlock()
+	session.sendMu.Lock()
+	defer session.sendMu.Unlock()
 	if s.sessionFor(record.AgentID) != session {
 		return errAgentOffline
 	}

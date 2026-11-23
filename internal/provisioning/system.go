@@ -7,11 +7,8 @@ package provisioning
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -20,15 +17,14 @@ import (
 	"time"
 
 	"github.com/RealisLux/NeoDSE/internal/config"
+	"github.com/RealisLux/NeoDSE/internal/identity"
+	"github.com/RealisLux/NeoDSE/internal/keyderivation"
+	"github.com/RealisLux/NeoDSE/internal/regularfile"
 )
 
 // RandomPSK returns a cryptographically random application pre-shared key.
-func RandomPSK() (string, error) {
-	b := make([]byte, 32)
-	if _, err := rand.Read(b); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(b), nil
+func RandomPSK() string {
+	return identity.RandomHex(keyderivation.PSKBytes)
 }
 
 // Run executes one allowlisted fixed-path provisioning command with bounded input and output.
@@ -69,30 +65,7 @@ func Run(input string, name string, args ...string) (string, error) {
 // symlink and caps memory use. Provisioning callers validate the decoded data
 // before using it.
 func ReadBoundedFile(path string, maximum int64) ([]byte, error) {
-	if maximum < 1 {
-		return nil, errors.New("invalid file size limit")
-	}
-	fd, err := syscall.Open(path, syscall.O_RDONLY|syscall.O_CLOEXEC|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
-	if err != nil {
-		return nil, err
-	}
-	file := os.NewFile(uintptr(fd), path)
-	defer file.Close()
-	info, err := file.Stat()
-	if err != nil {
-		return nil, err
-	}
-	if !info.Mode().IsRegular() {
-		return nil, errors.New("input is not a regular file")
-	}
-	contents, err := io.ReadAll(io.LimitReader(file, maximum+1))
-	if err != nil {
-		return nil, err
-	}
-	if int64(len(contents)) > maximum {
-		return nil, errors.New("input exceeds size limit")
-	}
-	return contents, nil
+	return regularfile.Read(path, maximum, nil)
 }
 
 // ReadWireGuardConfig reads one bounded configuration from the fixed
@@ -117,21 +90,7 @@ func readWireGuardConfig(root *os.Root, name string) ([]byte, error) {
 		return nil, err
 	}
 	defer file.Close()
-	info, err := file.Stat()
-	if err != nil {
-		return nil, err
-	}
-	if !info.Mode().IsRegular() {
-		return nil, errors.New("WireGuard configuration is not a regular file")
-	}
-	contents, err := io.ReadAll(io.LimitReader(file, 1<<20+1))
-	if err != nil {
-		return nil, err
-	}
-	if len(contents) > 1<<20 {
-		return nil, errors.New("WireGuard configuration exceeds 1 MiB")
-	}
-	return contents, nil
+	return regularfile.ReadOpened(file, 1<<20, nil)
 }
 
 // FileSnapshot captures one bounded regular file so a multi-file provisioning
@@ -149,28 +108,22 @@ type FileSnapshot struct {
 // a valid snapshot and is removed by Restore if the operation created it.
 func SnapshotFile(path string, maximum int64) (FileSnapshot, error) {
 	snapshot := FileSnapshot{path: path}
-	info, err := os.Lstat(path)
+	contents, err := regularfile.Read(path, maximum, func(info os.FileInfo) error {
+		stat, ok := info.Sys().(*syscall.Stat_t)
+		if !ok {
+			return errors.New("provisioning target ownership is unavailable")
+		}
+		snapshot.mode = info.Mode().Perm()
+		snapshot.uid, snapshot.gid = int(stat.Uid), int(stat.Gid)
+		return nil
+	})
 	if errors.Is(err, os.ErrNotExist) {
 		return snapshot, nil
 	}
 	if err != nil {
 		return snapshot, err
 	}
-	if !info.Mode().IsRegular() {
-		return snapshot, errors.New("provisioning target is not a regular file")
-	}
-	contents, err := ReadBoundedFile(path, maximum)
-	if err != nil {
-		return snapshot, err
-	}
-	stat, ok := info.Sys().(*syscall.Stat_t)
-	if !ok {
-		return snapshot, errors.New("provisioning target ownership is unavailable")
-	}
 	snapshot.contents = contents
-	snapshot.mode = info.Mode().Perm()
-	snapshot.uid = int(stat.Uid)
-	snapshot.gid = int(stat.Gid)
 	snapshot.exists = true
 	return snapshot, nil
 }

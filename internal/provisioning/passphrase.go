@@ -6,6 +6,7 @@
 package provisioning
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -24,50 +25,51 @@ var ErrPassphraseMismatch = errors.New("passphrases do not match")
 // first line. Input is read one byte at a time so later lines, such as a
 // provisioning block, stay unread. Cancellation restores the terminal.
 func ReadPassphrase(ctx context.Context, input *os.File, output io.Writer, prompt string, limit int) ([]byte, error) {
-	if limit < 1 {
-		return nil, errors.New("invalid passphrase size limit")
-	}
-	restore, terminal, err := disableEcho(input)
-	if err != nil {
-		return nil, err
-	}
-	if terminal {
-		defer restore()
-		if _, err := io.WriteString(output, prompt); err != nil {
-			return nil, err
-		}
-		defer func() { _, _ = io.WriteString(output, "\n") }()
-	}
-	passphrase, err := readLine(&blockInput{ctx: ctx, file: input}, limit)
-	if contextErr := ctx.Err(); contextErr != nil {
-		clear(passphrase)
-		return nil, contextErr
-	}
-	if err != nil {
-		clear(passphrase)
-		return nil, err
-	}
-	return passphrase, nil
+	return readPassphrase(ctx, input, output, prompt, limit, false)
 }
 
 // ReadNewPassphrase reads a passphrase and, on a terminal, a matching confirmation.
 func ReadNewPassphrase(ctx context.Context, input *os.File, output io.Writer, prompt string, limit int) ([]byte, error) {
-	passphrase, err := ReadPassphrase(ctx, input, output, prompt, limit)
+	return readPassphrase(ctx, input, output, prompt, limit, true)
+}
+
+func readPassphrase(ctx context.Context, input *os.File, output io.Writer, prompt string, limit int, confirm bool) ([]byte, error) {
+	if limit < 1 {
+		return nil, errors.New("invalid passphrase size limit")
+	}
+	restore, err := disableEcho(input)
 	if err != nil {
 		return nil, err
 	}
-	if !isTerminal(input) {
-		return passphrase, nil
+	if restore != nil {
+		defer restore()
 	}
-	confirmation, err := ReadPassphrase(ctx, input, output, "Repeat the passphrase: ", limit)
-	if err != nil {
-		clear(passphrase)
-		return nil, err
+	read := func(prompt string) ([]byte, error) {
+		if restore != nil {
+			if _, err := io.WriteString(output, prompt); err != nil {
+				return nil, err
+			}
+			defer fmt.Fprintln(output)
+		}
+		passphrase, err := readLine(&blockInput{ctx: ctx, file: input}, limit)
+		if contextErr := ctx.Err(); contextErr != nil {
+			clear(passphrase)
+			return nil, contextErr
+		}
+		return passphrase, err
 	}
+	passphrase, err := read(prompt)
+	if err != nil || restore == nil || !confirm {
+		return passphrase, err
+	}
+	confirmation, err := read("Repeat the passphrase: ")
 	defer clear(confirmation)
-	if string(passphrase) != string(confirmation) {
+	if err == nil && !bytes.Equal(passphrase, confirmation) {
+		err = ErrPassphraseMismatch
+	}
+	if err != nil {
 		clear(passphrase)
-		return nil, ErrPassphraseMismatch
+		return nil, err
 	}
 	return passphrase, nil
 }
@@ -110,7 +112,7 @@ func readLine(input io.Reader, limit int) ([]byte, error) {
 }
 
 // descriptor returns the open file descriptor of input in system-call form.
-func descriptor(input *os.File) (int, error) {
+func descriptor(input *os.File) (int32, error) {
 	fd := input.Fd()
 	if fd == ^uintptr(0) {
 		return 0, os.ErrClosed
@@ -118,35 +120,28 @@ func descriptor(input *os.File) (int, error) {
 	if fd > math.MaxInt32 {
 		return 0, os.ErrInvalid
 	}
-	return int(fd), nil
-}
-
-// isTerminal reports whether input is a terminal device.
-func isTerminal(input *os.File) bool {
-	fd, err := descriptor(input)
-	if err != nil {
-		return false
-	}
-	_, err = unix.IoctlGetTermios(fd, unix.TCGETS)
-	return err == nil
+	return int32(fd), nil
 }
 
 // disableEcho turns off terminal echo while keeping line editing and signals.
-func disableEcho(input *os.File) (func(), bool, error) {
+func disableEcho(input *os.File) (func(), error) {
 	fd, err := descriptor(input)
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
-	original, err := unix.IoctlGetTermios(fd, unix.TCGETS)
+	original, err := unix.IoctlGetTermios(int(fd), unix.TCGETS)
+	if errors.Is(err, unix.ENOTTY) {
+		return nil, nil
+	}
 	if err != nil {
-		return func() {}, false, nil
+		return nil, fmt.Errorf("read terminal attributes: %w", err)
 	}
 	silent := *original
 	silent.Lflag &^= unix.ECHO
 	silent.Lflag |= unix.ICANON | unix.ISIG
 	silent.Iflag |= unix.ICRNL
-	if err := unix.IoctlSetTermios(fd, unix.TCSETS, &silent); err != nil {
-		return nil, true, fmt.Errorf("disable terminal echo: %w", err)
+	if err := unix.IoctlSetTermios(int(fd), unix.TCSETS, &silent); err != nil {
+		return nil, fmt.Errorf("disable terminal echo: %w", err)
 	}
-	return func() { _ = unix.IoctlSetTermios(fd, unix.TCSETS, original) }, true, nil
+	return func() { _ = unix.IoctlSetTermios(int(fd), unix.TCSETS, original) }, nil
 }

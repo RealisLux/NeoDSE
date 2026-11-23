@@ -97,7 +97,7 @@ func TestUIRequestCancellation(t *testing.T) {
 	}()
 	requestDone := make(chan error, 1)
 	go func() {
-		_, err := agent.sendUIRequest(uiDefaultRequest{Command: "default"})
+		_, err := agent.sendUIRequest(uiCommandRequest{Command: "default"})
 		requestDone <- err
 	}()
 	select {
@@ -115,7 +115,7 @@ func TestUIRequestCancellation(t *testing.T) {
 		t.Fatal("agent cancellation did not interrupt the renderer request")
 	}
 	// A new status update after cancellation must not dial the renderer again.
-	if _, err := agent.sendUIRequest(uiDefaultRequest{Command: "default"}); err == nil {
+	if _, err := agent.sendUIRequest(uiCommandRequest{Command: "default"}); err == nil {
 		t.Fatal("cancelled agent started a new renderer request")
 	}
 }
@@ -239,7 +239,7 @@ func TestPlaylistUIRequestExcludesControllerProxyPolicy(t *testing.T) {
 
 // TestReloadUIRequestHasNoMutablePayload keeps reconnect reloads narrowly scoped.
 func TestReloadUIRequestHasNoMutablePayload(t *testing.T) {
-	payload, err := json.Marshal(uiReloadRequest{Command: "reload"})
+	payload, err := json.Marshal(uiCommandRequest{Command: "reload"})
 	if err != nil {
 		t.Fatalf("marshal UI reload request: %v", err)
 	}

@@ -173,12 +173,13 @@ func TestAccountListingReplacementExpiryAndDeletion(t *testing.T) {
 	putTestAgent(t, store, "display-01")
 	ctx := context.Background()
 	now := time.Now().UTC()
-	account, token, err := store.CreateAccount(ctx, AccountInput{Name: "viewer", Description: "initial", Roles: []string{"viewer"}, AllAgents: true}, false, now)
+	account, token, err := store.CreateAccount(ctx, AccountInput{Name: "viewer", Description: "initial", Roles: []string{"viewer", "alert_operator"}, AllAgents: true}, false, now)
 	if err != nil {
 		t.Fatal(err)
 	}
 	accounts, err := store.Accounts(ctx)
-	if err != nil || len(accounts) != 1 || accounts[0].ID != account.ID {
+	if err != nil || len(accounts) != 1 || !reflect.DeepEqual(accounts[0], account) ||
+		!reflect.DeepEqual(account.Roles, []string{"alert_operator", "viewer"}) || account.Agents != nil {
 		t.Fatalf("Accounts()=%#v error=%v", accounts, err)
 	}
 	expires := now.Add(time.Hour)

@@ -8,22 +8,18 @@ package server
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/binary"
-	"encoding/hex"
 	"errors"
-	"fmt"
 	"image/jpeg"
 	"net/http"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
+	"github.com/RealisLux/NeoDSE/internal/identity"
 	"github.com/RealisLux/NeoDSE/internal/keyderivation"
 	"github.com/RealisLux/NeoDSE/internal/protocol"
-	"github.com/RealisLux/NeoDSE/internal/replay"
 	"github.com/RealisLux/NeoDSE/internal/wire"
 )
 
@@ -82,19 +78,13 @@ func (s *Server) displayStreamRoute(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, http.StatusConflict, "agent is offline")
 		return
 	}
-	streamBytes := make([]byte, 16)
-	if _, err := rand.Read(streamBytes); err != nil {
-		writeAPIError(w, http.StatusInternalServerError, "could not create display stream")
-		return
-	}
-	token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
-	parts := strings.Split(token, "_")
-	if len(parts) != 3 {
+	token, tokenID, ok := bearerCredential(r)
+	if !ok {
 		writeAPIError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
-	relay := newDisplayRelay(agentID, hex.EncodeToString(streamBytes), agentSession)
-	relay.tokenID, relay.tokenDigest = parts[1], sha256.Sum256([]byte(token))
+	relay := newDisplayRelay(agentID, identity.RandomHex(16), agentSession)
+	relay.tokenID, relay.tokenDigest = tokenID, sha256.Sum256([]byte(token))
 	if !s.installDisplayRelay(relay) {
 		writeAPIError(w, http.StatusConflict, "another display viewer is active")
 		return
@@ -102,29 +92,24 @@ func (s *Server) displayStreamRoute(w http.ResponseWriter, r *http.Request) {
 	defer s.removeDisplayRelay(relay)
 	for _, step := range []struct {
 		action, reply string
-		timeout       time.Duration
-	}{{"prepare", "ready", 15 * time.Second}, {"open", "open", 15 * time.Second}} {
+	}{{"prepare", "ready"}, {"open", "open"}} {
 		if err := s.sendDisplayFrame(relay, step.action, nil); err != nil {
 			writeAPIError(w, http.StatusConflict, "agent display session changed")
 			return
 		}
-		timer := time.NewTimer(step.timeout)
 		select {
 		case message := <-relay.control:
-			timer.Stop()
 			if message.Action != step.reply {
 				writeAPIError(w, http.StatusServiceUnavailable, "agent could not start read-only display capture")
 				return
 			}
 		case <-relay.done:
-			timer.Stop()
 			writeAPIError(w, http.StatusServiceUnavailable, "agent display relay closed")
 			return
-		case <-timer.C:
+		case <-time.After(15 * time.Second):
 			writeAPIError(w, http.StatusGatewayTimeout, "display capture startup timed out")
 			return
 		case <-r.Context().Done():
-			timer.Stop()
 			return
 		}
 	}
@@ -188,14 +173,12 @@ func (s *Server) displayStreamRoute(w http.ResponseWriter, r *http.Request) {
 
 // installDisplayRelay reserves the single viewer slot for an agent.
 func (s *Server) installDisplayRelay(relay *displayRelay) bool {
-	s.displayMu.Lock()
-	defer s.displayMu.Unlock()
-	for _, current := range s.displayRelays {
-		if current.agentID == relay.agentID {
-			return false
-		}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if relay.session == nil || s.sessions[relay.agentID] != relay.session || s.displayRelays[relay.agentID] != nil {
+		return false
 	}
-	s.displayRelays[relay.streamID] = relay
+	s.displayRelays[relay.agentID] = relay
 	return true
 }
 
@@ -204,23 +187,11 @@ func (s *Server) removeDisplayRelay(relay *displayRelay) {
 	relay.close()
 	// Order local close before admitting a replacement capture on the agent channel.
 	_ = s.sendDisplayFrame(relay, "close", nil)
-	s.displayMu.Lock()
-	if s.displayRelays[relay.streamID] == relay {
-		delete(s.displayRelays, relay.streamID)
+	s.mu.Lock()
+	if s.displayRelays[relay.agentID] == relay {
+		delete(s.displayRelays, relay.agentID)
 	}
-	s.displayMu.Unlock()
-}
-
-// closeDisplayRelays closes every relay associated with an agent or all agents.
-func (s *Server) closeDisplayRelays(agentID string) {
-	s.displayMu.Lock()
-	for streamID, relay := range s.displayRelays {
-		if agentID == "" || relay.agentID == agentID {
-			delete(s.displayRelays, streamID)
-			relay.close()
-		}
-	}
-	s.displayMu.Unlock()
+	s.mu.Unlock()
 }
 
 // sendDisplayFrame signs one server-to-agent display control message.
@@ -229,8 +200,8 @@ func (s *Server) sendDisplayFrame(relay *displayRelay, action string, data []byt
 	if session == nil || session != relay.session {
 		return errors.New("agent session changed")
 	}
-	session.mu.Lock()
-	defer session.mu.Unlock()
+	session.sendMu.Lock()
+	defer session.sendMu.Unlock()
 	s.mu.RLock()
 	active := s.sessions[relay.agentID] == session
 	s.mu.RUnlock()
@@ -270,44 +241,25 @@ func (s *Server) handleDisplayFrame(agentID string, payload []byte) error {
 	}
 	session.receiveMu.Lock()
 	defer session.receiveMu.Unlock()
-	session.mu.Lock()
-	if message.SessionID != session.id {
-		session.mu.Unlock()
-		return errors.New("display session changed")
-	}
-	if message.Sequence != session.lastReceived+1 {
-		expected := session.lastReceived + 1
-		session.mu.Unlock()
-		return fmt.Errorf("nonconsecutive display sequence: received=%d expected=%d", message.Sequence, expected)
+	if err := session.checkSequence("display", message.SessionID, message.Sequence); err != nil {
+		return err
 	}
 	expected, err := protocol.SignDisplay(message, session.keys[keyderivation.TransportDisplay])
-	if err != nil || !protocol.Verify(message.Signature, expected) {
-		session.mu.Unlock()
-		return errors.New("display authentication failed")
-	}
-	timestamp, err := time.Parse(time.RFC3339Nano, message.Timestamp)
-	if err != nil {
-		session.mu.Unlock()
-		return errors.New("invalid display timestamp")
-	}
-	if !replay.Fresh(timestamp, time.Now().UTC(), wire.MaxClockSkew) {
-		session.mu.Unlock()
-		return errors.New("stale display timestamp")
+	if err := checkSignedTimestamp("display", message.Timestamp, err == nil && protocol.Verify(message.Signature, expected)); err != nil {
+		return err
 	}
 	if message.Action == "data" {
 		// Inspect only the JPEG header before the browser can allocate its decoded image.
 		geometry, err := jpeg.DecodeConfig(bytes.NewReader(message.Data))
 		if err != nil || geometry.Width <= 0 || geometry.Height <= 0 || int64(geometry.Width)*int64(geometry.Height) > wire.MaxDisplayPixels {
-			session.mu.Unlock()
 			return errors.New("invalid JPEG header or dimensions")
 		}
 	}
 	session.lastReceived = message.Sequence
-	session.mu.Unlock()
-	s.displayMu.Lock()
-	relay := s.displayRelays[message.StreamID]
-	s.displayMu.Unlock()
-	if relay == nil || relay.agentID != agentID {
+	s.mu.RLock()
+	relay := s.displayRelays[agentID]
+	s.mu.RUnlock()
+	if relay == nil || relay.streamID != message.StreamID || relay.session != session {
 		return nil
 	}
 	if message.Action == "data" {

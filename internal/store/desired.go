@@ -57,7 +57,7 @@ func (store *Store) UpdateDesiredStates(ctx context.Context, eventID, source str
 	}
 	defer tx.Rollback()
 	stamp := now.UTC().Format(time.RFC3339Nano)
-	if _, err = tx.ExecContext(ctx, `INSERT INTO command_events(event_id,source,created_at,updated_at) VALUES(?,?,?,?)`, eventID, source, stamp, stamp); err != nil {
+	if err := insertEvent(ctx, tx, eventID, source, stamp); err != nil {
 		return nil, err
 	}
 	records := make([]DesiredRecord, 0, len(targets))
@@ -97,14 +97,11 @@ func (store *Store) UpdateDesiredStates(ctx context.Context, eventID, source str
 	return records, nil
 }
 
-// loadDesired reads a state and its ordered playlist fields using either a DB or transaction.
-func loadDesired(ctx context.Context, queryer interface {
-	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
-	QueryRowContext(context.Context, string, ...any) *sql.Row
-}, agentID string) (DesiredRecord, error) {
+// loadDesired reads the complete state from the caller's transaction.
+func loadDesired(ctx context.Context, tx *sql.Tx, agentID string) (DesiredRecord, error) {
 	var record DesiredRecord
 	var updated string
-	err := queryer.QueryRowContext(ctx, `SELECT agent_id,generation,revision,content_mode,interval_seconds,start_at,updated_at FROM desired_states WHERE agent_id=?`, agentID).Scan(
+	err := tx.QueryRowContext(ctx, `SELECT agent_id,generation,revision,content_mode,interval_seconds,start_at,updated_at FROM desired_states WHERE agent_id=?`, agentID).Scan(
 		&record.AgentID, &record.Generation, &record.Revision, &record.State.Content.Mode,
 		&record.State.Content.Interval, &record.State.Content.StartAt, &updated,
 	)
@@ -115,11 +112,11 @@ func loadDesired(ctx context.Context, queryer interface {
 	if err != nil {
 		return record, fmt.Errorf("decode desired-state timestamp: %w", err)
 	}
-	record.State.Content.URLs, err = loadOrderedValues(ctx, queryer, `SELECT url FROM desired_playlist_items WHERE agent_id=? ORDER BY position`, agentID)
+	record.State.Content.URLs, err = collectStrings(tx.QueryContext(ctx, `SELECT url FROM desired_playlist_items WHERE agent_id=? ORDER BY position`, agentID))
 	if err != nil {
 		return record, err
 	}
-	record.State.Content.ProxyAllow, err = loadOrderedValues(ctx, queryer, `SELECT url FROM desired_proxy_items WHERE agent_id=? ORDER BY position`, agentID)
+	record.State.Content.ProxyAllow, err = collectStrings(tx.QueryContext(ctx, `SELECT url FROM desired_proxy_items WHERE agent_id=? ORDER BY position`, agentID))
 	if err != nil {
 		return record, err
 	}
@@ -127,26 +124,6 @@ func loadDesired(ctx context.Context, queryer interface {
 		return record, fmt.Errorf("stored desired state is invalid: %w", err)
 	}
 	return record, nil
-}
-
-// loadOrderedValues collects one ordered string column from a child table.
-func loadOrderedValues(ctx context.Context, queryer interface {
-	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
-}, query string, agentID string) ([]string, error) {
-	rows, err := queryer.QueryContext(ctx, query, agentID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var values []string
-	for rows.Next() {
-		var value string
-		if err := rows.Scan(&value); err != nil {
-			return nil, err
-		}
-		values = append(values, value)
-	}
-	return values, rows.Err()
 }
 
 // replaceDesired updates metadata and replaces content grants only for an explicit publication.

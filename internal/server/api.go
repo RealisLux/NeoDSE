@@ -81,21 +81,14 @@ func principalFor(r *http.Request) (Principal, bool) {
 // authMiddleware authenticates bearer tokens and logs every mutating request.
 func (s *Server) authMiddleware(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		auth := r.Header.Get("Authorization")
-		if !strings.HasPrefix(auth, "Bearer ") {
-			writeAPIError(w, http.StatusUnauthorized, "unauthorized")
-			s.logUnauthenticatedOutcome(r, http.StatusUnauthorized)
-			return
-		}
-		p, err := s.authenticateToken(r.Context(), strings.TrimPrefix(auth, "Bearer "))
+		p, err := s.authenticateRequest(r)
 		if err != nil {
+			status, message := http.StatusUnauthorized, "unauthorized"
 			if errors.Is(err, store.ErrUnavailable) || errors.Is(err, context.DeadlineExceeded) {
-				writeAPIError(w, http.StatusServiceUnavailable, "authentication storage unavailable")
-				s.logUnauthenticatedOutcome(r, http.StatusServiceUnavailable)
-				return
+				status, message = http.StatusServiceUnavailable, "authentication storage unavailable"
 			}
-			writeAPIError(w, http.StatusUnauthorized, "unauthorized")
-			s.logUnauthenticatedOutcome(r, http.StatusUnauthorized)
+			writeAPIError(w, status, message)
+			s.logUnauthenticatedOutcome(r, status)
 			return
 		}
 		authorized := r.WithContext(context.WithValue(r.Context(), authorizationContextKey{}, p))
@@ -134,13 +127,23 @@ func (w *statusWriter) Write(value []byte) (int, error) {
 // Unwrap preserves HTTP streaming and deadline support through the audit wrapper.
 func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
-// authenticateToken validates token shape before constant-time database authentication.
-func (s *Server) authenticateToken(ctx context.Context, token string) (Principal, error) {
-	parts := strings.Split(token, "_")
-	if len(parts) != 3 || parts[0] != "nds" || !validHexBytes(parts[1], 16) || !validHexBytes(parts[2], 32) {
+// bearerCredential checks the fixed-width token before any database lookup.
+func bearerCredential(r *http.Request) (token, id string, ok bool) {
+	token, ok = strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if !ok || len(token) != len("nds_")+32+1+64 {
+		return "", "", false
+	}
+	fields, ok := strings.CutPrefix(token, "nds_")
+	id, secret, found := strings.Cut(fields, "_")
+	return token, id, ok && found && validHexBytes(id, 16) && validHexBytes(secret, 32)
+}
+
+func (s *Server) authenticateRequest(r *http.Request) (Principal, error) {
+	token, id, ok := bearerCredential(r)
+	if !ok {
 		return Principal{}, store.ErrNotFound
 	}
-	authentication, err := s.store.AuthenticateAccount(ctx, parts[1], token, time.Now().UTC())
+	authentication, err := s.store.AuthenticateAccount(r.Context(), id, token, time.Now().UTC())
 	if err != nil {
 		return Principal{}, err
 	}
@@ -160,9 +163,9 @@ func (s *Server) authenticateToken(ctx context.Context, token string) (Principal
 }
 
 // requireCapability enforces both role capability and per-agent scope before a handler runs.
-func requireCapability(w http.ResponseWriter, r *http.Request, c capability, agentID string, broadcast bool) bool {
+func requireCapability(w http.ResponseWriter, r *http.Request, c capability, agentID string) bool {
 	p, ok := principalFor(r)
-	if !ok || !p.has(c) || (!broadcast && agentID != "" && !p.allowsAgent(agentID)) {
+	if !ok || !p.has(c) || (agentID != "" && !p.allowsAgent(agentID)) {
 		writeAPIError(w, http.StatusForbidden, "forbidden")
 		return false
 	}

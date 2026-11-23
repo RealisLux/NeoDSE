@@ -45,7 +45,8 @@ func TestRendererSessionEnvironment(t *testing.T) {
 			}
 			environment := filepath.Join(directory, "session.env")
 			const stale = "XDG_RUNTIME_DIR=/stale/runtime\nDBUS_SESSION_BUS_ADDRESS=unix:path=/stale/bus\n"
-			if scenario.name == "stale environment" || scenario.name == "activation failure" || scenario.name == "unsafe file permissions" {
+			switch scenario.name {
+			case "stale environment", "activation failure", "unsafe file permissions":
 				if err := os.WriteFile(environment, []byte(stale), 0o600); err != nil {
 					t.Fatal(err)
 				}
@@ -54,7 +55,7 @@ func TestRendererSessionEnvironment(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-			} else if scenario.name == "write failure" {
+			case "write failure":
 				if err := os.Mkdir(environment, 0o700); err != nil {
 					t.Fatal(err)
 				}

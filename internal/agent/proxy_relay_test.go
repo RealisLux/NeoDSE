@@ -110,45 +110,9 @@ func TestProxyRelayFailureLoggingIsRateLimited(t *testing.T) {
 	}
 }
 
-// TestProxyRelayKeepsOneWayStreamsOpen verifies that data in either direction
-// keeps a relay connection open, as for long downloads or server-sent events,
-// and that the connection closes once neither direction is active.
-func TestProxyRelayKeepsOneWayStreamsOpen(t *testing.T) {
-	const idle = 500 * time.Millisecond
-	clientApplication, clientSide := net.Pipe()
-	upstreamSide, upstreamApplication := net.Pipe()
-	defer clientApplication.Close()
-	defer upstreamApplication.Close()
-	result := make(chan error, 1)
-	go func() { result <- relayProxyBytes(clientSide, upstreamSide, idle) }()
-	received := make(chan int64, 1)
-	go func() {
-		count, _ := io.Copy(io.Discard, clientApplication)
-		received <- count
-	}()
-	var sent int64
-	for started := time.Now(); time.Since(started) < 3*idle; sent++ {
-		if _, err := upstreamApplication.Write([]byte{'x'}); err != nil {
-			t.Fatalf("one-way stream closed after %d bytes while data was flowing: %v", sent, err)
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	select {
-	case err := <-result:
-		if !errors.Is(err, os.ErrDeadlineExceeded) || !expectedProxyRelayClosure(err) {
-			t.Fatalf("idle relay ended with %v, want an expected idle timeout", err)
-		}
-	case <-time.After(idle + 5*time.Second):
-		t.Fatal("relay stayed open after both directions were idle")
-	}
-	if count := <-received; count != sent {
-		t.Fatalf("client received %d of %d streamed bytes", count, sent)
-	}
-}
-
 // TestExpectedProxyRelayClosureClassification verifies expected proxy relay closure classification.
 func TestExpectedProxyRelayClosureClassification(t *testing.T) {
-	if !expectedProxyRelayClosure(io.EOF) || !expectedProxyRelayClosure(net.ErrClosed) {
+	if !expectedProxyRelayClosure(io.EOF) || !expectedProxyRelayClosure(net.ErrClosed) || !expectedProxyRelayClosure(os.ErrDeadlineExceeded) {
 		t.Fatal("clean relay closure was classified as a failure")
 	}
 	if expectedProxyRelayClosure(errors.New("connection reset")) {

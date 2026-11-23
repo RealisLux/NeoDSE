@@ -223,15 +223,16 @@ func TestLeaseLimitFollowsConfiguredConnections(t *testing.T) {
 			p := &Proxy{connections: make(chan struct{}, limit)}
 			defer p.stopLeases()
 			for index := range limit + 1 {
-				ctx, cancel := context.WithCancel(context.Background())
+				_, cancel := context.WithCancel(context.Background())
 				defer cancel()
-				request := &proxyRequest{ctx: ctx, cancel: cancel, agentID: "display", token: strings.Repeat("ab", 32), authorizedAt: time.Now()}
-				bound := p.bindLease(request, proxyTarget{scheme: "https", host: fmt.Sprintf("content-%d.example", index), port: "443"})
+				grant := wire.AuthorizeRequest{AgentID: "display", Token: strings.Repeat("ab", 32), Scheme: "https", Host: fmt.Sprintf("content-%d.example", index), Port: "443"}
+				release := p.bindLease(cancel, grant, time.Now())
+				bound := release != nil
 				if bound != (index < limit) {
 					t.Fatalf("lease %d with connection limit %d bound=%t", index+1, limit, bound)
 				}
 				if bound {
-					defer request.releaseLease()
+					defer release()
 				}
 			}
 		})
@@ -246,11 +247,12 @@ func TestLeaseExpiryInterruptsSlowRenewal(t *testing.T) {
 	p.config.Proxy.BackendURL = backend.URL
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	request := &proxyRequest{ctx: ctx, cancel: cancel, agentID: "display", token: strings.Repeat("ab", 32), authorizedAt: time.Now()}
-	if !p.bindLease(request, proxyTarget{scheme: "https", host: "example.com", port: "443"}) {
+	grant := wire.AuthorizeRequest{AgentID: "display", Token: strings.Repeat("ab", 32), Scheme: "https", Host: "example.com", Port: "443"}
+	release := p.bindLease(cancel, grant, time.Now())
+	if release == nil {
 		t.Fatal("lease denied")
 	}
-	defer request.releaseLease()
+	defer release()
 	defer p.stopLeases()
 	select {
 	case <-ctx.Done():

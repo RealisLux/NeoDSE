@@ -55,7 +55,7 @@ func TestCacheCapacityPreservesReplayProtection(t *testing.T) {
 	if err := cache.Accept("fresh", now.Add(2*time.Minute), now.Add(2*time.Minute)); err != nil {
 		t.Fatal(err)
 	}
-	if len(cache.entries) != 1 || cache.entries[identifier{id: "fresh"}].IsZero() {
+	if _, ok := cache.entries[identifier{id: "fresh"}]; !ok || len(cache.entries) != 1 {
 		t.Fatalf("expired entries were not pruned: %+v", cache.entries)
 	}
 }

@@ -13,25 +13,20 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// UnknownUID is returned when the peer's credentials cannot be read. No
-// account has this UID, so comparing it with an expected UID always fails.
-const UnknownUID = ^uint32(0)
-
-// UID returns the effective UID of the process that connected the socket, or
-// UnknownUID.
-func UID(connection *net.UnixConn) uint32 {
+// Matches reports whether the kernel authenticated the expected UID on this Unix socket.
+func Matches(conn net.Conn, uid uint32) bool {
+	connection, ok := conn.(*net.UnixConn)
+	if !ok {
+		return false
+	}
 	raw, err := connection.SyscallConn()
 	if err != nil {
-		return UnknownUID
+		return false
 	}
-	uid := UnknownUID
-	if err := raw.Control(func(fd uintptr) {
-		credential, credentialErr := unix.GetsockoptUcred(int(fd), unix.SOL_SOCKET, unix.SO_PEERCRED)
-		if credentialErr == nil {
-			uid = credential.Uid
-		}
-	}); err != nil {
-		return UnknownUID
-	}
-	return uid
+	var matches bool
+	err = raw.Control(func(fd uintptr) {
+		credential, err := unix.GetsockoptUcred(int(fd), unix.SOL_SOCKET, unix.SO_PEERCRED)
+		matches = err == nil && credential.Uid == uid
+	})
+	return err == nil && matches
 }

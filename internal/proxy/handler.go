@@ -13,19 +13,16 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"os"
-	"sync/atomic"
 	"time"
 
 	"github.com/RealisLux/NeoDSE/internal/destination"
+	"github.com/RealisLux/NeoDSE/internal/relay"
+	"github.com/RealisLux/NeoDSE/internal/wire"
 )
 
 type proxyRequest struct {
 	ctx                context.Context
 	cancel             context.CancelFunc
-	releaseLease       func()
-	agentSlot          bool
-	authorizedAt       time.Time
 	id                 uint64
 	started            time.Time
 	agentID            string
@@ -51,12 +48,6 @@ func setLoggedTarget(request *proxyRequest, target proxyTarget) {
 	request.destinationHost = target.host
 	request.destinationPort = target.port
 	request.protocol = target.scheme
-}
-
-type tunnelCopyResult struct {
-	direction string
-	bytes     int64
-	err       error
 }
 
 // handleProxy applies connection limits and authentication before selecting one forwarding mode.
@@ -87,23 +78,18 @@ func (p *Proxy) handleProxy(w http.ResponseWriter, r *http.Request) {
 		}()
 	}
 
-	defer func() {
-		if request.releaseLease != nil {
-			request.releaseLease()
-		}
-		if request.agentSlot {
-			p.releaseAgentConnection(request.agentID)
-		}
-	}()
 	defer p.logRequestSummary(&request)
-
-	if !p.acquireConnection() {
-		request.outcome = "capacity_rejected"
-		p.logCapacityRejection("fleet", "proxy.max_connections")
-		http.Error(w, "proxy capacity reached", http.StatusServiceUnavailable)
-		return
+	if p.connections != nil {
+		select {
+		case p.connections <- struct{}{}:
+			defer func() { <-p.connections }()
+		default:
+			request.outcome = "capacity_rejected"
+			p.logCapacityRejection("fleet", "proxy.max_connections")
+			http.Error(w, "proxy capacity reached", http.StatusServiceUnavailable)
+			return
+		}
 	}
-	defer p.releaseConnection()
 
 	var credentialReason string
 	request.agentID, request.token, credentialReason = p.proxyCredentials(r)
@@ -112,50 +98,34 @@ func (p *Proxy) handleProxy(w http.ResponseWriter, r *http.Request) {
 		writeProxyAuthenticationRequired(w)
 		return
 	}
-	if r.Method == http.MethodConnect {
-		p.handleConnect(w, r, &request)
-		return
-	}
-	p.handleHTTP(w, r, &request)
-}
-
-// acquireConnection reserves one global proxy slot; a nil limiter means unlimited test capacity.
-func (p *Proxy) acquireConnection() bool {
-	if p.connections == nil {
-		return true
-	}
-	select {
-	case p.connections <- struct{}{}:
-		return true
-	default:
-		return false
-	}
-}
-
-// releaseConnection releases a global slot reserved by acquireConnection.
-func (p *Proxy) releaseConnection() {
-	if p.connections != nil {
-		<-p.connections
-	}
-}
-
-// handleHTTP validates an absolute target, authorizes it, and streams one HTTP response.
-func (p *Proxy) handleHTTP(w http.ResponseWriter, r *http.Request, request *proxyRequest) {
-	r.Body = http.MaxBytesReader(w, r.Body, 16<<20)
-	target, err := parseHTTPProxyTarget(r)
+	target, err := parseProxyTarget(r)
 	if err != nil {
 		request.outcome = "invalid_target"
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	if !p.authorizeTarget(w, request, target) {
+	release := p.authorizeTarget(w, &request, target)
+	if release == nil {
 		return
 	}
-	p.forwardHTTP(w, r, request, target)
+	defer release()
+	if r.Method == http.MethodConnect {
+		p.handleConnect(w, &request, target)
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 16<<20)
+	p.forwardHTTP(w, r, &request, target)
 }
 
-// parseHTTPProxyTarget accepts only absolute HTTP(S) request targets without user information and supplies the default port.
-func parseHTTPProxyTarget(r *http.Request) (proxyTarget, error) {
+// parseProxyTarget accepts a CONNECT authority or an absolute HTTP(S) URL.
+func parseProxyTarget(r *http.Request) (proxyTarget, error) {
+	if r.Method == http.MethodConnect {
+		target, err := parseConnectTarget(r.Host)
+		if err != nil {
+			return proxyTarget{}, errors.New("invalid CONNECT target")
+		}
+		return target, nil
+	}
 	if !r.URL.IsAbs() || r.URL.Hostname() == "" || r.URL.User != nil {
 		return proxyTarget{}, errors.New("absolute HTTP URL required")
 	}
@@ -166,9 +136,10 @@ func parseHTTPProxyTarget(r *http.Request) (proxyTarget, error) {
 }
 
 // authorizeTarget converts backend decisions into the only permitted client responses.
-func (p *Proxy) authorizeTarget(w http.ResponseWriter, request *proxyRequest, target proxyTarget) bool {
-	request.authorizedAt = time.Now()
-	decision := p.authorize(request.ctx, request.id, request.agentID, request.token, target.host, target.port, target.scheme)
+func (p *Proxy) authorizeTarget(w http.ResponseWriter, request *proxyRequest, target proxyTarget) func() {
+	issued := time.Now()
+	grant := wire.AuthorizeRequest{AgentID: request.agentID, Token: request.token, Host: target.host, Port: target.port, Scheme: target.scheme}
+	decision := p.authorize(request.ctx, request.id, grant)
 	switch decision {
 	case authorizationAllowed:
 		// Only the authority's authenticated identity may consume a display's
@@ -177,17 +148,21 @@ func (p *Proxy) authorizeTarget(w http.ResponseWriter, request *proxyRequest, ta
 			request.outcome = "capacity_rejected"
 			p.logCapacityRejection("display", "proxy.max_agent_connections")
 			http.Error(w, "agent proxy capacity reached", http.StatusServiceUnavailable)
-			return false
+			return nil
 		}
-		request.agentSlot = true
-		if !p.bindLease(request, target) {
+		release := p.bindLease(request.cancel, grant, issued)
+		if release == nil {
+			p.releaseAgentConnection(request.agentID)
 			request.outcome = "authorization_unavailable"
 			http.Error(w, "authorization unavailable", http.StatusServiceUnavailable)
-			return false
+			return nil
 		}
 		setLoggedTarget(request, target)
 		request.loggedAgentID = request.agentID
-		return true
+		return func() {
+			release()
+			p.releaseAgentConnection(request.agentID)
+		}
 	case authorizationCredentialsRejected:
 		request.outcome = "authentication_required"
 		writeProxyAuthenticationRequired(w)
@@ -200,7 +175,7 @@ func (p *Proxy) authorizeTarget(w http.ResponseWriter, request *proxyRequest, ta
 		request.outcome = "authorization_unavailable"
 		http.Error(w, "authorization unavailable", http.StatusServiceUnavailable)
 	}
-	return false
+	return nil
 }
 
 // forwardHTTP removes hop-by-hop data and streams one authorized upstream response.
@@ -214,6 +189,7 @@ func (p *Proxy) forwardHTTP(w http.ResponseWriter, r *http.Request, request *pro
 	outbound.URL.Host = target.address
 	outbound.Host = target.address
 	removeHopByHopHeaders(outbound.Header)
+	outbound.Trailer = nil
 
 	// #nosec G704 -- EXC-PROXY-AUTHORIZED-DIAL: authorization precedes one filtered resolution and a direct approved-IP dial.
 	response, err := p.proxyClient.Do(outbound)
@@ -240,18 +216,9 @@ func (p *Proxy) forwardHTTP(w http.ResponseWriter, r *http.Request, request *pro
 	request.outcome = "completed"
 }
 
-// handleConnect parses, authorizes, and dials one HTTPS tunnel target.
-func (p *Proxy) handleConnect(w http.ResponseWriter, r *http.Request, request *proxyRequest) {
-	target, err := parseConnectTarget(r.Host)
-	if err != nil {
-		request.outcome = "invalid_target"
-		http.Error(w, "invalid CONNECT target", http.StatusBadRequest)
-		return
-	}
-	if !p.authorizeTarget(w, request, target) {
-		return
-	}
-	dialContext, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+// handleConnect dials an authorized target and forwards the tunnel.
+func (p *Proxy) handleConnect(w http.ResponseWriter, request *proxyRequest, target proxyTarget) {
+	dialContext, cancel := context.WithTimeout(request.ctx, 10*time.Second)
 	defer cancel()
 	upstream, err := p.dialDestination(dialContext, "tcp", target.address)
 	if err != nil {
@@ -260,7 +227,7 @@ func (p *Proxy) handleConnect(w http.ResponseWriter, r *http.Request, request *p
 		return
 	}
 	defer upstream.Close()
-	p.establishTunnel(w, upstream, request, target)
+	p.establishTunnel(w, upstream, request)
 }
 
 // parseConnectTarget requires the standard host:port authority form.
@@ -273,7 +240,7 @@ func parseConnectTarget(authority string) (proxyTarget, error) {
 }
 
 // establishTunnel takes ownership of the hijacked client connection for a bounded relay.
-func (p *Proxy) establishTunnel(w http.ResponseWriter, upstream net.Conn, request *proxyRequest, target proxyTarget) {
+func (p *Proxy) establishTunnel(w http.ResponseWriter, upstream net.Conn, request *proxyRequest) {
 	hijacker, ok := w.(http.Hijacker)
 	if !ok {
 		request.outcome = "tunnel_failed"
@@ -287,7 +254,9 @@ func (p *Proxy) establishTunnel(w http.ResponseWriter, upstream net.Conn, reques
 		return
 	}
 	defer client.Close()
-	stopClose := context.AfterFunc(request.ctx, func() { _ = client.Close(); _ = upstream.Close() })
+	ctx, cancel := context.WithTimeout(request.ctx, 4*time.Hour)
+	defer cancel()
+	stopClose := context.AfterFunc(ctx, func() { _ = client.Close(); _ = upstream.Close() })
 	defer stopClose()
 	if _, err := buffered.WriteString("HTTP/1.1 200 Connection Established\r\n\r\n"); err != nil {
 		request.outcome = "tunnel_failed"
@@ -299,126 +268,25 @@ func (p *Proxy) establishTunnel(w http.ResponseWriter, upstream net.Conn, reques
 	}
 	if buffered.Reader.Buffered() > 0 {
 		_ = upstream.SetWriteDeadline(time.Now().Add(10 * time.Second))
-		if _, err := io.CopyN(upstream, buffered.Reader, int64(buffered.Reader.Buffered())); err != nil {
+		request.bytesToDestination, err = io.CopyN(upstream, buffered.Reader, int64(buffered.Reader.Buffered()))
+		if err != nil {
+			request.outcome = "tunnel_failed"
 			return
 		}
 	}
-	results := p.relayTunnel(client, upstream, request, tunnelIdleTimeout)
+	results := relay.Copy(client, upstream, relay.IdleTimeout)
 	request.outcome = "completed"
 	for _, result := range results {
-		if result.direction == "client_to_upstream" {
-			request.bytesToDestination = result.bytes
+		if result.Direction == "client_to_upstream" {
+			request.bytesToDestination += result.Bytes
 		} else {
-			request.bytesToClient = result.bytes
+			request.bytesToClient = result.Bytes
 		}
 	}
-	if results[0].err != nil {
+	if first := results[0]; first.Err != nil {
+		log.Printf("! Proxy CONNECT stream ended request_id=%d agent=%s direction=%s bytes=%d", request.id, request.loggedAgentID, first.Direction, first.Bytes)
 		request.outcome = "stream_failed"
 	}
-}
-
-// tunnelIdleTimeout closes a tunnel that carries no data in either direction.
-const tunnelIdleTimeout = 5 * time.Minute
-
-// tunnelActivity records the latest transfer in either tunnel direction, so a
-// one-way stream such as a long download or server-sent events stays open while
-// its other direction is silent. Offsets use the monotonic clock.
-type tunnelActivity struct {
-	opened time.Time
-	last   atomic.Int64
-}
-
-// newTunnelActivity starts the shared idle clock when a tunnel opens.
-func newTunnelActivity() *tunnelActivity {
-	return &tunnelActivity{opened: time.Now()}
-}
-
-// touch records a transfer in either direction.
-func (activity *tunnelActivity) touch() {
-	activity.last.Store(int64(time.Since(activity.opened)))
-}
-
-// deadline returns when the tunnel becomes idle unless more data is transferred.
-func (activity *tunnelActivity) deadline(idle time.Duration) time.Time {
-	return activity.opened.Add(time.Duration(activity.last.Load()) + idle)
-}
-
-// relayTunnel copies both directions until one side closes, neither direction
-// transfers data for the idle timeout, or four hours elapse.
-func (p *Proxy) relayTunnel(client, upstream net.Conn, request *proxyRequest, idle time.Duration) []tunnelCopyResult {
-	done := make(chan tunnelCopyResult, 2)
-	absoluteTimer := time.AfterFunc(4*time.Hour, func() {
-		_ = client.Close()
-		_ = upstream.Close()
-	})
-	defer absoluteTimer.Stop()
-	activity := newTunnelActivity()
-	go copyTunnel(done, "client_to_upstream", upstream, client, idle, activity)
-	go copyTunnel(done, "upstream_to_client", client, upstream, idle, activity)
-	first := <-done
-	_ = client.Close()
-	_ = upstream.Close()
-	second := <-done
-	if first.err != nil {
-		log.Printf("! Proxy CONNECT stream ended request_id=%d agent=%s direction=%s bytes=%d", request.id, request.loggedAgentID, first.direction, first.bytes)
-	}
-	return []tunnelCopyResult{first, second}
-}
-
-// copyTunnel reports completion of one tunnel direction without blocking its peer.
-func copyTunnel(done chan<- tunnelCopyResult, direction string, destination, source net.Conn, idle time.Duration, activity *tunnelActivity) {
-	bytesCopied, err := copyWithIdleDeadline(destination, source, idle, activity)
-	done <- tunnelCopyResult{direction: direction, bytes: bytesCopied, err: err}
-}
-
-// copyWithIdleDeadline streams bytes until the shared activity clock reports
-// that neither direction has transferred data for the idle period. Each write
-// must still make progress within the idle period.
-func copyWithIdleDeadline(destination, source net.Conn, idle time.Duration, activity *tunnelActivity) (int64, error) {
-	if idle <= 0 {
-		return 0, errors.New("invalid proxy tunnel idle timeout")
-	}
-	buffer := make([]byte, 32*1024)
-	var total int64
-	for {
-		_ = source.SetReadDeadline(activity.deadline(idle))
-		count, readErr := source.Read(buffer)
-		if count > 0 {
-			activity.touch()
-			written, writeErr := writeAllWithDeadline(destination, buffer[:count], idle)
-			total += int64(written)
-			if writeErr != nil {
-				return total, writeErr
-			}
-		}
-		if readErr != nil {
-			if errors.Is(readErr, io.EOF) {
-				return total, nil
-			}
-			// The other direction may have transferred data while this read waited.
-			if errors.Is(readErr, os.ErrDeadlineExceeded) && time.Now().Before(activity.deadline(idle)) {
-				continue
-			}
-			return total, readErr
-		}
-	}
-}
-
-// writeAllWithDeadline handles short writes while maintaining the tunnel idle deadline.
-func writeAllWithDeadline(destination net.Conn, data []byte, idle time.Duration) (int, error) {
-	written := 0
-	for written < len(data) {
-		_ = destination.SetWriteDeadline(time.Now().Add(idle))
-		count, err := destination.Write(data[written:])
-		written += count
-		if err != nil {
-			return written, err
-		}
-		if count == 0 {
-			return written, io.ErrNoProgress
-		}
-	}
-	return written, nil
 }
 
 // writeProxyAuthenticationRequired returns the standard renewable Basic-auth challenge.

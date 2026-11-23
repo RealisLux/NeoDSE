@@ -137,7 +137,7 @@ func TestRealAgentIntegration(t *testing.T) {
 	controller := testServerWithAgents(t, Config{Server: config.ServerSettings{TransportURL: "ws://" + address, TransportPSK: secret}}, map[string]string{"real-display": ""})
 	controller.clearSessions()
 	path := filepath.Join(t.TempDir(), "transport.yaml")
-	if err := os.WriteFile(path, []byte(fmt.Sprintf("transport:\n  listen: %s\n  controller_psk: %s\n", address, secret)), 0o600); err != nil {
+	if err := os.WriteFile(path, fmt.Appendf(nil, "transport:\n  listen: %s\n  controller_psk: %s\n", address, secret), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	transportDone := make(chan error, 1)
@@ -165,7 +165,7 @@ func TestRealAgentIntegration(t *testing.T) {
 	t.Cleanup(proxy.Close)
 	ui := newAgentUIFixture(t)
 	agentPath := filepath.Join(t.TempDir(), "agent.yaml")
-	agentConfig := []byte(fmt.Sprintf("agent:\n  id: real-display\n  psk: %s\n  wireguard_interface: wg0\n  ui_socket: %s\ntransport:\n  url: ws://%s\nproxy:\n  url: %s\ncec:\n  enabled: false\n", strings.Repeat("ab", 32), ui.path, address, proxy.URL))
+	agentConfig := fmt.Appendf(nil, "agent:\n  id: real-display\n  psk: %s\n  wireguard_interface: wg0\n  ui_socket: %s\ntransport:\n  url: ws://%s\nproxy:\n  url: %s\ncec:\n  enabled: false\n", strings.Repeat("ab", 32), ui.path, address, proxy.URL)
 	if err := os.WriteFile(agentPath, agentConfig, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -238,8 +238,8 @@ func TestRealAgentIntegration(t *testing.T) {
 		if session == nil {
 			return false
 		}
-		session.mu.Lock()
-		defer session.mu.Unlock()
+		session.sendMu.Lock()
+		defer session.sendMu.Unlock()
 		return session.nextSend > 0
 	}
 	for range 6 {

@@ -6,7 +6,6 @@
 package server
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -43,9 +42,9 @@ type scheduledWarning struct {
 	expiresAt  time.Time
 }
 
-// listSchedules returns all schedules owned by one agent.
-func (s *Server) listSchedules(ctx context.Context, w http.ResponseWriter, agentID string) {
-	out, err := s.store.Schedules(ctx, agentID)
+// listSchedulesRoute returns all schedules owned by one agent.
+func (s *Server) listSchedulesRoute(w http.ResponseWriter, r *http.Request) {
+	out, err := s.store.Schedules(r.Context(), r.PathValue("agentId"))
 	if err != nil {
 		writeAPIError(w, http.StatusServiceUnavailable, "database unavailable")
 		return
@@ -53,8 +52,9 @@ func (s *Server) listSchedules(ctx context.Context, w http.ResponseWriter, agent
 	writeJSON(w, http.StatusOK, out)
 }
 
-// createSchedule validates and creates or replaces the one schedule owned by an agent.
-func (s *Server) createSchedule(w http.ResponseWriter, r *http.Request, agentID string) {
+// createScheduleRoute validates and creates or replaces the one schedule owned by an agent.
+func (s *Server) createScheduleRoute(w http.ResponseWriter, r *http.Request) {
+	agentID := r.PathValue("agentId")
 	var request scheduleRequest
 	if !decodeJSONBody(w, r, &request) {
 		return
@@ -79,9 +79,10 @@ func (s *Server) createSchedule(w http.ResponseWriter, r *http.Request, agentID 
 	writeJSON(w, http.StatusOK, v)
 }
 
-// deleteSchedule removes one schedule owned by an agent.
-func (s *Server) deleteSchedule(ctx context.Context, w http.ResponseWriter, agentID, id string) {
-	err := s.store.DeleteSchedule(ctx, agentID, id)
+// deleteScheduleRoute removes one schedule owned by an agent.
+func (s *Server) deleteScheduleRoute(w http.ResponseWriter, r *http.Request) {
+	agentID := r.PathValue("agentId")
+	err := s.store.DeleteSchedule(r.Context(), agentID, agentID)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			writeAPIError(w, http.StatusNotFound, "schedule not found")
@@ -91,21 +92,6 @@ func (s *Server) deleteSchedule(ctx context.Context, w http.ResponseWriter, agen
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
-}
-
-// listSchedulesRoute returns schedules for the route's agent.
-func (s *Server) listSchedulesRoute(w http.ResponseWriter, r *http.Request) {
-	s.listSchedules(r.Context(), w, r.PathValue("agentId"))
-}
-
-// createScheduleRoute creates a schedule for the route's agent.
-func (s *Server) createScheduleRoute(w http.ResponseWriter, r *http.Request) {
-	s.createSchedule(w, r, r.PathValue("agentId"))
-}
-
-// deleteScheduleRoute removes the schedule owned by the route agent.
-func (s *Server) deleteScheduleRoute(w http.ResponseWriter, r *http.Request) {
-	s.deleteSchedule(r.Context(), w, r.PathValue("agentId"), r.PathValue("agentId"))
 }
 
 // validateSchedule returns a public validation message or an empty string.

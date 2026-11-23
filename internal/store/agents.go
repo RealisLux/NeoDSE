@@ -7,12 +7,11 @@ package store
 
 import (
 	"context"
-	"crypto/rand"
 	"database/sql"
-	"encoding/hex"
 	"errors"
 	"time"
 
+	"github.com/RealisLux/NeoDSE/internal/identity"
 	"github.com/RealisLux/NeoDSE/internal/instruction"
 	"github.com/RealisLux/NeoDSE/internal/protocol"
 )
@@ -61,13 +60,9 @@ func (store *Store) PutAgent(ctx context.Context, agentID, psk, tunnelAddress st
 		if _, err = tx.ExecContext(ctx, `INSERT INTO agent_credentials(agent_id,psk,tunnel_address,created_at,updated_at) VALUES(?,?,?,?,?)`, agentID, psk, tunnelAddress, stamp, stamp); err != nil {
 			return err
 		}
-		generation := make([]byte, 16)
-		if _, err = rand.Read(generation); err != nil {
-			return err
-		}
 		state := instruction.DefaultState()
 		if _, err = tx.ExecContext(ctx, `INSERT INTO desired_states(agent_id,generation,revision,content_mode,interval_seconds,start_at,updated_at) VALUES(?,?,?,?,?,?,?)`,
-			agentID, hex.EncodeToString(generation), 1, state.Content.Mode, 0, 0, stamp); err != nil {
+			agentID, identity.RandomHex(16), 1, state.Content.Mode, 0, 0, stamp); err != nil {
 			return err
 		}
 	}
@@ -76,18 +71,7 @@ func (store *Store) PutAgent(ctx context.Context, agentID, psk, tunnelAddress st
 
 // RemoveAgent deletes an agent and all dependent operational records.
 func (store *Store) RemoveAgent(ctx context.Context, agentID string) error {
-	result, err := store.db.ExecContext(ctx, `DELETE FROM agent_credentials WHERE agent_id=?`, agentID)
-	if err != nil {
-		return err
-	}
-	count, err := result.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if count == 0 {
-		return ErrNotFound
-	}
-	return nil
+	return requireChanged(store.db.ExecContext(ctx, `DELETE FROM agent_credentials WHERE agent_id=?`, agentID))
 }
 
 // AgentPSK returns the provisioned pre-shared key for protocol authentication.
@@ -106,51 +90,57 @@ func (store *Store) AgentTunnelAddress(ctx context.Context, agentID string) (str
 
 // AgentExists reports whether an identifier is provisioned without exposing its secret.
 func (store *Store) AgentExists(ctx context.Context, agentID string) (bool, error) {
-	var value int
-	err := store.db.QueryRowContext(ctx, `SELECT 1 FROM agent_credentials WHERE agent_id=?`, agentID).Scan(&value)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
-	}
-	return err == nil, mapSQLError(err)
+	var exists bool
+	err := store.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM agent_credentials WHERE agent_id=?)`, agentID).Scan(&exists)
+	return exists, mapSQLError(err)
 }
 
 // AgentIDs returns every provisioned agent in stable identifier order.
 func (store *Store) AgentIDs(ctx context.Context) ([]string, error) {
-	rows, err := store.db.QueryContext(ctx, `SELECT agent_id FROM agent_credentials ORDER BY agent_id`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var identifiers []string
-	for rows.Next() {
-		var identifier string
-		if err := rows.Scan(&identifier); err != nil {
-			return nil, err
-		}
-		identifiers = append(identifiers, identifier)
-	}
-	return identifiers, rows.Err()
+	return collectStrings(store.db.QueryContext(ctx, `SELECT agent_id FROM agent_credentials ORDER BY agent_id`))
+}
+
+const selectAgentStatus = `SELECT c.agent_id,COALESCE(st.friendly_name,''),COALESCE(st.protocol,?),
+	COALESCE(st.hostname,''),COALESCE(st.version,''),COALESCE(st.started_at,''),COALESCE(st.uptime_seconds,0),
+	COALESCE(st.last_event_id,''),COALESCE(st.cec_enabled,0),COALESCE(st.cec_power_status,'unknown'),
+	COALESCE(st.cec_output,''),COALESCE(st.cec_checked_at,''),COALESCE(st.reported_at,''),COALESCE(st.last_seen,'')
+	FROM agent_credentials c LEFT JOIN agent_status st ON st.agent_id=c.agent_id`
+
+// AgentStatus returns the durable offline projection for one provisioned agent.
+func (store *Store) AgentStatus(ctx context.Context, id string) (AgentStatus, error) {
+	row := store.db.QueryRowContext(ctx, selectAgentStatus+` WHERE c.agent_id=?`, protocol.Version, id)
+	record, err := scanAgentStatus(row)
+	return record, mapSQLError(err)
 }
 
 // AgentStatuses returns every provisioned agent with an offline durable projection.
 func (store *Store) AgentStatuses(ctx context.Context) ([]AgentStatus, error) {
-	rows, err := store.db.QueryContext(ctx, `SELECT c.agent_id,COALESCE(st.friendly_name,''),COALESCE(st.protocol,?),COALESCE(st.hostname,''),COALESCE(st.version,''),COALESCE(st.status,'offline'),COALESCE(st.started_at,''),COALESCE(st.uptime_seconds,0),COALESCE(st.last_event_id,''),COALESCE(st.cec_enabled,0),COALESCE(st.cec_power_status,'unknown'),COALESCE(st.cec_output,''),COALESCE(st.cec_checked_at,''),COALESCE(st.reported_at,''),COALESCE(st.last_seen,'') FROM agent_credentials c LEFT JOIN agent_status st ON st.agent_id=c.agent_id ORDER BY c.agent_id`, protocol.Version)
+	rows, err := store.db.QueryContext(ctx, selectAgentStatus+` ORDER BY c.agent_id`, protocol.Version)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	var records []AgentStatus
 	for rows.Next() {
-		var record AgentStatus
-		var lastSeen string
-		if err := rows.Scan(&record.AgentID, &record.FriendlyName, &record.Protocol, &record.Hostname, &record.Version, &record.Status, &record.StartedAt, &record.UptimeSeconds, &record.LastEventID, &record.CECEnabled, &record.CECPower, &record.CECOutput, &record.CECCheckedAt, &record.ReportedAt, &lastSeen); err != nil {
+		record, err := scanAgentStatus(rows)
+		if err != nil {
 			return nil, err
 		}
-		record.Status = "offline"
-		record.LastSeen, _ = time.Parse(time.RFC3339Nano, lastSeen)
 		records = append(records, record)
 	}
 	return records, rows.Err()
+}
+
+func scanAgentStatus(row rowScanner) (AgentStatus, error) {
+	var record AgentStatus
+	var lastSeen string
+	err := row.Scan(&record.AgentID, &record.FriendlyName, &record.Protocol, &record.Hostname, &record.Version, &record.StartedAt, &record.UptimeSeconds, &record.LastEventID, &record.CECEnabled, &record.CECPower, &record.CECOutput, &record.CECCheckedAt, &record.ReportedAt, &lastSeen)
+	if err != nil {
+		return AgentStatus{}, err
+	}
+	record.Status = "offline"
+	record.LastSeen, _ = time.Parse(time.RFC3339Nano, lastSeen)
+	return record, nil
 }
 
 // SaveStatus replaces the latest authenticated status for one provisioned agent.

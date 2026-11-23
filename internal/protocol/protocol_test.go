@@ -42,7 +42,7 @@ func TestSignatureVersionDomain(t *testing.T) {
 
 // FuzzProtocolFrame exercises protocol frame with generated inputs.
 func FuzzProtocolFrame(f *testing.F) {
-	f.Add([]byte(fmt.Sprintf(`{"type":"command","payload":{"protocol":%d}}`, Version)))
+	f.Add(fmt.Appendf(nil, `{"type":"command","payload":{"protocol":%d}}`, Version))
 	f.Add([]byte(`null`))
 	f.Fuzz(func(t *testing.T, input []byte) {
 		if len(input) > 1<<20 {

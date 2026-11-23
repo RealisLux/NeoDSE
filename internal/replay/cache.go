@@ -23,7 +23,7 @@ var (
 // Cache remembers accepted identifiers for a configured clock-skew window.
 type Cache struct {
 	mu      sync.Mutex
-	entries map[identifier]time.Time
+	entries map[identifier]struct{}
 	scopes  map[string]int
 	expiry  expirationHeap
 	maxAge  time.Duration
@@ -34,7 +34,7 @@ type identifier struct{ scope, id string }
 
 // New constructs a replay cache with an age window and maximum entry count.
 func New(maxAge time.Duration, limit int) *Cache {
-	return &Cache{entries: make(map[identifier]time.Time), scopes: make(map[string]int), maxAge: maxAge, limit: limit}
+	return &Cache{entries: make(map[identifier]struct{}), scopes: make(map[string]int), maxAge: maxAge, limit: limit}
 }
 
 // Accept records an identifier if its timestamp is current and it is not known.
@@ -68,12 +68,11 @@ func (c *Cache) accept(id identifier, timestamp, now time.Time, scopeLimit int) 
 	}
 	// A future timestamp remains acceptable until timestamp+maxAge, which can
 	// be later than now+maxAge. Never forget it while a replay is still valid.
-	expires := timestamp.Add(c.maxAge)
-	c.entries[id] = expires
+	c.entries[id] = struct{}{}
 	if id.scope != "" {
 		c.scopes[id.scope]++
 	}
-	heap.Push(&c.expiry, expiration{id: id, at: expires})
+	heap.Push(&c.expiry, expiration{id: id, at: timestamp.Add(c.maxAge)})
 	return nil
 }
 

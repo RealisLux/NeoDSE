@@ -11,8 +11,6 @@ package agent
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"flag"
 	"fmt"
@@ -24,6 +22,7 @@ import (
 	"time"
 
 	"github.com/RealisLux/NeoDSE/internal/config"
+	"github.com/RealisLux/NeoDSE/internal/identity"
 	"github.com/RealisLux/NeoDSE/internal/keyderivation"
 	"github.com/RealisLux/NeoDSE/internal/protocol"
 	"github.com/RealisLux/NeoDSE/internal/replay"
@@ -107,12 +106,7 @@ func Run(ctx context.Context, args []string, buildVersion string) error {
 		case <-ctx.Done():
 		case <-time.After(backoff):
 		}
-		if backoff < transportRetryMax {
-			backoff *= 2
-			if backoff > transportRetryMax {
-				backoff = transportRetryMax
-			}
-		}
+		backoff = min(2*backoff, transportRetryMax)
 	}
 	return nil
 }
@@ -259,23 +253,13 @@ func (a *Agent) openTransportConnection(ctx context.Context) (*agentConnection, 
 		return ws.SetReadDeadline(time.Now().Add(transportPongTimeout))
 	})
 	c := &agentConnection{ws: ws}
-	sessionDone := make(chan struct{})
-	watcherDone := make(chan struct{})
-	go func() {
-		defer close(watcherDone)
-		select {
-		case <-ctx.Done():
-			_ = ws.Close()
-		case <-sessionDone:
-		}
-	}()
+	stopClose := context.AfterFunc(ctx, func() { _ = ws.Close() })
 	a.connectionMu.Lock()
 	a.connection = c
 	a.connectionMu.Unlock()
 	cleanup := func() {
-		close(sessionDone)
+		stopClose()
 		_ = ws.Close()
-		<-watcherDone
 		a.clearSession()
 		a.connectionMu.Lock()
 		if a.connection == c {
@@ -288,11 +272,7 @@ func (a *Agent) openTransportConnection(ctx context.Context) (*agentConnection, 
 
 // sendHello creates and sends a fresh signed handshake initiation message.
 func (a *Agent) sendHello() (protocol.Hello, []byte, error) {
-	nonceBytes := make([]byte, 32)
-	if _, err := rand.Read(nonceBytes); err != nil {
-		return protocol.Hello{}, nil, err
-	}
-	hello := protocol.Hello{Protocol: protocol.Version, AgentID: a.config.Agent.ID, Version: a.version, ClientNonce: hex.EncodeToString(nonceBytes), Timestamp: time.Now().UTC().Format(time.RFC3339Nano)}
+	hello := protocol.Hello{Protocol: protocol.Version, AgentID: a.config.Agent.ID, Version: a.version, ClientNonce: identity.RandomHex(32), Timestamp: time.Now().UTC().Format(time.RFC3339Nano)}
 	handshakeKey, err := a.purposeKey(keyderivation.TransportHandshake)
 	if err != nil {
 		return protocol.Hello{}, nil, err

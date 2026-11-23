@@ -7,14 +7,11 @@ package server
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"log/slog"
 	"net"
 	"net/http"
 	"regexp"
-	"strconv"
 	"strings"
 	"time"
 
@@ -27,36 +24,21 @@ type requestIDContextKey struct{}
 
 var requestIDPattern = regexp.MustCompile(`^[A-Za-z0-9._-]{8,128}$`)
 
-type responseRequestIDWriter interface {
-	Header() http.Header
-}
-
 // requestIDMiddleware validates or creates one request identifier and echoes it on the response.
 func requestIDMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		id := strings.TrimSpace(r.Header.Get("X-Request-ID"))
 		if !requestIDPattern.MatchString(id) {
-			value := make([]byte, 16)
-			if _, err := rand.Read(value); err == nil {
-				id = hex.EncodeToString(value)
-			} else {
-				id = strconv.FormatInt(time.Now().UnixNano(), 10)
-			}
+			id = identity.RandomHex(16)
 		}
 		w.Header().Set("X-Request-ID", id)
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), requestIDContextKey{}, id)))
 	})
 }
 
-// responseRequestID returns the identifier that requestIDMiddleware set on the
-// response before the handler ran, so error writers need no request.
-func responseRequestID(w responseRequestIDWriter) string {
-	return w.Header().Get("X-Request-ID")
-}
-
-// getAgentDesiredState returns the complete SQLite-authoritative state projection.
-func (s *Server) getAgentDesiredState(w http.ResponseWriter, r *http.Request, agentID string) {
-	record, err := s.store.DesiredState(r.Context(), agentID)
+// getAgentStateRoute returns the complete SQLite-authoritative state projection.
+func (s *Server) getAgentStateRoute(w http.ResponseWriter, r *http.Request) {
+	record, err := s.store.DesiredState(r.Context(), r.PathValue("agentId"))
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			writeAPIError(w, http.StatusNotFound, "desired state not found")

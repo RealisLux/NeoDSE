@@ -19,6 +19,33 @@ import (
 	"github.com/RealisLux/NeoDSE/internal/wire"
 )
 
+// checkSequence runs under receiveMu, which stays held until the caller has
+// committed the message's effects and advanced lastReceived.
+func (session *agentSession) checkSequence(kind, id string, sequence uint64) error {
+	if id != session.id {
+		return fmt.Errorf("%s session changed", kind)
+	}
+	if sequence != session.lastReceived+1 {
+		return fmt.Errorf("nonconsecutive %s sequence: received=%d expected=%d", kind, sequence, session.lastReceived+1)
+	}
+	return nil
+}
+
+// checkSignedTimestamp rejects unsigned or stale messages without logging their contents.
+func checkSignedTimestamp(kind, timestamp string, authenticated bool) error {
+	if !authenticated {
+		return fmt.Errorf("%s authentication failed", kind)
+	}
+	ts, err := time.Parse(time.RFC3339Nano, timestamp)
+	if err != nil {
+		return fmt.Errorf("invalid %s timestamp", kind)
+	}
+	if !replay.Fresh(ts, time.Now(), wire.MaxClockSkew) {
+		return fmt.Errorf("stale %s timestamp", kind)
+	}
+	return nil
+}
+
 // handleStatus authenticates, replay-checks, and persists a status before advancing sequence.
 func (s *Server) handleStatus(agentID string, payload []byte) bool {
 	var message protocol.Status
@@ -45,20 +72,11 @@ func (s *Server) handleStatus(agentID string, payload []byte) bool {
 	}
 	session.receiveMu.Lock()
 	defer session.receiveMu.Unlock()
-	session.mu.Lock()
-	if message.SessionID != session.id || message.Sequence != session.lastReceived+1 {
-		session.mu.Unlock()
+	if session.checkSequence("status", message.SessionID, message.Sequence) != nil {
 		return false
 	}
-	expected, signErr := protocol.SignStatus(message, session.keys[keyderivation.TransportStatus])
-	ts, err := time.Parse(time.RFC3339Nano, message.Timestamp)
-	if signErr != nil || err != nil || !protocol.Verify(message.Signature, expected) || !replay.Fresh(ts, time.Now().UTC(), wire.MaxClockSkew) {
-		session.mu.Unlock()
-		return false
-	}
-	session.mu.Unlock()
-	if s.store == nil {
-		s.resetAgentConnection(agentID, session)
+	expected, err := protocol.SignStatus(message, session.keys[keyderivation.TransportStatus])
+	if checkSignedTimestamp("status", message.Timestamp, err == nil && protocol.Verify(message.Signature, expected)) != nil {
 		return false
 	}
 	storeContext, cancel := boundedStoreContext()
@@ -67,13 +85,7 @@ func (s *Server) handleStatus(agentID string, payload []byte) bool {
 		s.resetAgentConnection(agentID, session)
 		return false
 	}
-	session.mu.Lock()
-	if session.lastReceived+1 != message.Sequence {
-		session.mu.Unlock()
-		return false
-	}
 	session.lastReceived = message.Sequence
-	session.mu.Unlock()
 	return true
 }
 
@@ -93,31 +105,13 @@ func (s *Server) handleReceipt(agentID string, payload []byte) error {
 	}
 	session.receiveMu.Lock()
 	defer session.receiveMu.Unlock()
-	session.mu.Lock()
-	if receipt.SessionID != session.id {
-		session.mu.Unlock()
-		return errors.New("receipt session changed")
-	}
-	if receipt.Sequence != session.lastReceived+1 {
-		expected := session.lastReceived + 1
-		session.mu.Unlock()
-		return fmt.Errorf("nonconsecutive receipt sequence: received=%d expected=%d", receipt.Sequence, expected)
+	if err := session.checkSequence("receipt", receipt.SessionID, receipt.Sequence); err != nil {
+		return err
 	}
 	expected, err := protocol.SignReceipt(receipt, session.keys[keyderivation.TransportReceipt])
-	if err != nil || !protocol.Verify(receipt.Signature, expected) {
-		session.mu.Unlock()
-		return errors.New("receipt authentication failed")
+	if err := checkSignedTimestamp("receipt", receipt.Timestamp, err == nil && protocol.Verify(receipt.Signature, expected)); err != nil {
+		return err
 	}
-	ts, err := time.Parse(time.RFC3339Nano, receipt.Timestamp)
-	if err != nil {
-		session.mu.Unlock()
-		return errors.New("invalid receipt timestamp")
-	}
-	if !replay.Fresh(ts, time.Now().UTC(), wire.MaxClockSkew) {
-		session.mu.Unlock()
-		return errors.New("stale receipt timestamp")
-	}
-	session.mu.Unlock()
 	recorded, err := s.recordCommandReceipt(receipt)
 	if err != nil {
 		s.resetAgentConnection(agentID, session)
@@ -136,11 +130,7 @@ func (s *Server) handleReceipt(agentID string, payload []byte) error {
 			return errors.New("receipt persistence failed")
 		}
 	}
-	session.mu.Lock()
-	if session.lastReceived+1 == receipt.Sequence {
-		session.lastReceived = receipt.Sequence
-	}
-	session.mu.Unlock()
+	session.lastReceived = receipt.Sequence
 	if recorded && receipt.Operation == "restart" && (receipt.Status == "completed" || receipt.Status == "failed") {
 		// The UI socket changes during restart. Reconcile authoritative content
 		// after recording the final outcome, while this session remains live.

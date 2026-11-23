@@ -12,17 +12,15 @@ import (
 	"io"
 	"net"
 	"net/url"
-	"os"
-	"sync/atomic"
 	"time"
 
 	"github.com/RealisLux/NeoDSE/internal/config"
+	"github.com/RealisLux/NeoDSE/internal/relay"
 )
 
 const (
 	proxyRelayConnections        = 64
 	proxyRelayDialTimeout        = 10 * time.Second
-	proxyRelayIdleTimeout        = 5 * time.Minute
 	proxyRelayFailureLogInterval = 30 * time.Second
 )
 
@@ -90,54 +88,11 @@ func (a *Agent) relayProxyConnection(ctx context.Context, client net.Conn, upstr
 	stopClose := context.AfterFunc(ctx, func() { _ = client.Close(); _ = upstream.Close() })
 	defer stopClose()
 
-	firstErr := relayProxyBytes(client, upstream, proxyRelayIdleTimeout)
+	firstErr := relay.Copy(client, upstream, relay.IdleTimeout)[0].Err
 	if ctx.Err() == nil && !expectedProxyRelayClosure(firstErr) {
 		a.logProxyRelayFailure("transfer", firstErr)
 		a.setProxyRelayAvailability(false)
 	}
-}
-
-// relayProxyBytes copies both directions until either side closes or neither
-// direction transfers data for the idle period, then closes both connections
-// and returns the first result. Data in one direction keeps a one-way stream
-// open while the other is silent; offsets use the monotonic clock.
-func relayProxyBytes(client, upstream net.Conn, idle time.Duration) error {
-	opened := time.Now()
-	var lastTransfer atomic.Int64
-	idleDeadline := func() time.Time {
-		return opened.Add(time.Duration(lastTransfer.Load()) + idle)
-	}
-	done := make(chan error, 2)
-	copyDirection := func(destination, source net.Conn) {
-		buffer := make([]byte, 32*1024)
-		for {
-			_ = source.SetReadDeadline(idleDeadline())
-			count, readErr := source.Read(buffer)
-			if count > 0 {
-				lastTransfer.Store(int64(time.Since(opened)))
-				_ = destination.SetWriteDeadline(time.Now().Add(idle))
-				if writeErr := writeAll(destination, buffer[:count]); writeErr != nil {
-					done <- writeErr
-					return
-				}
-			}
-			if readErr != nil {
-				// The other direction may have transferred data while this read waited.
-				if errors.Is(readErr, os.ErrDeadlineExceeded) && time.Now().Before(idleDeadline()) {
-					continue
-				}
-				done <- readErr
-				return
-			}
-		}
-	}
-	go copyDirection(upstream, client)
-	go copyDirection(client, upstream)
-	firstErr := <-done
-	_ = client.Close()
-	_ = upstream.Close()
-	<-done
-	return firstErr
 }
 
 // setProxyRelayAvailability coalesces relay state transitions for the UI publisher.
@@ -209,19 +164,4 @@ func (a *Agent) logProxyRelayFailure(operation string, err error) {
 	a.proxyRelaySuppressed = 0
 	a.proxyRelayLogMu.Unlock()
 	a.infof("! Proxy relay connection failed operation=%s error=%v suppressed=%d", operation, err, suppressed)
-}
-
-// writeAll rejects stalled short writes while transferring a complete buffer.
-func writeAll(destination net.Conn, value []byte) error {
-	for len(value) > 0 {
-		count, err := destination.Write(value)
-		if err != nil {
-			return err
-		}
-		if count == 0 {
-			return errors.New("proxy relay write made no progress")
-		}
-		value = value[count:]
-	}
-	return nil
 }

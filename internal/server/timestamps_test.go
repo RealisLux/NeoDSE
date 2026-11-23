@@ -48,10 +48,10 @@ func TestFormatAPITimestampCanonicalizesZoneAndPrecision(t *testing.T) {
 // TestTimestampResponseProjectionsNormalizeEveryField verifies JSON response model conversion.
 func TestTimestampResponseProjectionsNormalizeEveryField(t *testing.T) {
 	value := timestampFixture(t)
-	agent := newAgentResponse(AgentState{
+	agent := newAgentResponse(store.AgentStatus{
 		StartedAt: "2026-08-31T11:05:42.987654321-07:00", LastSeen: value,
-		Timestamp: "2026-08-31T18:05:42.123456789Z",
-	})
+		ReportedAt: "2026-08-31T18:05:42.123456789Z",
+	}, true)
 	if agent.StartedAt != canonicalTimestamp || agent.LastSeen != canonicalTimestamp || agent.Timestamp != canonicalTimestamp {
 		t.Fatalf("agent timestamps=%#v", agent)
 	}
@@ -96,7 +96,8 @@ func TestDesiredStateResponseUsesCanonicalTimestamps(t *testing.T) {
 
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/agents/display-01/state", nil)
 	response := httptest.NewRecorder()
-	server.getAgentDesiredState(response, request, "display-01")
+	request.SetPathValue("agentId", "display-01")
+	server.getAgentStateRoute(response, request)
 	var state struct {
 		UpdatedAt string `json:"updated_at"`
 	}

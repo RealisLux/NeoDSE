@@ -10,9 +10,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/RealisLux/NeoDSE/internal/strictjson"
 )
 
 // CommandType identifies one transient, expiring operation.
@@ -309,9 +310,9 @@ func (command Command) Validate() error {
 }
 
 // commandEnvelope is the canonical discriminated JSON representation of a command.
-type commandEnvelope struct {
-	Type    CommandType     `json:"type"`
-	Payload json.RawMessage `json:"payload"`
+type commandEnvelope[T any] struct {
+	Type    CommandType `json:"type"`
+	Payload T           `json:"payload"`
 }
 
 // MarshalJSON emits the canonical discriminated command envelope.
@@ -319,11 +320,7 @@ func (command Command) MarshalJSON() ([]byte, error) {
 	if err := command.Validate(); err != nil {
 		return nil, err
 	}
-	payload, err := json.Marshal(command.payload)
-	if err != nil {
-		return nil, err
-	}
-	return json.Marshal(commandEnvelope{Type: command.Type(), Payload: payload})
+	return json.Marshal(commandEnvelope[validator]{Type: command.Type(), Payload: command.payload})
 }
 
 // UnmarshalJSON strictly decodes the discriminator before selecting its payload type.
@@ -331,11 +328,15 @@ func (command *Command) UnmarshalJSON(data []byte) error {
 	if command == nil {
 		return errors.New("command destination is nil")
 	}
-	var envelope commandEnvelope
-	if err := decodeCommandJSON(data, &envelope); err != nil {
+	var envelope commandEnvelope[json.RawMessage]
+	if err := strictjson.Decode(bytes.NewReader(data), &envelope); err != nil {
 		return err
 	}
-	decoded, err := decodeCommandPayload(envelope.Type, envelope.Payload)
+	decode, ok := payloadDecoders[envelope.Type]
+	if !ok {
+		return fmt.Errorf("invalid command type %q", envelope.Type)
+	}
+	decoded, err := decode(envelope.Payload)
 	if err != nil {
 		return err
 	}
@@ -343,32 +344,18 @@ func (command *Command) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// decodeCommandPayload selects and strictly decodes the payload named by its discriminator.
-func decodeCommandPayload(commandType CommandType, data []byte) (Command, error) {
-	switch commandType {
-	case CommandDisplay:
-		return decodeTypedCommand[DisplayCommand](data)
-	case CommandDisplayVolume:
-		return decodeTypedCommand[DisplayVolumeCommand](data)
-	case CommandSound:
-		return decodeTypedCommand[SoundCommand](data)
-	case CommandSerial:
-		return decodeTypedCommand[SerialCommand](data)
-	case CommandBanner:
-		return decodeTypedCommand[BannerCommand](data)
-	case CommandBorder:
-		return decodeTypedCommand[BorderCommand](data)
-	case CommandReload:
-		return decodeTypedCommand[ReloadCommand](data)
-	case CommandRestart:
-		return decodeTypedCommand[RestartCommand](data)
-	case CommandReboot:
-		return decodeTypedCommand[RebootCommand](data)
-	case CommandShutdown:
-		return decodeTypedCommand[ShutdownCommand](data)
-	default:
-		return Command{}, fmt.Errorf("invalid command type %q", commandType)
-	}
+// payloadDecoders selects a validated payload by its wire discriminator.
+var payloadDecoders = map[CommandType]func([]byte) (Command, error){
+	CommandDisplay:       decodeTypedCommand[DisplayCommand],
+	CommandDisplayVolume: decodeTypedCommand[DisplayVolumeCommand],
+	CommandSound:         decodeTypedCommand[SoundCommand],
+	CommandSerial:        decodeTypedCommand[SerialCommand],
+	CommandBanner:        decodeTypedCommand[BannerCommand],
+	CommandBorder:        decodeTypedCommand[BorderCommand],
+	CommandReload:        decodeTypedCommand[ReloadCommand],
+	CommandRestart:       decodeTypedCommand[RestartCommand],
+	CommandReboot:        decodeTypedCommand[RebootCommand],
+	CommandShutdown:      decodeTypedCommand[ShutdownCommand],
 }
 
 // decodeTypedCommand strictly decodes and validates one selected payload type.
@@ -377,7 +364,7 @@ func decodeTypedCommand[T commandPayload](data []byte) (Command, error) {
 		return Command{}, errors.New("command payload is missing")
 	}
 	var payload T
-	if err := decodeCommandJSON(data, &payload); err != nil {
+	if err := strictjson.Decode(bytes.NewReader(data), &payload); err != nil {
 		return Command{}, err
 	}
 	command := NewCommand(payload)
@@ -385,20 +372,4 @@ func decodeTypedCommand[T commandPayload](data []byte) (Command, error) {
 		return Command{}, err
 	}
 	return command, nil
-}
-
-// decodeCommandJSON rejects unknown fields and trailing JSON values at every command boundary.
-func decodeCommandJSON(data []byte, destination any) error {
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(destination); err != nil {
-		return err
-	}
-	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
-		if err == nil {
-			return errors.New("command input contains more than one value")
-		}
-		return err
-	}
-	return nil
 }

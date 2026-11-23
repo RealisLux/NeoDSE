@@ -71,7 +71,11 @@ func (s *Server) validateServiceAccountInput(ctx context.Context, input serviceA
 			return errInvalidAccount
 		}
 		seenAgents[agentID] = true
-		if exists, err := s.store.AgentExists(ctx, agentID); err != nil || !exists {
+		exists, err := s.store.AgentExists(ctx, agentID)
+		if err != nil {
+			return err
+		}
+		if !exists {
 			return errInvalidAccount
 		}
 	}
@@ -92,9 +96,9 @@ func (s *Server) createServiceAccount(ctx context.Context, input serviceAccountI
 	return serverAccount(account), token, err
 }
 
-// rotateAccountHandler rotates token material without changing account scopes.
-func (s *Server) rotateAccountHandler(w http.ResponseWriter, r *http.Request, id string) {
-	token, err := s.store.RotateAccountToken(r.Context(), id, time.Now().UTC())
+// rotateAccountRoute rotates token material without changing account scopes.
+func (s *Server) rotateAccountRoute(w http.ResponseWriter, r *http.Request) {
+	token, err := s.store.RotateAccountToken(r.Context(), r.PathValue("accountId"), time.Now().UTC())
 	if err != nil {
 		writeAccountError(w, err, "rotate")
 		return
@@ -104,12 +108,16 @@ func (s *Server) rotateAccountHandler(w http.ResponseWriter, r *http.Request, id
 
 // listAccountsRoute returns service accounts without exposing token material.
 func (s *Server) listAccountsRoute(w http.ResponseWriter, r *http.Request) {
-	accounts, err := s.listServiceAccounts(r.Context())
+	accounts, err := s.store.Accounts(r.Context())
 	if err != nil {
 		writeAPIError(w, http.StatusServiceUnavailable, "database unavailable")
 		return
 	}
-	writeJSON(w, http.StatusOK, accounts)
+	result := make([]serviceAccount, 0, len(accounts))
+	for _, account := range accounts {
+		result = append(result, serverAccount(account))
+	}
+	writeJSON(w, http.StatusOK, result)
 }
 
 // createAccountRoute creates an account and returns its token exactly once.
@@ -129,47 +137,17 @@ func (s *Server) createAccountRoute(w http.ResponseWriter, r *http.Request) {
 // getAccountRoute returns the service account selected by the route.
 func (s *Server) getAccountRoute(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("accountId")
-	if !validHexBytes(id, 16) {
-		writeAPIError(w, http.StatusNotFound, "service account not found")
-		return
-	}
-	account, err := s.getServiceAccount(r.Context(), id)
+	account, err := s.store.Account(r.Context(), id)
 	if err != nil {
 		writeAccountError(w, err, "get")
 		return
 	}
-	writeJSON(w, http.StatusOK, account)
+	writeJSON(w, http.StatusOK, serverAccount(account))
 }
 
-// replaceAccountRoute replaces service-account metadata and scopes.
+// replaceAccountRoute protects the active administrator and replaces validated scopes.
 func (s *Server) replaceAccountRoute(w http.ResponseWriter, r *http.Request) {
-	if !validHexBytes(r.PathValue("accountId"), 16) {
-		writeAPIError(w, http.StatusNotFound, "service account not found")
-		return
-	}
-	s.replaceAccountHandler(w, r, r.PathValue("accountId"))
-}
-
-// deleteAccountRoute removes the selected service account.
-func (s *Server) deleteAccountRoute(w http.ResponseWriter, r *http.Request) {
-	if !validHexBytes(r.PathValue("accountId"), 16) {
-		writeAPIError(w, http.StatusNotFound, "service account not found")
-		return
-	}
-	s.deleteAccountHandler(w, r, r.PathValue("accountId"))
-}
-
-// rotateAccountRoute rotates the selected account token without changing scopes.
-func (s *Server) rotateAccountRoute(w http.ResponseWriter, r *http.Request) {
-	if !validHexBytes(r.PathValue("accountId"), 16) {
-		writeAPIError(w, http.StatusNotFound, "service account not found")
-		return
-	}
-	s.rotateAccountHandler(w, r, r.PathValue("accountId"))
-}
-
-// replaceAccountHandler protects the active administrator and replaces validated scopes.
-func (s *Server) replaceAccountHandler(w http.ResponseWriter, r *http.Request, id string) {
+	id := r.PathValue("accountId")
 	var input serviceAccountInput
 	if !decodeJSONBody(w, r, &input) {
 		return
@@ -177,7 +155,7 @@ func (s *Server) replaceAccountHandler(w http.ResponseWriter, r *http.Request, i
 	principal, _ := principalFor(r)
 	// An expiry removes access later just as surely as disabling does now.
 	// Another administrator may set one; recover-admin restores lost access.
-	if principal.ServiceAccountID == id && (input.Disabled || input.ExpiresAt != nil || !containsRole(input.Roles, RoleAdministrator)) {
+	if principal.ServiceAccountID == id && (input.Disabled || input.ExpiresAt != nil || !slices.Contains(input.Roles, RoleAdministrator)) {
 		writeAPIError(w, http.StatusConflict, "cannot remove access from the active administrator")
 		return
 	}
@@ -195,8 +173,9 @@ func (s *Server) replaceAccountHandler(w http.ResponseWriter, r *http.Request, i
 	writeJSON(w, http.StatusOK, serverAccount(account))
 }
 
-// deleteAccountHandler prevents an administrator from deleting its own identity.
-func (s *Server) deleteAccountHandler(w http.ResponseWriter, r *http.Request, id string) {
+// deleteAccountRoute prevents an administrator from deleting its own identity.
+func (s *Server) deleteAccountRoute(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("accountId")
 	principal, _ := principalFor(r)
 	if principal.ServiceAccountID == id {
 		writeAPIError(w, http.StatusConflict, "cannot delete the active administrator")
@@ -207,30 +186,6 @@ func (s *Server) deleteAccountHandler(w http.ResponseWriter, r *http.Request, id
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
-}
-
-// containsRole reports whether a request includes one exact role.
-func containsRole(roles []Role, want Role) bool {
-	return slices.Contains(roles, want)
-}
-
-// listServiceAccounts converts store records into API role types.
-func (s *Server) listServiceAccounts(ctx context.Context) ([]serviceAccount, error) {
-	accounts, err := s.store.Accounts(ctx)
-	if err != nil {
-		return nil, err
-	}
-	result := make([]serviceAccount, 0, len(accounts))
-	for _, account := range accounts {
-		result = append(result, serverAccount(account))
-	}
-	return result, nil
-}
-
-// getServiceAccount loads and converts one store record.
-func (s *Server) getServiceAccount(ctx context.Context, id string) (serviceAccount, error) {
-	account, err := s.store.Account(ctx, id)
-	return serverAccount(account), err
 }
 
 // storeAccountInput converts API role types into dependency-free store values.

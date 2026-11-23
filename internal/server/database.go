@@ -48,10 +48,7 @@ func (s *Server) sendDesiredState(agentID string) error {
 	}
 	storeContext, cancel := boundedStoreContext()
 	defer cancel()
-	eventID, err := generateEventID()
-	if err != nil {
-		return err
-	}
+	eventID := generateEventID()
 	record, err := s.store.CreateStateEvent(storeContext, eventID, "reconciliation", agentID, time.Now().UTC())
 	if err != nil {
 		return err

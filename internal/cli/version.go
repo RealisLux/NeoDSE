@@ -12,6 +12,9 @@ import (
 	"io"
 )
 
+// Version is set by the release build for all five executables.
+var Version = "dev"
+
 // WriteVersion handles the single, side-effect-free --version command.
 func WriteVersion(output io.Writer, name, version string, arguments []string) bool {
 	if len(arguments) != 1 || arguments[0] != "--version" {

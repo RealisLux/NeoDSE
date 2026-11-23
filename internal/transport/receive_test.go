@@ -16,7 +16,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/RealisLux/NeoDSE/internal/replay"
 	"github.com/gorilla/websocket"
 )
 
@@ -24,7 +23,7 @@ import (
 // open, checks controller responsiveness, and proves closing a peer restores capacity.
 func TestPartialAgentFramesHaveGlobalReceiveBound(t *testing.T) {
 	key := bytes.Repeat([]byte{0xab}, 32)
-	s := &service{psk: key, agents: make(map[string]*peer), authNonces: replay.New(2*time.Minute, 8192)}
+	s := newService(key)
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/controller", s.handleController)
 	mux.HandleFunc("GET /v1/agents/{agentId}", s.handleAgent)
@@ -100,7 +99,7 @@ func TestPartialAgentFramesHaveGlobalReceiveBound(t *testing.T) {
 		if err := startPartialFrame(clients[index]); err != nil {
 			t.Fatal(err)
 		}
-		waitForAgentFrameCount(t, s, int64(index+1))
+		waitForAgentFrameCount(t, s, index+1)
 	}
 	limited := dialAgent("over-capacity")
 	_ = startPartialFrame(limited)
@@ -110,7 +109,7 @@ func TestPartialAgentFramesHaveGlobalReceiveBound(t *testing.T) {
 	} else if networkError, ok := err.(net.Error); ok && networkError.Timeout() {
 		t.Fatal("over-capacity partial frame was not rejected promptly")
 	}
-	if got := s.agentFrames.Load(); got != maxConcurrentAgentFrames {
+	if got := len(s.frameSlots); got != maxConcurrentAgentFrames {
 		t.Fatalf("active receive frames = %d, want %d", got, maxConcurrentAgentFrames)
 	}
 	if err := controller.WriteControl(websocket.PingMessage, []byte("receive-capacity"), time.Now().Add(time.Second)); err != nil {
@@ -133,7 +132,7 @@ func TestPartialAgentFramesHaveGlobalReceiveBound(t *testing.T) {
 		case frame := <-frames:
 			if frame.Type == "from_agent" && frame.AgentID == "recovered" && string(frame.Payload) == "probe" {
 				s.stopPeers()
-				if s.agentFrames.Load() != 0 || s.queueBudget.Load() != 0 {
+				if len(s.frameSlots) != 0 || s.queueBudget.Load() != 0 {
 					t.Fatal("shutdown leaked receive or queued-frame reservations")
 				}
 				return
@@ -148,7 +147,7 @@ func TestPartialAgentFramesHaveGlobalReceiveBound(t *testing.T) {
 // complete-frame burst waits through a short period of busy routing workers.
 func TestAgentFrameBurstSurvivesAdmissionDelay(t *testing.T) {
 	const pendingFrames = 99
-	s := &service{}
+	s := newService(nil)
 	held := make(chan struct{}, maxConcurrentAgentFrames)
 	started := make(chan struct{}, pendingFrames)
 	completed := make(chan bool, pendingFrames)
@@ -172,7 +171,7 @@ func TestAgentFrameBurstSurvivesAdmissionDelay(t *testing.T) {
 			<-pendingStart
 		}
 		_ = connection.SetReadDeadline(time.Now().Add(5 * time.Second))
-		accepted := s.readAgentFrame(connection, func(payload []byte) bool {
+		accepted := s.readFrame(connection, s.frameSlots, func(payload []byte) bool {
 			if r.URL.Path == "/holder" {
 				held <- struct{}{}
 				<-release
@@ -226,7 +225,7 @@ func TestAgentFrameBurstSurvivesAdmissionDelay(t *testing.T) {
 		t.Fatal("queued frame ended before routing capacity was released")
 	case <-time.After(250 * time.Millisecond):
 	}
-	if got := s.agentFrames.Load(); got != maxConcurrentAgentFrames {
+	if got := len(s.frameSlots); got != maxConcurrentAgentFrames {
 		t.Fatalf("waiting frames changed the receive bound: %d", got)
 	}
 	releaseHolders()
@@ -255,7 +254,7 @@ func TestAgentFrameBurstSurvivesAdmissionDelay(t *testing.T) {
 // TestAgentFrameBurstWaitsForReceiveCapacity keeps the decoder allocation bound
 // while allowing a complete frame to use capacity released by a short burst.
 func TestAgentFrameBurstWaitsForReceiveCapacity(t *testing.T) {
-	s := &service{}
+	s := newService(nil)
 	frames := make(chan []byte, 1)
 	pendingDone := make(chan bool, 1)
 	upgrader := websocket.Upgrader{}
@@ -267,7 +266,7 @@ func TestAgentFrameBurstWaitsForReceiveCapacity(t *testing.T) {
 		defer connection.Close()
 		connection.SetReadLimit(maxMessageBytes)
 		_ = connection.SetReadDeadline(time.Now().Add(5 * time.Second))
-		accepted := s.readAgentFrame(connection, func(payload []byte) bool {
+		accepted := s.readFrame(connection, s.frameSlots, func(payload []byte) bool {
 			frames <- payload
 			return true
 		})
@@ -292,7 +291,7 @@ func TestAgentFrameBurstWaitsForReceiveCapacity(t *testing.T) {
 		if _, err := writer.Write(append([]byte{'"'}, bytes.Repeat([]byte{'a'}, 64<<10)...)); err != nil {
 			t.Fatal(err)
 		}
-		waitForAgentFrameCount(t, s, int64(index+1))
+		waitForAgentFrameCount(t, s, index+1)
 	}
 	pending, _, err := websocket.DefaultDialer.Dial(base+"/pending", nil)
 	if err != nil {
@@ -307,7 +306,7 @@ func TestAgentFrameBurstWaitsForReceiveCapacity(t *testing.T) {
 		t.Fatal("a short receive burst disconnected the waiting frame")
 	case <-time.After(25 * time.Millisecond):
 	}
-	if got := s.agentFrames.Load(); got != maxConcurrentAgentFrames {
+	if got := len(s.frameSlots); got != maxConcurrentAgentFrames {
 		t.Fatalf("waiting frame exceeded the decoder bound: %d", got)
 	}
 	_ = clients[0].Close()
@@ -357,14 +356,14 @@ func TestFrameCapacityAtExpiry(t *testing.T) {
 }
 
 // waitForAgentFrameCount synchronizes partial-frame fixtures without allocation-heavy payloads.
-func waitForAgentFrameCount(t *testing.T, s *service, wanted int64) {
+func waitForAgentFrameCount(t *testing.T, s *service, wanted int) {
 	t.Helper()
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
-		if s.agentFrames.Load() == wanted {
+		if len(s.frameSlots) == wanted {
 			return
 		}
 		time.Sleep(time.Millisecond)
 	}
-	t.Fatalf("active receive frames = %d, want %d", s.agentFrames.Load(), wanted)
+	t.Fatalf("active receive frames = %d, want %d", len(s.frameSlots), wanted)
 }

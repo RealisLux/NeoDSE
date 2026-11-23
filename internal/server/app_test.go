@@ -886,7 +886,7 @@ func TestStrictJSONDecoderStandardizesBoundaryErrors(t *testing.T) {
 			request := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(test.body))
 			request.Header.Set("Content-Type", test.contentType)
 			response := httptest.NewRecorder()
-			var destination serialRequest
+			var destination instruction.SerialCommand
 			if decodeJSONBody(response, request, &destination) {
 				response.WriteHeader(http.StatusOK)
 			}

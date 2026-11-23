@@ -81,7 +81,7 @@ func TestBackendAuthorizationRejectsRedirects(t *testing.T) {
 			p := &Proxy{internalToken: "internal-test-credential", backendClient: newBackendClient(roots)}
 			p.config.Proxy.BackendURL = controller.URL
 			defer p.backendClient.CloseIdleConnections()
-			decision := p.authorize(context.Background(), 1, "display", "client-test-credential", "example.com", "443", "https")
+			decision := p.authorize(context.Background(), 1, wire.AuthorizeRequest{AgentID: "display", Token: "client-test-credential", Host: "example.com", Port: "443", Scheme: "https"})
 			if decision != authorizationUnavailable || redirected.Load() != 0 {
 				t.Fatalf("redirect decision=%d requests_to_other_endpoint=%d; want unavailable and zero requests", decision, redirected.Load())
 			}

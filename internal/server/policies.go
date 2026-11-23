@@ -8,33 +8,17 @@ package server
 import (
 	"context"
 	"crypto/hmac"
-	"crypto/rand"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
-	"io"
 	"mime"
 	"net/http"
 
 	"github.com/RealisLux/NeoDSE/internal/destination"
 	"github.com/RealisLux/NeoDSE/internal/keyderivation"
 	"github.com/RealisLux/NeoDSE/internal/proxyauth"
+	"github.com/RealisLux/NeoDSE/internal/strictjson"
 	"github.com/RealisLux/NeoDSE/internal/wire"
 )
-
-// revokeProxyPolicy removes all current egress authority for one agent.
-func (s *Server) revokeProxyPolicy(ctx context.Context, agentID string) (bool, error) {
-	return s.store.RevokeProxyPolicy(ctx, agentID)
-}
-
-// generateEventID returns an unpredictable identifier safe for logs and URLs.
-func generateEventID() (string, error) {
-	random := make([]byte, 16)
-	if _, err := rand.Read(random); err != nil {
-		return "", err
-	}
-	return "evt-" + hex.EncodeToString(random), nil
-}
 
 // agentPSKValue loads an agent secret only for protocol and proxy authentication.
 func (s *Server) agentPSKValue(ctx context.Context, agentID string) (string, bool) {
@@ -65,18 +49,12 @@ func (s *Server) proxyAuthorizeHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req wire.AuthorizeRequest
-	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&req); err != nil {
+	if err := strictjson.Decode(http.MaxBytesReader(w, r.Body, 64<<10), &req); err != nil {
 		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
 			http.Error(w, "request body exceeds 64 KiB", http.StatusRequestEntityTooLarge)
 			return
 		}
 		http.Error(w, "invalid json", http.StatusBadRequest)
-		return
-	}
-	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
-		http.Error(w, "request must contain one json value", http.StatusBadRequest)
 		return
 	}
 	if req.AgentID == "" || req.Host == "" || req.Port == "" {

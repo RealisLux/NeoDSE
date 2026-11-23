@@ -45,11 +45,7 @@ func bootstrapServer(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	key, err := storekey.GenerateKey()
-	if err != nil {
-		clear(passphrase)
-		return err
-	}
+	key := storekey.GenerateKey()
 	defer clear(key)
 	keyslot, err := storekey.Seal(key, passphrase)
 	clear(passphrase)
@@ -270,14 +266,8 @@ func buildBootstrapPlan(options bootstrapOptions, serverIP net.IP, lock *os.File
 	if err != nil {
 		return bootstrapPlan{}, err
 	}
-	transportPSK, err := provisioning.RandomPSK()
-	if err != nil {
-		return bootstrapPlan{}, err
-	}
-	proxyPSK, err := provisioning.RandomPSK()
-	if err != nil {
-		return bootstrapPlan{}, err
-	}
+	transportPSK := provisioning.RandomPSK()
+	proxyPSK := provisioning.RandomPSK()
 	if err := writeServerCertificateWithLock(options.certPath, options.keyPath, nil, lock); err != nil {
 		return bootstrapPlan{}, err
 	}

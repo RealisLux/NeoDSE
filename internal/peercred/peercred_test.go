@@ -18,14 +18,15 @@ import (
 func TestUIDReportsConnectedProcess(t *testing.T) {
 	local, remote := socketPair(t)
 	defer remote.Close()
-	if got, want := UID(local), uint32(os.Geteuid()); got != want {
-		t.Fatalf("UID = %d, want %d", got, want)
+	uid := uint32(os.Geteuid())
+	if !Matches(local, uid) || Matches(local, uid+1) {
+		t.Fatal("peer did not match exactly the process UID")
 	}
 	if err := local.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if got := UID(local); got != UnknownUID {
-		t.Fatalf("closed connection UID = %d, want UnknownUID", got)
+	if Matches(local, uid) || Matches(local, ^uint32(0)) {
+		t.Fatal("closed socket accepted a peer")
 	}
 }
 

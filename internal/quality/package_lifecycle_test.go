@@ -225,9 +225,10 @@ func writeReleaseFixture(t *testing.T, directory, scenario, version string) {
 		files[first+".vulnerabilities.json"] = []byte(strings.Replace(report, `"matches":[]`, `"matches":[{"vulnerability":{"severity":"High"}}]`, 1))
 	case "ignored high vulnerability", "ignored critical vulnerability", "invalid ignored severity":
 		severity := "High"
-		if scenario == "ignored critical vulnerability" {
+		switch scenario {
+		case "ignored critical vulnerability":
 			severity = "Critical"
-		} else if scenario == "invalid ignored severity" {
+		case "invalid ignored severity":
 			severity = "unexpected"
 		}
 		files[first+".vulnerabilities.json"] = []byte(strings.Replace(report, `"matches":[]`, fmt.Sprintf(`"matches":[],"ignoredMatches":[{"vulnerability":{"severity":%q},"appliedIgnoreRules":[{"vulnerability":"fixture"}]}]`, severity), 1))

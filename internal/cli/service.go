@@ -23,9 +23,9 @@ type Service func(ctx context.Context, args []string, version string) error
 
 // Main configures the redacting logger and runs serve until SIGINT or SIGTERM.
 // A failure is logged and exits with status 1.
-func Main(name, version string, serve Service) {
+func Main(name string, serve Service) {
 	logging.Configure()
-	if err := runService(context.Background(), name, version, os.Args[1:], os.Stdout, serve); err != nil {
+	if err := runService(context.Background(), name, Version, os.Args[1:], os.Stdout, serve); err != nil {
 		log.Fatal(err)
 	}
 }

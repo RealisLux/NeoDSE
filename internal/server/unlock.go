@@ -158,8 +158,7 @@ func listenUnlockSocket(path string) (*net.UnixListener, error) {
 // service exits and systemd starts it again in the locked state.
 func (s *Server) handleUnlock(connection net.Conn, allowedUID uint32) (bool, error) {
 	defer connection.Close()
-	unixConnection, ok := connection.(*net.UnixConn)
-	if !ok || peercred.UID(unixConnection) != allowedUID {
+	if !peercred.Matches(connection, allowedUID) {
 		log.Printf("! Database unlock rejected: the caller is not root")
 		return false, nil
 	}

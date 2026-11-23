@@ -8,6 +8,8 @@ package main
 import (
 	"strings"
 	"testing"
+
+	"github.com/RealisLux/NeoDSE/internal/wire"
 )
 
 // TestRunAuthenticatesOnlyExpectedPAMContext verifies exact context matching and token forwarding.
@@ -34,7 +36,7 @@ func TestRunAuthenticatesOnlyExpectedPAMContext(t *testing.T) {
 func TestRunRejectsInvalidTokensAndAllowsBoundedAccountCheck(t *testing.T) {
 	environment := map[string]string{"PAM_SERVICE": allowedService, "PAM_USER": allowedUser, "PAM_TYPE": "auth"}
 	getenv := func(key string) string { return environment[key] }
-	for _, token := range []string{"short", strings.Repeat("a", maxTokenBytes+1)} {
+	for _, token := range []string{"short", strings.Repeat("a", wire.MaxVNCTokenBytes+1), strings.Repeat("a", 43) + "\nextra"} {
 		if run(getenv, strings.NewReader(token), func([]byte) bool { return true }) == 0 {
 			t.Fatalf("accepted token length %d", len(token))
 		}

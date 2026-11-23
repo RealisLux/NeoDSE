@@ -658,7 +658,7 @@ func TestDesiredStateWaitsForStartedReconnectReload(t *testing.T) {
 		}
 		defer peer.Close()
 		_ = peer.SetDeadline(time.Now().Add(3 * time.Second))
-		var request uiReloadRequest
+		var request uiCommandRequest
 		if json.NewDecoder(peer).Decode(&request) != nil || request.Command != "reload" {
 			return
 		}

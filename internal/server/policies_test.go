@@ -182,7 +182,7 @@ func TestProxySessionAuthority(t *testing.T) {
 					t.Fatal(err)
 				}
 			case "policy":
-				if _, err := s.revokeProxyPolicy(ctx, id); err != nil {
+				if _, err := s.store.RevokeProxyPolicy(ctx, id); err != nil {
 					t.Fatal(err)
 				}
 			case "unavailable":

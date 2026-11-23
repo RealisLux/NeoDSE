@@ -11,7 +11,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/netip"
 	"net/url"
 	"os"
@@ -23,6 +22,7 @@ import (
 
 	"github.com/RealisLux/NeoDSE/internal/identity"
 	"github.com/RealisLux/NeoDSE/internal/keyderivation"
+	"github.com/RealisLux/NeoDSE/internal/regularfile"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -44,8 +44,8 @@ var (
 // Agent is the complete display-agent configuration.
 type Agent struct {
 	Agent     AgentSettings  `yaml:"agent"`
-	Transport AgentTransport `yaml:"transport"`
-	Proxy     AgentProxy     `yaml:"proxy"`
+	Transport Endpoint       `yaml:"transport"`
+	Proxy     Endpoint       `yaml:"proxy"`
 	Sound     SoundSettings  `yaml:"sound"`
 	Serial    SerialSettings `yaml:"serial"`
 	CEC       CECSettings    `yaml:"cec"`
@@ -61,13 +61,8 @@ type AgentSettings struct {
 	LogLevel           string `yaml:"log_level"`
 }
 
-// AgentTransport contains the controller transport URL used by an agent.
-type AgentTransport struct {
-	URL string `yaml:"url"`
-}
-
-// AgentProxy configures the mandatory explicit proxy used for remote content.
-type AgentProxy struct {
+// Endpoint identifies a service reached by the agent.
+type Endpoint struct {
 	URL string `yaml:"url"`
 }
 
@@ -191,21 +186,13 @@ func ValidateAgent(cfg Agent) (Agent, error) {
 	if _, err := keyderivation.ParsePSK(cfg.Agent.PSK); err != nil {
 		return cfg, fmt.Errorf("agent.psk: %w", err)
 	}
-	if err := validateWebSocketURL(cfg.Transport.URL); err != nil {
+	transportAddress, err := PrivateEndpoint(cfg.Transport.URL, "ws")
+	if err != nil {
 		return cfg, fmt.Errorf("transport.url: %w", err)
 	}
-	if err := validateExplicitProxyURL(cfg.Proxy.URL); err != nil {
+	proxyAddress, err := PrivateEndpoint(cfg.Proxy.URL, "http")
+	if err != nil {
 		return cfg, fmt.Errorf("proxy.url: %w", err)
-	}
-	transportURL, _ := url.Parse(cfg.Transport.URL)
-	proxyURL, _ := url.Parse(cfg.Proxy.URL)
-	transportAddress, transportErr := netip.ParseAddr(transportURL.Hostname())
-	proxyAddress, proxyErr := netip.ParseAddr(proxyURL.Hostname())
-	if transportErr != nil || proxyErr != nil ||
-		!transportAddress.Is4() || !proxyAddress.Is4() ||
-		(!transportAddress.IsPrivate() && !transportAddress.IsLoopback()) ||
-		(!proxyAddress.IsPrivate() && !proxyAddress.IsLoopback()) {
-		return cfg, errors.New("transport.url and proxy.url must use private or loopback IPv4 addresses")
 	}
 	if transportAddress != proxyAddress {
 		return cfg, errors.New("transport.url and proxy.url must use the same WireGuard peer address")
@@ -245,7 +232,7 @@ func LoadServer(path string) (Server, error) {
 	if cfg.Server.EventRetentionDays < 1 || cfg.Server.EventRetentionDays > 3650 {
 		return cfg, errors.New("event retention is outside supported bounds")
 	}
-	if err := validatePrivateListener(cfg.Server.Listen); err != nil {
+	if _, err := privateAddrPort(cfg.Server.Listen); err != nil {
 		return cfg, fmt.Errorf("server.listen: %w", err)
 	}
 	if cfg.Server.TLSCert == "" || cfg.Server.TLSKey == "" {
@@ -254,10 +241,7 @@ func LoadServer(path string) (Server, error) {
 	if !isAbsoluteLinuxPath(cfg.Server.TLSCert) || !isAbsoluteLinuxPath(cfg.Server.TLSKey) || !isAbsoluteLinuxPath(cfg.Server.Database) {
 		return cfg, errors.New("server TLS and database paths must be absolute")
 	}
-	if err := validateWebSocketURL(cfg.Server.TransportURL); err != nil {
-		return cfg, fmt.Errorf("server.transport_url: %w", err)
-	}
-	if err := validatePrivateURLHost(cfg.Server.TransportURL); err != nil {
+	if _, err := PrivateEndpoint(cfg.Server.TransportURL, "ws"); err != nil {
 		return cfg, fmt.Errorf("server.transport_url: %w", err)
 	}
 	if _, err := keyderivation.ParsePSK(cfg.Server.TransportPSK); err != nil {
@@ -275,7 +259,7 @@ func LoadTransport(path string) (Transport, error) {
 	if err := load(path, &cfg); err != nil {
 		return cfg, err
 	}
-	if err := validatePrivateListener(cfg.Transport.Listen); err != nil {
+	if _, err := privateAddrPort(cfg.Transport.Listen); err != nil {
 		return cfg, fmt.Errorf("transport.listen: %w", err)
 	}
 	if _, err := keyderivation.ParsePSK(cfg.Transport.ControllerPSK); err != nil {
@@ -296,7 +280,7 @@ func LoadProxy(path string) (Proxy, error) {
 	if err := normalizeLogLevel("proxy.log_level", &cfg.Proxy.LogLevel); err != nil {
 		return cfg, err
 	}
-	if err := validatePrivateListener(cfg.Proxy.Listen); err != nil {
+	if _, err := privateAddrPort(cfg.Proxy.Listen); err != nil {
 		return cfg, fmt.Errorf("proxy.listen: %w", err)
 	}
 	if err := validateHTTPSURL(cfg.Proxy.BackendURL); err != nil {
@@ -335,38 +319,29 @@ func LoadProxy(path string) (Proxy, error) {
 
 // load opens a regular trusted configuration file and strictly decodes one bounded YAML document.
 func load(path string, destination any) error {
-	// Opening a FIFO must not block before the regular-file check below.
-	fd, err := syscall.Open(path, syscall.O_RDONLY|syscall.O_CLOEXEC|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
-	if err != nil {
-		return fmt.Errorf("open configuration %q: %w", path, err)
-	}
-	file := os.NewFile(uintptr(fd), path)
-	defer file.Close()
-	info, err := file.Stat()
-	if err != nil {
-		return fmt.Errorf("stat configuration %q: %w", path, err)
-	}
-	if !info.Mode().IsRegular() {
-		return fmt.Errorf("configuration %q is not a regular file", path)
-	}
-	if stat, ok := info.Sys().(*syscall.Stat_t); ok && stat.Uid != 0 && int64(stat.Uid) != int64(os.Geteuid()) {
-		return fmt.Errorf("configuration %q has unexpected owner uid %d", path, stat.Uid)
-	}
-	if stat, ok := info.Sys().(*syscall.Stat_t); ok && os.Geteuid() != 0 && info.Mode().Perm()&0o040 != 0 && int64(stat.Gid) != int64(os.Getegid()) {
-		return fmt.Errorf("configuration %q has unexpected group gid %d", path, stat.Gid)
-	}
-	if info.Mode().Perm()&0o027 != 0 {
-		return fmt.Errorf("configuration %q permissions %04o are too broad; expected 0640 or stricter", path, info.Mode().Perm())
-	}
-	contents, err := io.ReadAll(io.LimitReader(file, 1<<20+1))
+	contents, err := regularfile.Read(path, 1<<20, checkConfigPermissions)
 	if err != nil {
 		return fmt.Errorf("read configuration %q: %w", path, err)
 	}
-	if len(contents) > 1<<20 {
-		return fmt.Errorf("configuration %q exceeds 1 MiB", path)
-	}
 	if err := DecodeYAML(contents, destination); err != nil {
 		return fmt.Errorf("decode configuration %q: %w", path, err)
+	}
+	return nil
+}
+
+func checkConfigPermissions(info os.FileInfo) error {
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return errors.New("configuration ownership unavailable")
+	}
+	if stat.Uid != 0 && int64(stat.Uid) != int64(os.Geteuid()) {
+		return fmt.Errorf("unexpected owner uid %d", stat.Uid)
+	}
+	if os.Geteuid() != 0 && info.Mode().Perm()&0o040 != 0 && int64(stat.Gid) != int64(os.Getegid()) {
+		return fmt.Errorf("unexpected group gid %d", stat.Gid)
+	}
+	if info.Mode().Perm()&0o027 != 0 {
+		return fmt.Errorf("permissions %04o are too broad; expected 0640 or stricter", info.Mode().Perm())
 	}
 	return nil
 }
@@ -409,86 +384,33 @@ func ValidInterfaceName(name string) bool {
 	return interfaceNamePattern.MatchString(name)
 }
 
-// validatePrivateListener permits literal loopback and private IPv4 addresses without inspecting interfaces.
-func validatePrivateListener(value string) error {
-	host, port, err := net.SplitHostPort(value)
-	if err != nil {
-		return err
+// privateAddrPort checks the address and port shared by private listeners and peers.
+func privateAddrPort(value string) (netip.Addr, error) {
+	endpoint, err := netip.ParseAddrPort(value)
+	if err != nil || endpoint.Port() == 0 {
+		return netip.Addr{}, errors.New("expected an IP address and port from 1 to 65535")
 	}
-	if number, err := strconv.ParseUint(port, 10, 16); err != nil || number == 0 {
-		return errors.New("listener port must be a number from 1 to 65535")
+	address := endpoint.Addr()
+	if !address.Is4() || (!address.IsPrivate() && !address.IsLoopback()) {
+		return netip.Addr{}, errors.New("host must be a private or loopback IPv4 address")
 	}
-	address, err := netip.ParseAddr(host)
-	if err != nil {
-		return errors.New("listener host must be an IP address")
-	}
-	if !address.Is4() {
-		return errors.New("listener host must be an IPv4 address")
-	}
-	if address.IsUnspecified() {
-		return errors.New("wildcard listeners are forbidden")
-	}
-	if address.IsLoopback() || address.IsPrivate() {
-		return nil
-	}
-	return errors.New("listener address must be loopback or private")
+	return address, nil
 }
 
-// validateWebSocketURL accepts only a plain private ws endpoint with an explicit port.
-func validateWebSocketURL(value string) error {
+// PrivateEndpoint returns the peer address of a plaintext service URL.
+func PrivateEndpoint(value, scheme string) (netip.Addr, error) {
 	u, err := url.Parse(value)
-	if err != nil {
-		return err
+	if err != nil || u.Scheme != scheme || u.User != nil || (u.Path != "" && u.Path != "/") ||
+		u.ForceQuery || u.RawQuery != "" || u.Fragment != "" {
+		return netip.Addr{}, fmt.Errorf("expected a %s://host:port URL without credentials, path, query or fragment", scheme)
 	}
-	if u.Scheme != "ws" || u.Host == "" || u.User != nil || u.Port() == "" ||
-		(u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
-		return errors.New("must be an absolute ws:// host:port URL without credentials, path, query, or fragment")
-	}
-	if port, err := strconv.ParseUint(u.Port(), 10, 16); err != nil || port == 0 {
-		return errors.New("must contain a valid explicit port")
-	}
-	return nil
-}
-
-// validatePrivateURLHost requires a literal private or loopback peer for an unencrypted service URL.
-func validatePrivateURLHost(value string) error {
-	parsed, err := url.Parse(value)
-	if err != nil {
-		return err
-	}
-	address, err := netip.ParseAddr(parsed.Hostname())
-	if err != nil || !address.Is4() || (!address.IsPrivate() && !address.IsLoopback()) {
-		return errors.New("host must be a private or loopback IPv4 address")
-	}
-	return nil
-}
-
-// validateExplicitProxyURL accepts only a plain HTTP proxy endpoint without credentials or paths.
-func validateExplicitProxyURL(value string) error {
-	u, err := url.Parse(value)
-	if err != nil {
-		return err
-	}
-	if u.Scheme != "http" || u.Host == "" || u.User != nil || u.Port() == "" ||
-		(u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
-		return errors.New("must be an absolute plain-HTTP host:port URL without credentials, path, query, or fragment")
-	}
-	if address, parseErr := netip.ParseAddr(u.Hostname()); parseErr == nil && !address.Is4() {
-		return errors.New("IPv6 proxy hosts are unsupported")
-	}
-	if port, err := strconv.ParseUint(u.Port(), 10, 16); err != nil || port == 0 {
-		return errors.New("must contain a valid explicit port")
-	}
-	return nil
+	return privateAddrPort(u.Host)
 }
 
 // validateHTTPSURL requires an absolute HTTPS backend URL without embedded credentials.
 func validateHTTPSURL(value string) error {
 	u, err := url.Parse(value)
-	if err != nil {
-		return err
-	}
-	if u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.ForceQuery || u.RawQuery != "" || u.Fragment != "" {
 		return errors.New("must be an absolute HTTPS URL without embedded credentials")
 	}
 	if port := u.Port(); port != "" {

@@ -49,11 +49,7 @@ func (s *Server) listAgents(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, http.StatusServiceUnavailable, "database unavailable")
 		return
 	}
-	response := make([]agentResponse, 0, len(out))
-	for _, state := range out {
-		response = append(response, newAgentResponse(state))
-	}
-	writeJSON(w, http.StatusOK, response)
+	writeJSON(w, http.StatusOK, out)
 }
 
 // agentResponse is the normalized public projection of internal live agent state.
@@ -72,83 +68,63 @@ type agentResponse struct {
 	Timestamp       string `json:"timestamp"`
 }
 
-// newAgentResponse converts all agent timestamps at the HTTP response boundary.
-func newAgentResponse(state AgentState) agentResponse {
+// newAgentResponse projects durable status and derives liveness from the current session and heartbeat.
+func newAgentResponse(record store.AgentStatus, connected bool) agentResponse {
+	age := time.Since(record.LastSeen)
+	online := connected && !record.LastSeen.IsZero() && age >= 0 && age <= 30*time.Second
+	status := "offline"
+	if online {
+		status = "online"
+	}
 	return agentResponse{
-		Protocol: state.Protocol, AgentID: state.AgentID, FriendlyName: state.FriendlyName, Hostname: state.Hostname, Version: state.Version,
-		Status: state.Status, StartedAt: formatAPIStoredTimestamp(state.StartedAt), UptimeSeconds: state.UptimeSeconds,
-		LastEventID: state.LastEventID, LastSeen: formatAPITimestamp(state.LastSeen), IsAuthenticated: state.IsAuthenticated,
-		Timestamp: formatAPIStoredTimestamp(state.Timestamp),
+		AgentID: record.AgentID, FriendlyName: record.FriendlyName, Protocol: record.Protocol,
+		Hostname: record.Hostname, Version: record.Version, Status: status, IsAuthenticated: online,
+		StartedAt: formatAPIStoredTimestamp(record.StartedAt), UptimeSeconds: record.UptimeSeconds,
+		LastEventID: record.LastEventID, LastSeen: formatAPITimestamp(record.LastSeen),
+		Timestamp: formatAPIStoredTimestamp(record.ReportedAt),
 	}
 }
 
-// loadAgentStates projects durable status and derives current authentication from volatile sessions.
-func (s *Server) loadAgentStates(ctx context.Context, p Principal) ([]AgentState, error) {
+func (s *Server) loadAgentStates(ctx context.Context, p Principal) ([]agentResponse, error) {
 	ctx, cancel := context.WithTimeout(ctx, storeOperationTimeout)
 	defer cancel()
 	records, err := s.store.AgentStatuses(ctx)
 	if err != nil {
 		return nil, err
 	}
-	out := []AgentState{}
+	out := make([]agentResponse, 0)
 	for _, record := range records {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
 		if !p.allowsAgent(record.AgentID) {
 			continue
 		}
-		state := AgentState{
-			AgentID: record.AgentID, FriendlyName: record.FriendlyName, Protocol: record.Protocol, Hostname: record.Hostname,
-			Version: record.Version, StartedAt: record.StartedAt, UptimeSeconds: record.UptimeSeconds,
-			LastEventID: record.LastEventID, Timestamp: record.ReportedAt, LastSeen: record.LastSeen,
-		}
-		state.Status = "offline"
-		connected := s.authenticatedSession(ctx, state.AgentID) != nil
+		connected := s.authenticatedSession(ctx, record.AgentID) != nil
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		statusAge := time.Since(state.LastSeen)
-		if connected && !state.LastSeen.IsZero() && statusAge >= 0 && statusAge <= 30*time.Second {
-			state.Status = "online"
-			state.IsAuthenticated = true
-		}
-		out = append(out, state)
+		out = append(out, newAgentResponse(record, connected))
 	}
 	return out, nil
 }
 
-// getAgent returns one scoped agent projection or a stable not-found response.
-func (s *Server) getAgent(w http.ResponseWriter, r *http.Request, id string) {
-	p, _ := principalFor(r)
-	agents, err := s.loadAgentStates(r.Context(), p)
+func (s *Server) getAgentRoute(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), storeOperationTimeout)
+	defer cancel()
+	id := r.PathValue("agentId")
+	record, err := s.store.AgentStatus(ctx, id)
+	if errors.Is(err, store.ErrNotFound) {
+		writeAPIError(w, http.StatusNotFound, "agent not found")
+		return
+	}
 	if err != nil {
 		writeAPIError(w, http.StatusServiceUnavailable, "database unavailable")
 		return
 	}
-	var agent AgentState
-	found := false
-	for _, candidate := range agents {
-		if candidate.AgentID == id {
-			agent, found = candidate, true
-			break
-		}
-	}
-	if !found {
-		writeAPIError(w, http.StatusNotFound, "agent not found")
+	connected := s.authenticatedSession(ctx, id) != nil
+	if ctx.Err() != nil {
+		writeAPIError(w, http.StatusServiceUnavailable, "database unavailable")
 		return
 	}
-	writeJSON(w, http.StatusOK, newAgentResponse(agent))
-}
-
-// getAgentRoute returns the agent selected by the explicit route variable.
-func (s *Server) getAgentRoute(w http.ResponseWriter, r *http.Request) {
-	s.getAgent(w, r, r.PathValue("agentId"))
-}
-
-// getAgentStateRoute returns the durable desired state for one agent.
-func (s *Server) getAgentStateRoute(w http.ResponseWriter, r *http.Request) {
-	s.getAgentDesiredState(w, r, r.PathValue("agentId"))
+	writeJSON(w, http.StatusOK, newAgentResponse(record, connected))
 }
 
 // getDisplayStatusRoute returns the last CEC observation reported by the selected agent.
@@ -167,7 +143,7 @@ func (s *Server) getDisplayStatusRoute(w http.ResponseWriter, r *http.Request) {
 
 // revokeWebRoute invalidates the durable proxy policy for one agent.
 func (s *Server) revokeWebRoute(w http.ResponseWriter, r *http.Request) {
-	revoked, err := s.revokeProxyPolicy(r.Context(), r.PathValue("agentId"))
+	revoked, err := s.store.RevokeProxyPolicy(r.Context(), r.PathValue("agentId"))
 	if err != nil {
 		writeAPIError(w, http.StatusInternalServerError, "could not persist proxy policy revocation")
 		return
@@ -205,7 +181,7 @@ func writeAPIError(w http.ResponseWriter, status int, message string) {
 
 // writeAPIErrorCode exposes a stable machine-readable operation failure.
 func writeAPIErrorCode(w http.ResponseWriter, status int, code, message string) {
-	writeJSON(w, status, map[string]string{"code": code, "message": message, "request_id": responseRequestID(w)})
+	writeJSON(w, status, map[string]string{"code": code, "message": message, "request_id": w.Header().Get("X-Request-ID")})
 }
 
 // writeJSON emits one JSON value with a stable content type and explicit status.

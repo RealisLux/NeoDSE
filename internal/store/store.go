@@ -14,11 +14,9 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"io/fs"
 	"net/url"
 	"os"
 	"path/filepath"
-	"sort"
 	"strconv"
 	"strings"
 	"syscall"
@@ -151,8 +149,11 @@ func removeDatabaseFiles(path string) {
 // is read on each connection and is never part of the file name. The
 // unencrypted -shm file holds only the WAL index, never row data.
 func openDatabase(ctx context.Context, absolute string, key []byte) (*sql.DB, error) {
-	uri := url.URL{Scheme: "file", Path: absolute}
-	uri.RawQuery = url.Values{"vfs": {databaseVFS}, "mode": {"rw"}, "_txlock": {"immediate"}}.Encode()
+	uri := url.URL{
+		Scheme:   "file",
+		Path:     absolute,
+		RawQuery: url.Values{"vfs": {databaseVFS}, "mode": {"rw"}, "_txlock": {"immediate"}}.Encode(),
+	}
 	keyPragma := "PRAGMA hexkey='" + hex.EncodeToString(key) + "'"
 	db, err := driver.Open(uri.String(), func(connection *sqlite3.Conn) error {
 		if err := connection.Exec(keyPragma); err != nil {
@@ -217,49 +218,42 @@ func migrate(ctx context.Context, db *sql.DB) error {
 	if err != nil {
 		return err
 	}
-	fail := func(cause error) error {
-		_ = tx.Rollback()
-		return cause
-	}
+	defer tx.Rollback()
 	if _, err = tx.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations(version INTEGER PRIMARY KEY,applied_at TEXT NOT NULL)`); err != nil {
-		return fail(err)
+		return err
 	}
 	version, err := schemaVersion(ctx, tx)
 	if err != nil {
-		return fail(err)
+		return err
 	}
-	entries, err := fs.ReadDir(migrationFiles, "migrations")
+	entries, err := migrationFiles.ReadDir("migrations")
 	if err != nil {
-		return fail(fmt.Errorf("read embedded migrations: %w", err))
+		return fmt.Errorf("read embedded migrations: %w", err)
 	}
-	sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
 	if version > len(entries) {
-		return fail(fmt.Errorf("database schema version %d is newer than this binary", version))
+		return fmt.Errorf("database schema version %d is newer than this binary", version)
 	}
 	for _, entry := range entries {
-		if entry.IsDir() || filepath.Ext(entry.Name()) != ".sql" {
-			continue
-		}
 		prefix, _, ok := strings.Cut(entry.Name(), "_")
 		migrationVersion, parseErr := strconv.Atoi(prefix)
 		if !ok || parseErr != nil || migrationVersion < 1 {
-			return fail(fmt.Errorf("invalid migration filename %q", entry.Name()))
+			return fmt.Errorf("invalid migration filename %q", entry.Name())
 		}
 		if migrationVersion <= version {
 			continue
 		}
 		if migrationVersion != version+1 {
-			return fail(fmt.Errorf("missing database migration version %d", version+1))
+			return fmt.Errorf("missing database migration version %d", version+1)
 		}
 		contents, readErr := migrationFiles.ReadFile("migrations/" + entry.Name())
 		if readErr != nil {
-			return fail(fmt.Errorf("read migration %q: %w", entry.Name(), readErr))
+			return fmt.Errorf("read migration %q: %w", entry.Name(), readErr)
 		}
 		if _, err = tx.ExecContext(ctx, string(contents)); err != nil {
-			return fail(fmt.Errorf("apply migration %q: %w", entry.Name(), err))
+			return fmt.Errorf("apply migration %q: %w", entry.Name(), err)
 		}
 		if _, err = tx.ExecContext(ctx, `INSERT INTO schema_migrations(version,applied_at) VALUES(?,?)`, migrationVersion, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
-			return fail(err)
+			return err
 		}
 		version = migrationVersion
 	}
@@ -303,4 +297,37 @@ func mapSQLError(err error) error {
 		return err
 	}
 	return fmt.Errorf("%w: %v", ErrUnavailable, err)
+}
+
+type rowScanner interface {
+	Scan(...any) error
+}
+
+// collectStrings reads a single-column query and closes its rows before returning.
+func collectStrings(rows *sql.Rows, err error) ([]string, error) {
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var values []string
+	for rows.Next() {
+		var value string
+		if err := rows.Scan(&value); err != nil {
+			return nil, err
+		}
+		values = append(values, value)
+	}
+	return values, rows.Err()
+}
+
+// requireChanged maps an empty update or delete to ErrNotFound.
+func requireChanged(result sql.Result, err error) error {
+	if err != nil {
+		return err
+	}
+	count, err := result.RowsAffected()
+	if err == nil && count == 0 {
+		return ErrNotFound
+	}
+	return err
 }

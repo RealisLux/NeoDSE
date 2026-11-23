@@ -8,7 +8,6 @@ package agent
 import (
 	"bytes"
 	"errors"
-	"fmt"
 	"io"
 	"log"
 	"strings"
@@ -136,8 +135,8 @@ func TestCECAudioFallbackDiagnostics(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if fmt.Sprint(targets) != "[5 0 0]" {
-		t.Fatalf("audio targets=%v, want [5 0 0]", targets)
+	if want := []byte{5, 0, 0}; !bytes.Equal(targets, want) {
+		t.Fatalf("audio targets=%v, want %v", targets, want)
 	}
 	for _, want := range []string{"audio target=5", "audio fallback from=5 to=0", "action=mute result=sent", "audio_target=0"} {
 		if !strings.Contains(output.String(), want) {

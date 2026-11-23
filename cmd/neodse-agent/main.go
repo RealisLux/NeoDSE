@@ -13,9 +13,7 @@ import (
 	"github.com/RealisLux/NeoDSE/internal/cli"
 )
 
-var version = "dev"
-
 // main runs the agent until SIGINT or SIGTERM.
 func main() {
-	cli.Main("neodse-agent", version, agent.Run)
+	cli.Main("neodse-agent", agent.Run)
 }

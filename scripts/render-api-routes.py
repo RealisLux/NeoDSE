@@ -46,6 +46,13 @@ def registered_routes():
             r'http\.Method(\w+):\s*\{capability: cap(\w+)', block
         ):
             routes[methods[method], path.removeprefix(PREFIX)] = capability
+    prefixes = re.findall(r's\.registerActionRoutes\(\w+, "([^"]+)", (?:true|false)\)', source)
+    for path, capability, verbs in re.findall(
+        r'action\("([^"]+)", cap(\w+), s\.\w+, ([^)]+)\)', source
+    ):
+        for prefix in prefixes:
+            for method in re.findall(r'http\.Method(\w+)', verbs):
+                routes[methods[method], prefix.removeprefix(PREFIX) + path] = capability
     if not routes:
         raise ValueError("No API registrations found")
     return routes

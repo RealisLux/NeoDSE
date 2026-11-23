@@ -336,7 +336,7 @@ func TestFleetIntegration(t *testing.T) {
 	_ = listener.Close()
 	path := filepath.Join(t.TempDir(), "transport.yaml")
 	secret := strings.Repeat("cd", 32)
-	if err := os.WriteFile(path, []byte(fmt.Sprintf("transport:\n  listen: %s\n  controller_psk: %s\n", address, secret)), 0o600); err != nil {
+	if err := os.WriteFile(path, fmt.Appendf(nil, "transport:\n  listen: %s\n  controller_psk: %s\n", address, secret), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	transportDone := make(chan error, 1)
@@ -470,8 +470,8 @@ func TestFleetIntegration(t *testing.T) {
 		displayStarted := time.Now()
 		fleetDisplayRound(t, client, api.URL, token, displays[:99])
 		fleetWait(t, failures, 5*time.Second, func() bool {
-			controller.displayMu.Lock()
-			defer controller.displayMu.Unlock()
+			controller.mu.RLock()
+			defer controller.mu.RUnlock()
 			return len(controller.displayRelays) == 0
 		})
 		t.Logf("fleet JPEG viewers=99 frame_bytes=%d aggregate_bytes=%d round_duration=%s", encoded.Len(), 99*encoded.Len(), time.Since(displayStarted))

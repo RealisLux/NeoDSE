@@ -216,7 +216,7 @@ func notifyBootstrapUI(cfg config.Agent) error {
 	); err != nil {
 		return fmt.Errorf("send bootstrap status: %w", err)
 	}
-	if err := bootstrapAgent.sendUICommand(uiDefaultRequest{Command: "default"}); err != nil {
+	if err := bootstrapAgent.sendUICommand(uiCommandRequest{Command: "default"}); err != nil {
 		return fmt.Errorf("show default display: %w", err)
 	}
 	return nil

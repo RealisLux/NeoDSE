@@ -17,13 +17,14 @@ import (
 	"time"
 
 	"github.com/RealisLux/NeoDSE/internal/config"
+	"github.com/RealisLux/NeoDSE/internal/wire"
 )
 
 // Proxy owns the dependencies and mutable state of one explicit-proxy instance.
 type Proxy struct {
 	config             Config
 	leaseMu            sync.Mutex
-	leases             map[leaseKey]*authorizationLease
+	leases             map[wire.AuthorizeRequest]*authorizationLease
 	leaseWorkers       sync.WaitGroup
 	requestWorkers     sync.WaitGroup
 	requestCancels     map[uint64]context.CancelFunc

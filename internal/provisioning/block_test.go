@@ -211,6 +211,9 @@ func TestServerResponseRejectsInvalidFields(t *testing.T) {
 		"AGENT_PSK":                   strings.Repeat("ab", 32),
 	}
 	tests := map[string]func(map[string]string){
+		"unknown version":         func(v map[string]string) { v["NEODSE_PROVISIONING_VERSION"] = "2" },
+		"transport path":          func(v map[string]string) { v["TRANSPORT_URL"] += "/path" },
+		"proxy missing port":      func(v map[string]string) { v["PROXY_URL"] = "http://10.99.0.1" },
 		"newline key":             func(v map[string]string) { v["SERVER_PUBLIC_KEY"] = testWGKey + "\n" },
 		"newline endpoint":        func(v map[string]string) { v["SERVER_ENDPOINT"] = "vpn.example\nPostUp=bad:51820" },
 		"empty endpoint host":     func(v map[string]string) { v["SERVER_ENDPOINT"] = ":51820" },

@@ -6,7 +6,6 @@
 package agent
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -14,6 +13,8 @@ import (
 	"io"
 	"net"
 	"time"
+
+	"github.com/RealisLux/NeoDSE/internal/strictjson"
 )
 
 const uiCommandResponseTimeout = 20 * time.Second
@@ -39,13 +40,8 @@ type uiResponse struct {
 	Error  string `json:"error"`
 }
 
-// uiDefaultRequest asks the local UI to restore its default content.
-type uiDefaultRequest struct {
-	Command string `json:"cmd"`
-}
-
-// uiReloadRequest asks the local UI to reload its current content.
-type uiReloadRequest struct {
+// uiCommandRequest carries a renderer command that takes no arguments.
+type uiCommandRequest struct {
 	Command string `json:"cmd"`
 }
 
@@ -134,13 +130,8 @@ func (a *Agent) sendUIRequest(payload any) (uiResponse, error) {
 	// A renderer that stops reading must not block the agent indefinitely.
 	_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
 
-	total := 0
-	for total < len(data) {
-		n, err := conn.Write(data[total:])
-		if err != nil {
-			return response, err
-		}
-		total += n
+	if err := writeMessage(conn, data); err != nil {
+		return response, err
 	}
 
 	if unixConn, ok := conn.(*net.UnixConn); ok {
@@ -165,25 +156,6 @@ func (a *Agent) sendUIRequest(payload any) (uiResponse, error) {
 // decodeUIResponse strictly decodes one bounded UI response value.
 func decodeUIResponse(reader io.Reader, maxBytes int64) (uiResponse, error) {
 	var response uiResponse
-	if maxBytes <= 0 {
-		return response, errors.New("invalid response size limit")
-	}
-
-	data, err := io.ReadAll(io.LimitReader(reader, maxBytes+1))
-	if err != nil {
-		return response, err
-	}
-	if int64(len(data)) > maxBytes {
-		return response, fmt.Errorf("response exceeds %d bytes", maxBytes)
-	}
-
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&response); err != nil {
-		return response, err
-	}
-	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
-		return response, errors.New("response must contain one JSON value")
-	}
-	return response, nil
+	err := strictjson.DecodeLimited(reader, maxBytes, &response)
+	return response, err
 }

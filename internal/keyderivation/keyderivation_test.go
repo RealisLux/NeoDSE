@@ -143,9 +143,11 @@ func TestDerivationRejectsIncompleteContext(t *testing.T) {
 		agentID string
 		purpose Purpose
 	}{
-		"PSK":     {psk: []byte("short"), agentID: "display", purpose: TransportCommand},
-		"agent":   {psk: psk, agentID: " ", purpose: TransportCommand},
-		"purpose": {psk: psk, agentID: "display"},
+		"PSK":               {psk: []byte("short"), agentID: "display", purpose: TransportCommand},
+		"agent":             {psk: psk, agentID: " ", purpose: TransportCommand},
+		"purpose":           {psk: psk, agentID: "display"},
+		"agent delimiter":   {psk: psk, agentID: "display\x00scope", purpose: ProxyClient},
+		"purpose delimiter": {psk: psk, agentID: "display", purpose: "scope\x00proxy-client"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, err := Derive(candidate.psk, candidate.agentID, candidate.purpose); err == nil {

@@ -13,9 +13,7 @@ import (
 	"github.com/RealisLux/NeoDSE/internal/server"
 )
 
-var version = "dev"
-
 // main runs the controller until SIGINT or SIGTERM.
 func main() {
-	cli.Main("neodse-server", version, server.Run)
+	cli.Main("neodse-server", server.Run)
 }

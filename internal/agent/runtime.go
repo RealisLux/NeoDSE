@@ -79,6 +79,7 @@ type Agent struct {
 	proxyRelayStateMu      sync.Mutex
 	proxyRelayFailed       bool
 	proxyRelayStatus       chan bool
+	displayWorkers         sync.WaitGroup
 	displayMu              sync.Mutex
 	displayStreams         map[string]net.Conn
 	vncAuthMu              sync.Mutex
@@ -107,6 +108,8 @@ func (a *Agent) installSession(sessionID, clientNonce, serverNonce string) error
 // clearSession erases session identifiers, keys, and sequence counters after disconnect.
 func (a *Agent) clearSession() {
 	a.closeDisplayStreams()
+	// Finish capture before a reconnect can install a new sending authority.
+	a.displayWorkers.Wait()
 	a.sessionMu.Lock()
 	a.sessionID = ""
 	a.sessionKeys = nil
@@ -115,11 +118,17 @@ func (a *Agent) clearSession() {
 	a.sessionMu.Unlock()
 }
 
+// validInbound checks session ownership and ordering while sessionMu is held.
+func (a *Agent) validInbound(version int, agentID, sessionID string, sequence uint64) bool {
+	return version == protocol.Version && agentID == a.config.Agent.ID && sessionID != "" &&
+		sessionID == a.sessionID && sequence == a.lastInboundSequence+1
+}
+
 // verifyDesiredState validates and authenticates a complete state before advancing sequence.
 func (a *Agent) verifyDesiredState(message protocol.DesiredState) bool {
 	a.sessionMu.Lock()
 	defer a.sessionMu.Unlock()
-	if message.Protocol != protocol.Version || message.AgentID != a.config.Agent.ID || a.sessionID == "" || message.SessionID != a.sessionID || message.Sequence != a.lastInboundSequence+1 {
+	if !a.validInbound(message.Protocol, message.AgentID, message.SessionID, message.Sequence) {
 		return false
 	}
 	expected, err := protocol.SignDesiredState(message, a.sessionKeys[keyderivation.TransportCommand])
@@ -152,7 +161,7 @@ const (
 func (a *Agent) verifyCommand(message protocol.Command) commandVerification {
 	a.sessionMu.Lock()
 	defer a.sessionMu.Unlock()
-	if message.Protocol != protocol.Version || message.AgentID != a.config.Agent.ID || a.sessionID == "" || message.SessionID != a.sessionID || message.Sequence != a.lastInboundSequence+1 {
+	if !a.validInbound(message.Protocol, message.AgentID, message.SessionID, message.Sequence) {
 		return commandRejected
 	}
 	expected, err := protocol.SignCommand(message, a.sessionKeys[keyderivation.TransportCommand])

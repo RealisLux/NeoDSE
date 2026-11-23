@@ -8,9 +8,7 @@ package agent
 import (
 	"bufio"
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
-	"encoding/base64"
 	"errors"
 	"io"
 	"net"
@@ -20,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/RealisLux/NeoDSE/internal/identity"
 	"github.com/RealisLux/NeoDSE/internal/peercred"
 	"github.com/RealisLux/NeoDSE/internal/wire"
 )
@@ -124,8 +123,7 @@ func (a *Agent) serveVNCAuth(listener net.Listener, allowedUID uint32) {
 // handleVNCAuthConnection validates the peer UID and consumes at most one token.
 func (a *Agent) handleVNCAuthConnection(connection net.Conn, allowedUID uint32) {
 	defer connection.Close()
-	unixConnection, ok := connection.(*net.UnixConn)
-	if !ok || peercred.UID(unixConnection) != allowedUID {
+	if !peercred.Matches(connection, allowedUID) {
 		return
 	}
 	_ = connection.SetDeadline(time.Now().Add(3 * time.Second))
@@ -144,16 +142,12 @@ func (a *Agent) handleVNCAuthConnection(connection net.Conn, allowedUID uint32) 
 
 // prepareVNCCredential creates one expiring capability bound to a display stream.
 func (a *Agent) prepareVNCCredential(streamID string) (string, error) {
-	random := make([]byte, 32)
-	if _, err := rand.Read(random); err != nil {
-		return "", err
-	}
-	token := base64.RawURLEncoding.EncodeToString(random)
+	token := identity.RandomHex(32)
 	hash := sha256.Sum256([]byte(token))
 	now := time.Now().UTC()
 	a.vncAuthMu.Lock()
+	defer a.vncAuthMu.Unlock()
 	if a.vncAuthListener == nil {
-		a.vncAuthMu.Unlock()
 		return "", errors.New("VNC authentication service is not ready")
 	}
 	if a.vncCredentials == nil {
@@ -165,11 +159,9 @@ func (a *Agent) prepareVNCCredential(streamID string) (string, error) {
 		}
 	}
 	if len(a.vncCredentials) >= 64 {
-		a.vncAuthMu.Unlock()
 		return "", errors.New("VNC credential capacity reached")
 	}
 	a.vncCredentials[hash] = vncCredential{streamID: streamID, token: token, expiresAt: now.Add(vncCredentialTTL)}
-	a.vncAuthMu.Unlock()
 	return token, nil
 }
 

@@ -20,9 +20,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"unicode/utf8"
 
+	"github.com/RealisLux/NeoDSE/internal/strictjson"
 	"golang.org/x/crypto/argon2"
 )
 
@@ -86,12 +86,10 @@ func Path(database string) string {
 }
 
 // GenerateKey returns a new random database key.
-func GenerateKey() ([]byte, error) {
+func GenerateKey() []byte {
 	key := make([]byte, KeySize)
-	if _, err := rand.Read(key); err != nil {
-		return nil, err
-	}
-	return key, nil
+	rand.Read(key)
+	return key
 }
 
 // ValidatePassphrase applies the policy for passphrases chosen by an administrator.
@@ -122,17 +120,13 @@ func SealWith(key, passphrase []byte, params Params) ([]byte, error) {
 		return nil, errors.New("Argon2id parameters are outside supported bounds")
 	}
 	salt := make([]byte, saltBytes)
-	if _, err := rand.Read(salt); err != nil {
-		return nil, err
-	}
+	rand.Read(salt)
 	aead, err := keyWrapper(passphrase, salt, params)
 	if err != nil {
 		return nil, err
 	}
 	nonce := make([]byte, aead.NonceSize())
-	if _, err := rand.Read(nonce); err != nil {
-		return nil, err
-	}
+	rand.Read(nonce)
 	wrapped := aead.Seal(nil, nonce, key, associatedData(params, salt))
 	contents, err := json.MarshalIndent(keyslot{
 		Format: format, Version: version, Cipher: cipherName, KDF: kdfName,
@@ -149,9 +143,27 @@ func SealWith(key, passphrase []byte, params Params) ([]byte, error) {
 
 // Unseal returns the database key when passphrase opens contents.
 func Unseal(contents, passphrase []byte) ([]byte, error) {
-	params, salt, nonce, wrapped, err := parse(contents)
-	if err != nil {
-		return nil, err
+	if len(contents) > MaxFileBytes {
+		return nil, fmt.Errorf("%w: exceeds %d bytes", ErrInvalidKeyslot, MaxFileBytes)
+	}
+	var slot keyslot
+	if err := strictjson.Decode(bytes.NewReader(contents), &slot); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrInvalidKeyslot, err)
+	}
+	if slot.Format != format || slot.Version != version || slot.Cipher != cipherName || slot.KDF != kdfName {
+		return nil, fmt.Errorf("%w: unsupported format", ErrInvalidKeyslot)
+	}
+	params := Params{Time: slot.Time, MemoryKiB: slot.MemoryKiB, Threads: slot.Threads}
+	if !params.valid() {
+		return nil, fmt.Errorf("%w: Argon2id parameters are outside supported bounds", ErrInvalidKeyslot)
+	}
+	salt, saltErr := base64.StdEncoding.Strict().DecodeString(slot.Salt)
+	nonce, nonceErr := base64.StdEncoding.Strict().DecodeString(slot.Nonce)
+	wrapped, wrappedErr := base64.StdEncoding.Strict().DecodeString(slot.WrappedKey)
+	// This format uses standard GCM with a 12-byte nonce and a 16-byte tag.
+	// Reject malformed envelopes before allocating the Argon2id working memory.
+	if saltErr != nil || nonceErr != nil || wrappedErr != nil || len(salt) != saltBytes || len(nonce) != 12 || len(wrapped) != KeySize+16 {
+		return nil, fmt.Errorf("%w: encoding or length", ErrInvalidKeyslot)
 	}
 	if len(passphrase) == 0 || len(passphrase) > MaxPassphraseBytes {
 		return nil, ErrIncorrectPassphrase
@@ -160,48 +172,11 @@ func Unseal(contents, passphrase []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if len(nonce) != aead.NonceSize() {
-		return nil, fmt.Errorf("%w: nonce length", ErrInvalidKeyslot)
-	}
 	key, err := aead.Open(nil, nonce, wrapped, associatedData(params, salt))
 	if err != nil {
 		return nil, ErrIncorrectPassphrase
 	}
-	if len(key) != KeySize {
-		clear(key)
-		return nil, fmt.Errorf("%w: key length", ErrInvalidKeyslot)
-	}
 	return key, nil
-}
-
-// parse strictly decodes one bounded format version 1 keyslot.
-func parse(contents []byte) (Params, []byte, []byte, []byte, error) {
-	var slot keyslot
-	if len(contents) > MaxFileBytes {
-		return Params{}, nil, nil, nil, fmt.Errorf("%w: exceeds %d bytes", ErrInvalidKeyslot, MaxFileBytes)
-	}
-	decoder := json.NewDecoder(bytes.NewReader(contents))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&slot); err != nil {
-		return Params{}, nil, nil, nil, fmt.Errorf("%w: %v", ErrInvalidKeyslot, err)
-	}
-	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
-		return Params{}, nil, nil, nil, fmt.Errorf("%w: trailing data", ErrInvalidKeyslot)
-	}
-	if slot.Format != format || slot.Version != version || slot.Cipher != cipherName || slot.KDF != kdfName {
-		return Params{}, nil, nil, nil, fmt.Errorf("%w: unsupported format", ErrInvalidKeyslot)
-	}
-	params := Params{Time: slot.Time, MemoryKiB: slot.MemoryKiB, Threads: slot.Threads}
-	if !params.valid() {
-		return Params{}, nil, nil, nil, fmt.Errorf("%w: Argon2id parameters are outside supported bounds", ErrInvalidKeyslot)
-	}
-	salt, saltErr := base64.StdEncoding.Strict().DecodeString(slot.Salt)
-	nonce, nonceErr := base64.StdEncoding.Strict().DecodeString(slot.Nonce)
-	wrapped, wrappedErr := base64.StdEncoding.Strict().DecodeString(slot.WrappedKey)
-	if saltErr != nil || nonceErr != nil || wrappedErr != nil || len(salt) != saltBytes {
-		return Params{}, nil, nil, nil, fmt.Errorf("%w: encoding", ErrInvalidKeyslot)
-	}
-	return params, salt, nonce, wrapped, nil
 }
 
 // keyWrapper derives the key-encryption key and returns its AES-256-GCM AEAD.

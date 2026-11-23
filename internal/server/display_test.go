@@ -101,9 +101,9 @@ func displayTestReplies(t *testing.T, server *Server, action string) <-chan *dis
 		if err := protocol.Decode(frame.Payload, &message); err != nil {
 			return err
 		}
-		server.displayMu.Lock()
-		relay := server.displayRelays[message.StreamID]
-		server.displayMu.Unlock()
+		server.mu.RLock()
+		relay := server.displayRelays[message.AgentID]
+		server.mu.RUnlock()
 		if relay == nil {
 			return nil
 		}
@@ -406,7 +406,7 @@ func TestRevokedAgentDisplay(t *testing.T) {
 				s := testServerWithAgents(t, Config{}, map[string]string{"display": ""})
 				old := s.sessions["display"]
 				relay := newDisplayRelay("display", strings.Repeat("a", 32), old)
-				s.displayRelays[relay.streamID] = relay
+				s.displayRelays[relay.agentID] = relay
 				var err error
 				switch mode {
 				case "rotate":
@@ -507,7 +507,7 @@ func TestDisplayStreamIdleDeadlineAndReplacement(t *testing.T) {
 	if len(server.displayRelays) != 0 {
 		t.Fatal("viewer slot retained after capture failure")
 	}
-	if !server.installDisplayRelay(&displayRelay{agentID: "agent", streamID: "replacement"}) {
+	if !server.installDisplayRelay(newDisplayRelay("agent", "replacement", server.sessions["agent"])) {
 		t.Fatal("replacement viewer rejected")
 	}
 }
@@ -581,5 +581,31 @@ func TestSlowViewerReceivesNewestFrame(t *testing.T) {
 	send(4, "close", nil)
 	if message := <-relay.control; message.Action != "close" {
 		t.Fatalf("control message = %+v", message)
+	}
+}
+
+func TestDisconnectReleasesOnlyItsDisplayViewer(t *testing.T) {
+	const id = "display"
+	s := testServerWithAgents(t, Config{}, map[string]string{id: ""})
+	session := s.sessions[id]
+	session.connectionID = "current"
+	relay := newDisplayRelay(id, "viewer", session)
+	if !s.installDisplayRelay(relay) {
+		t.Fatal("viewer could not open")
+	}
+	s.clearRouteSession(id, "previous")
+	select {
+	case <-relay.done:
+		t.Fatal("late disconnect closed the current viewer")
+	default:
+	}
+	s.clearRouteSession(id, "current")
+	select {
+	case <-relay.done:
+	default:
+		t.Fatal("disconnect left the viewer running")
+	}
+	if s.displayRelays[id] != nil || s.installDisplayRelay(relay) {
+		t.Fatal("disconnected session retained its viewer slot")
 	}
 }

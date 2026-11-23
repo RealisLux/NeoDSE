@@ -13,9 +13,7 @@ import (
 	"github.com/RealisLux/NeoDSE/internal/proxy"
 )
 
-var version = "dev"
-
 // main runs the proxy until SIGINT or SIGTERM.
 func main() {
-	cli.Main("neodse-proxy", version, proxy.Run)
+	cli.Main("neodse-proxy", proxy.Run)
 }

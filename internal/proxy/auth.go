@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/RealisLux/NeoDSE/internal/identity"
+	"github.com/RealisLux/NeoDSE/internal/strictjson"
 	"github.com/RealisLux/NeoDSE/internal/wire"
 )
 
@@ -51,8 +52,8 @@ func (p *Proxy) proxyCredentials(r *http.Request) (string, string, string) {
 }
 
 // authorize queries the controller with stream and service cancellation.
-func (p *Proxy) authorize(ctx context.Context, requestID uint64, agentID, token, host, port, scheme string) authorizationDecision {
-	request, err := p.newAuthorizationRequest(ctx, agentID, token, host, port, scheme)
+func (p *Proxy) authorize(ctx context.Context, requestID uint64, grant wire.AuthorizeRequest) authorizationDecision {
+	request, err := p.newAuthorizationRequest(ctx, grant)
 	if err != nil {
 		p.logAuthorizationUnavailable(requestID, "reason=invalid_request")
 		return authorizationUnavailable
@@ -85,13 +86,12 @@ func (p *Proxy) authorize(ctx context.Context, requestID uint64, agentID, token,
 }
 
 // newAuthorizationRequest creates one bounded controller request with the internal credential.
-func (p *Proxy) newAuthorizationRequest(ctx context.Context, agentID, token, host, port, scheme string) (*http.Request, error) {
+func (p *Proxy) newAuthorizationRequest(ctx context.Context, grant wire.AuthorizeRequest) (*http.Request, error) {
 	base := strings.TrimRight(p.config.Proxy.BackendURL, "/")
 	if base == "" || p.internalToken == "" {
 		return nil, errors.New("authorization backend is not configured")
 	}
-	payload := wire.AuthorizeRequest{AgentID: agentID, Token: token, Host: host, Port: port, Scheme: scheme}
-	body, err := json.Marshal(payload)
+	body, err := json.Marshal(grant)
 	if err != nil {
 		return nil, err
 	}
@@ -114,22 +114,7 @@ func decodeAuthorizationResponse(response *http.Response) (wire.AuthorizeRespons
 	if mediaType != "application/json" {
 		return wire.AuthorizeResponse{}, errors.New("authorization backend returned an invalid content type")
 	}
-	// Read one extra byte so a limit cannot disguise trailing data as EOF.
-	body, err := io.ReadAll(io.LimitReader(response.Body, (64<<10)+1))
-	if err != nil {
-		return wire.AuthorizeResponse{}, err
-	}
-	if len(body) > 64<<10 {
-		return wire.AuthorizeResponse{}, errors.New("authorization backend response exceeds 64 KiB")
-	}
 	var result wire.AuthorizeResponse
-	decoder := json.NewDecoder(bytes.NewReader(body))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&result); err != nil {
-		return wire.AuthorizeResponse{}, err
-	}
-	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
-		return wire.AuthorizeResponse{}, errors.New("authorization backend returned multiple JSON values")
-	}
-	return result, nil
+	err := strictjson.DecodeLimited(response.Body, 64<<10, &result)
+	return result, err
 }

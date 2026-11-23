@@ -45,7 +45,7 @@ func (a *Agent) handleDesiredState(message protocol.DesiredState) error {
 		if message.Apply == "playback" && a.canApplyPlayback(message.Generation, message.Revision) {
 			err = a.sendUICommand(uiPlaybackRequest{Command: "playback", Interval: message.State.Content.Interval, StartAt: message.State.Content.StartAt})
 		} else {
-			err = a.applyDesiredState(message.State)
+			err = a.applyContentState(message.State.Content)
 		}
 	}
 	if err != nil {
@@ -94,7 +94,7 @@ func (a *Agent) scheduleReconnectReload(generation string, revision uint64) {
 		if (a.ctx != nil && a.ctx.Err() != nil) || !a.desiredStateAlreadyApplied(generation, revision) {
 			return
 		}
-		if err := a.sendUICommand(uiReloadRequest{Command: "reload"}); err != nil {
+		if err := a.sendUICommand(uiCommandRequest{Command: "reload"}); err != nil {
 			a.infof("! Playlist reload after reconnection failed: %v", err)
 			a.retryRenderer()
 		}
@@ -232,11 +232,6 @@ func (a *Agent) rememberEvent(eventID string) {
 	a.stateMu.Unlock()
 }
 
-// applyDesiredState applies complete durable content without hardware side effects.
-func (a *Agent) applyDesiredState(state instruction.DesiredState) error {
-	return a.applyContentState(state.Content)
-}
-
 // applyContentState sends a complete content instruction independently of optional CEC support.
 func (a *Agent) applyContentState(content instruction.ContentState) error {
 	if a.contentRenderer != nil {
@@ -244,7 +239,7 @@ func (a *Agent) applyContentState(content instruction.ContentState) error {
 	}
 	if content.Mode == instruction.ContentDefault {
 		a.updateControlConnectionStatus()
-		return a.sendUICommand(uiDefaultRequest{Command: "default"})
+		return a.sendUICommand(uiCommandRequest{Command: "default"})
 	}
 	if err := a.prepareUIForRemoteContent(); err != nil {
 		return err
@@ -298,7 +293,7 @@ func (a *Agent) executeCommand(command instruction.Command) (commandResult, erro
 			Severity: string(payload.Severity), DurationSeconds: int(payload.DurationSeconds),
 		})
 	case instruction.ReloadCommand:
-		return commandResult{}, a.sendUICommand(uiReloadRequest{Command: "reload"})
+		return commandResult{}, a.sendUICommand(uiCommandRequest{Command: "reload"})
 	case instruction.BorderCommand:
 		return commandResult{}, a.sendUICommand(uiBorderRequest{
 			Command: "border", Severity: string(payload.Severity), DurationSeconds: payload.DurationSeconds,

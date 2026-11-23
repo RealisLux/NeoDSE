@@ -6,6 +6,7 @@
 package provisioning
 
 import (
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"os"
@@ -82,10 +83,7 @@ func publishServiceFile(path string, contents []byte, mode os.FileMode, owner, g
 	if err != nil {
 		return err
 	}
-	if replace {
-		return AtomicWriteOwned(path, contents, mode, uid, gid)
-	}
-	return AtomicCreateOwned(path, contents, mode, uid, gid)
+	return publishOwnedFile(path, contents, mode, uid, gid, replace)
 }
 
 // AtomicWriteOwned confines all file operations to one opened parent directory.
@@ -122,22 +120,18 @@ func publishOwnedFile(path string, contents []byte, mode os.FileMode, uid, gid i
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	suffix, err := RandomPSK()
-	if err != nil {
-		return err
-	}
-	temporary := ".neodse-" + suffix
+	temporary := ".neodse-" + rand.Text()
 	file, err := root.OpenFile(temporary, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return err
 	}
 	defer root.Remove(temporary)
-	// Owner and mode become visible together with the completed contents.
-	if err = file.Chown(uid, gid); err == nil {
-		err = file.Chmod(mode)
+	// Keep the temporary file private to its creator until its contents are complete.
+	if _, err = file.Write(contents); err == nil {
+		err = file.Chown(uid, gid)
 	}
 	if err == nil {
-		_, err = file.Write(contents)
+		err = file.Chmod(mode)
 	}
 	if err == nil {
 		err = file.Sync()

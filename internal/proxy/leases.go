@@ -9,6 +9,8 @@ import (
 	"context"
 	"sync"
 	"time"
+
+	"github.com/RealisLux/NeoDSE/internal/wire"
 )
 
 const authorizationLeaseDuration = 60 * time.Second
@@ -27,62 +29,52 @@ func (p *Proxy) leaseLimit() int {
 	return defaultLeaseLimit
 }
 
-type leaseKey struct{ agent, token, scheme, host, port string }
 type authorizationLease struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 	refs   int
-	done   chan struct{}
 }
 
 // bindLease shares renewal work while each new request still checks current policy.
-func (p *Proxy) bindLease(request *proxyRequest, target proxyTarget) bool {
-	key := leaseKey{request.agentID, request.token, target.scheme, target.host, target.port}
+func (p *Proxy) bindLease(cancelRequest context.CancelFunc, key wire.AuthorizeRequest, issued time.Time) func() {
 	p.leaseMu.Lock()
 	if p.stopping {
 		p.leaseMu.Unlock()
-		return false
+		return nil
 	}
 	if p.leases == nil {
-		p.leases = make(map[leaseKey]*authorizationLease)
+		p.leases = make(map[wire.AuthorizeRequest]*authorizationLease)
 	}
 	lease := p.leases[key]
 	if lease == nil || lease.ctx.Err() != nil {
 		if len(p.leases) >= p.leaseLimit() {
 			p.leaseMu.Unlock()
-			return false
+			return nil
 		}
 		ctx, cancel := context.WithCancel(context.Background())
-		lease = &authorizationLease{ctx: ctx, cancel: cancel, done: make(chan struct{})}
+		lease = &authorizationLease{ctx: ctx, cancel: cancel}
 		p.leases[key] = lease
-		p.leaseWorkers.Add(1)
-		go p.renewLease(key, lease, request.authorizedAt)
+		p.leaseWorkers.Go(func() { p.renewLease(key, lease, issued) })
 	}
 	lease.refs++
 	p.leaseMu.Unlock()
-	stop := context.AfterFunc(lease.ctx, request.cancel)
-	var once sync.Once
-	request.releaseLease = func() {
-		once.Do(func() {
-			stop()
-			p.leaseMu.Lock()
-			lease.refs--
-			if lease.refs == 0 {
-				lease.cancel()
-				if p.leases[key] == lease {
-					delete(p.leases, key)
-				}
+	stop := context.AfterFunc(lease.ctx, cancelRequest)
+	return sync.OnceFunc(func() {
+		stop()
+		p.leaseMu.Lock()
+		lease.refs--
+		if lease.refs == 0 {
+			lease.cancel()
+			if p.leases[key] == lease {
+				delete(p.leases, key)
 			}
-			p.leaseMu.Unlock()
-		})
-	}
-	return true
+		}
+		p.leaseMu.Unlock()
+	})
 }
 
 // renewLease closes consumers on denial, dependency failure, or the hard deadline.
-func (p *Proxy) renewLease(key leaseKey, lease *authorizationLease, issued time.Time) {
-	defer p.leaseWorkers.Done()
-	defer close(lease.done)
+func (p *Proxy) renewLease(key wire.AuthorizeRequest, lease *authorizationLease, issued time.Time) {
 	defer lease.cancel()
 	duration := authorizationLeaseDuration
 	interval := authorizationRenewInterval
@@ -101,7 +93,7 @@ func (p *Proxy) renewLease(key leaseKey, lease *authorizationLease, issued time.
 		case <-ticker.C:
 			started := time.Now()
 			ctx, cancel := context.WithTimeout(lease.ctx, 5*time.Second)
-			decision := p.authorize(ctx, 0, key.agent, key.token, key.host, key.port, key.scheme)
+			decision := p.authorize(ctx, 0, key)
 			cancel()
 			if decision != authorizationAllowed || lease.ctx.Err() != nil {
 				return

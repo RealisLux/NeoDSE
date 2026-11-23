@@ -30,45 +30,28 @@ func (a *Agent) isWireGuardInterface(name string) bool {
 	return name == a.config.Agent.WireGuardInterface
 }
 
-// localIPv4 returns the first non-loopback IPv4 address visible to the UI.
-func (a *Agent) localIPv4() string {
-	ifaces, err := net.Interfaces()
-	if err != nil {
-		return ""
-	}
-	for _, iface := range ifaces {
-		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 || a.isWireGuardInterface(iface.Name) {
+// addresses reads one interface snapshot for the renderer's LAN and tunnel addresses.
+func (a *Agent) addresses() (lan, tunnel string) {
+	interfaces, _ := net.Interfaces()
+	for _, iface := range interfaces {
+		if iface.Flags&net.FlagUp == 0 {
 			continue
 		}
-		if ip := firstIPv4Address(iface); ip != "" {
-			return ip
+		if a.isWireGuardInterface(iface.Name) {
+			tunnel = firstIPv4Address(iface)
+		} else if lan == "" && iface.Flags&net.FlagLoopback == 0 {
+			lan = firstIPv4Address(iface)
 		}
 	}
-	return ""
-}
-
-// tunnelIPv4 returns the current IPv4 address of the configured WireGuard interface.
-func (a *Agent) tunnelIPv4() string {
-	ifaces, err := net.Interfaces()
-	if err != nil {
-		return ""
-	}
-	for _, iface := range ifaces {
-		if iface.Flags&net.FlagUp == 0 || !a.isWireGuardInterface(iface.Name) {
-			continue
-		}
-		if ip := firstIPv4Address(iface); ip != "" {
-			return ip
-		}
-	}
-	return ""
+	return lan, tunnel
 }
 
 // sendUIStatus publishes bounded volatile connectivity details to the UI.
 func (a *Agent) sendUIStatus(stage, severity, message string) error {
+	lan, tunnel := a.addresses()
 	return a.sendUICommand(uiStatusRequest{
 		Command: "status", AgentName: a.config.Agent.ID, FriendlyName: a.config.Agent.FriendlyName,
-		AgentIP: a.localIPv4(), TunnelIP: a.tunnelIPv4(),
+		AgentIP: lan, TunnelIP: tunnel,
 		Stage: stage, Severity: severity, Message: message,
 	})
 }
@@ -78,15 +61,10 @@ func (a *Agent) updateControlConnectionStatus() {
 	if _, err := os.Stat(a.config.Agent.UISocket); err != nil {
 		return
 	}
-	if a.transportConnected.Load() {
-		if err := a.sendUIStatus("waiting_for_playlist", "success", "Connected to the control server; waiting for playlist configuration"); err != nil {
-			a.verbosef("! Could not update UI connection status: %v", err)
-		}
-		return
-	}
-
 	stage, severity, message := "connecting_control", "info", "Connecting to the control server"
-	if a.transportConnectedOnce.Load() {
+	if a.transportConnected.Load() {
+		stage, severity, message = "waiting_for_playlist", "success", "Connected to the control server; waiting for playlist configuration"
+	} else if a.transportConnectedOnce.Load() {
 		stage, severity, message = "connection_lost", "critical", "Control server connection lost — reconnecting in the background"
 	}
 	if err := a.sendUIStatus(stage, severity, message); err != nil {

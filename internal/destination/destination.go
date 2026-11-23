@@ -39,32 +39,14 @@ func Canonical(scheme, host, port string) (string, error) {
 
 // FromURL reduces an HTTP URL to the exact scheme, host, and port used by proxy policy.
 func FromURL(rawURL string) (string, error) {
-	parsed, err := ParseURL(rawURL)
-	if err != nil {
-		return "", err
-	}
-	return Canonical(parsed.Scheme, parsed.Hostname(), URLPort(parsed))
-}
-
-// ParseURL accepts only bounded absolute HTTP(S) URLs without credentials.
-func ParseURL(rawURL string) (*url.URL, error) {
 	if len(rawURL) == 0 || len(rawURL) > 8192 {
-		return nil, errors.New("URL length is outside supported bounds")
+		return "", errors.New("URL length is outside supported bounds")
 	}
 	parsed, err := url.ParseRequestURI(rawURL)
-	if err != nil || parsed.Host == "" || parsed.User != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") {
-		return nil, errors.New("URL must be absolute HTTP or HTTPS without credentials")
+	if err != nil || parsed.Host == "" || parsed.User != nil {
+		return "", errors.New("URL must be absolute HTTP or HTTPS without credentials")
 	}
-	if port := parsed.Port(); port != "" {
-		value, parseErr := strconv.ParseUint(port, 10, 16)
-		if parseErr != nil || value == 0 {
-			return nil, errors.New("URL contains an invalid port")
-		}
-	}
-	if _, err := Canonical(parsed.Scheme, parsed.Hostname(), URLPort(parsed)); err != nil {
-		return nil, err
-	}
-	return parsed, nil
+	return Canonical(parsed.Scheme, parsed.Hostname(), URLPort(parsed))
 }
 
 // URLPort returns the explicit port of an HTTP(S) URL or its scheme's default.

@@ -199,8 +199,8 @@ serial:
 func TestAgentSerialBaudRateBounds(t *testing.T) {
 	base := Agent{
 		Agent:     AgentSettings{ID: "display-01", PSK: strings.Repeat("ab", 32), WireGuardInterface: "neodse"},
-		Transport: AgentTransport{URL: "ws://127.0.0.1:8081"},
-		Proxy:     AgentProxy{URL: "http://127.0.0.1:3128"},
+		Transport: Endpoint{URL: "ws://127.0.0.1:8081"},
+		Proxy:     Endpoint{URL: "http://127.0.0.1:3128"},
 		CEC:       CECSettings{Device: "/dev/cec0"},
 		Serial:    SerialSettings{Enabled: true, Port: "/dev/ttyUSB0", ResponseTimeoutMS: 1000},
 	}

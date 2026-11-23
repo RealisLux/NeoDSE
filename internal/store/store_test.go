@@ -193,6 +193,14 @@ func TestAgentQueriesAndStatusProjection(t *testing.T) {
 	if err != nil || len(statuses) != 2 || statuses[0].Hostname != "screen.local" || statuses[0].Status != "offline" {
 		t.Fatalf("AgentStatuses()=%#v error=%v", statuses, err)
 	}
+	for _, want := range statuses {
+		if got, err := store.AgentStatus(ctx, want.AgentID); err != nil || got != want {
+			t.Fatalf("agent status %s = %#v, want %#v, error %v", want.AgentID, got, want, err)
+		}
+	}
+	if _, err := store.AgentStatus(ctx, "missing"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("missing agent status error = %v", err)
+	}
 	cec, err := store.CECStatus(ctx, "display-a")
 	if err != nil || !cec.CECEnabled || cec.CECPower != "on" || cec.CECOutput != "power status: on" || cec.CECCheckedAt != now.Format(time.RFC3339Nano) {
 		t.Fatalf("CECStatus()=%#v error=%v", cec, err)

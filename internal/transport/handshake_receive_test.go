@@ -16,7 +16,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/RealisLux/NeoDSE/internal/replay"
 	"github.com/gorilla/websocket"
 )
 
@@ -38,7 +37,7 @@ func newHandshakeFixture(t *testing.T) *handshakeFixture {
 func newHandshakeFixtureFrom(t *testing.T, source string) *handshakeFixture {
 	t.Helper()
 	key := bytes.Repeat([]byte{0xab}, 32)
-	s := &service{psk: key, agents: make(map[string]*peer), authNonces: replay.New(2*time.Minute, 8192)}
+	s := newService(key)
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/controller", s.handleController)
 	mux.HandleFunc("GET /v1/agents/{agentId}", func(w http.ResponseWriter, r *http.Request) {
@@ -138,7 +137,7 @@ func TestUnapprovedFramesCannotStarveActiveAgents(t *testing.T) {
 		if _, err := writer.Write(append([]byte{'"'}, bytes.Repeat([]byte{'a'}, 1024)...)); err != nil {
 			t.Fatal(err)
 		}
-		waitForHandshakeFrameCount(t, fixture.service, int64(index+1))
+		waitForHandshakeFrameCount(t, fixture.service, index+1)
 	}
 	overCapacity := fixture.dial(t, "over-capacity")
 	writer, err := overCapacity.NextWriter(websocket.TextMessage)
@@ -154,10 +153,10 @@ func TestUnapprovedFramesCannotStarveActiveAgents(t *testing.T) {
 	} else if networkError, ok := err.(net.Error); ok && networkError.Timeout() {
 		t.Fatal("over-capacity handshake did not release its connection promptly")
 	}
-	if got := fixture.service.helloFrames.Load(); got != maxConcurrentHandshakes {
+	if got := len(fixture.service.helloSlots); got != maxConcurrentHandshakes {
 		t.Fatalf("handshake decoders exceeded their bound: %d", got)
 	}
-	if got := fixture.service.agentFrames.Load(); got != 0 {
+	if got := len(fixture.service.frameSlots); got != 0 {
 		t.Fatalf("unapproved partial frames consumed %d active slots", got)
 	}
 	if err := healthy.WriteJSON([]byte("healthy-status")); err != nil {
@@ -177,7 +176,7 @@ func TestUnapprovedFramesCannotStarveActiveAgents(t *testing.T) {
 	}
 	fixture.approve(t, "recovered", recovered)
 	fixture.service.stopPeers()
-	if fixture.service.helloFrames.Load() != 0 || fixture.service.agentFrames.Load() != 0 || fixture.service.queueBudget.Load() != 0 {
+	if len(fixture.service.helloSlots) != 0 || len(fixture.service.frameSlots) != 0 || fixture.service.queueBudget.Load() != 0 {
 		t.Fatal("shutdown leaked handshake, active, or queue reservations")
 	}
 }
@@ -236,7 +235,7 @@ func TestPipelinedFrameWaitsForControllerApproval(t *testing.T) {
 		}
 	case <-time.After(100 * time.Millisecond):
 	}
-	if fixture.service.agentFrames.Load() != 0 {
+	if len(fixture.service.frameSlots) != 0 {
 		t.Fatal("pipelined message reserved active capacity before approval")
 	}
 	if err := fixture.controller.WriteJSON(routedFrame{Type: "to_agent", AgentID: first.AgentID, ConnectionID: first.ConnectionID, Payload: []byte("approved")}); err != nil {
@@ -370,14 +369,14 @@ func TestPendingConnectionsAreBoundedPerSource(t *testing.T) {
 }
 
 // waitForHandshakeFrameCount synchronizes incomplete first-message fixtures.
-func waitForHandshakeFrameCount(t *testing.T, s *service, wanted int64) {
+func waitForHandshakeFrameCount(t *testing.T, s *service, wanted int) {
 	t.Helper()
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
-		if s.helloFrames.Load() == wanted {
+		if len(s.helloSlots) == wanted {
 			return
 		}
 		time.Sleep(time.Millisecond)
 	}
-	t.Fatalf("active handshake frames = %d, want %d", s.helloFrames.Load(), wanted)
+	t.Fatalf("active handshake frames = %d, want %d", len(s.helloSlots), wanted)
 }

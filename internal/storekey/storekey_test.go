@@ -21,10 +21,7 @@ var fastParams = Params{Time: 1, MemoryKiB: 1024, Threads: 1}
 
 // TestSealUnsealRoundTrip recovers the exact key and never stores the passphrase.
 func TestSealUnsealRoundTrip(t *testing.T) {
-	key, err := GenerateKey()
-	if err != nil {
-		t.Fatal(err)
-	}
+	key := GenerateKey()
 	passphrase := []byte("correct horse battery staple")
 	sealed, err := SealWith(key, passphrase, fastParams)
 	if err != nil {
@@ -54,10 +51,7 @@ func TestDefaultParamsSeal(t *testing.T) {
 	if testing.Short() {
 		t.Skip("default Argon2id cost uses 64 MiB")
 	}
-	key, err := GenerateKey()
-	if err != nil {
-		t.Fatal(err)
-	}
+	key := GenerateKey()
 	sealed, err := Seal(key, []byte("a production length passphrase"))
 	if err != nil {
 		t.Fatal(err)
@@ -69,7 +63,7 @@ func TestDefaultParamsSeal(t *testing.T) {
 
 // TestUnsealRejectsWrongPassphrase reports one error for every wrong input.
 func TestUnsealRejectsWrongPassphrase(t *testing.T) {
-	key, _ := GenerateKey()
+	key := GenerateKey()
 	sealed, err := SealWith(key, []byte("correct horse battery staple"), fastParams)
 	if err != nil {
 		t.Fatal(err)
@@ -83,7 +77,7 @@ func TestUnsealRejectsWrongPassphrase(t *testing.T) {
 
 // TestUnsealDetectsTampering rejects modified authenticated fields.
 func TestUnsealDetectsTampering(t *testing.T) {
-	key, _ := GenerateKey()
+	key := GenerateKey()
 	passphrase := []byte("correct horse battery staple")
 	sealed, err := SealWith(key, passphrase, fastParams)
 	if err != nil {
@@ -117,7 +111,7 @@ func TestUnsealDetectsTampering(t *testing.T) {
 
 // TestUnsealRejectsMalformedKeyslots enforces the strict format.
 func TestUnsealRejectsMalformedKeyslots(t *testing.T) {
-	key, _ := GenerateKey()
+	key := GenerateKey()
 	passphrase := []byte("correct horse battery staple")
 	sealed, err := SealWith(key, passphrase, fastParams)
 	if err != nil {
@@ -213,7 +207,7 @@ func TestPassphrasePolicy(t *testing.T) {
 			t.Fatalf("passphrase %q valid=%t error=%v", passphrase, valid, err)
 		}
 	}
-	key, _ := GenerateKey()
+	key := GenerateKey()
 	if _, err := SealWith(key, []byte("too short"), fastParams); err == nil {
 		t.Fatal("short passphrase was sealed")
 	}

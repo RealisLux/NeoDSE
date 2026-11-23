@@ -2,6 +2,8 @@ module github.com/RealisLux/NeoDSE
 
 go 1.27.4
 
+ignore ./build
+
 require (
 	github.com/gorilla/websocket v1.5.3
 	github.com/ncruces/go-sqlite3 v0.37.0

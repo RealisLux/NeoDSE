@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/RealisLux/NeoDSE/internal/config"
-	"github.com/RealisLux/NeoDSE/internal/instruction"
 	"github.com/RealisLux/NeoDSE/internal/keyderivation"
 	"github.com/RealisLux/NeoDSE/internal/protocol"
 	"github.com/RealisLux/NeoDSE/internal/replay"
@@ -43,8 +42,7 @@ type Server struct {
 	verbose       bool
 	debug         bool
 	sendOverride  func(string, protocol.Frame) error
-	displayMu     sync.Mutex
-	displayRelays map[string]*displayRelay
+	displayRelays map[string]*displayRelay // keyed by agent ID, protected with sessions by mu
 	auditMu       sync.Mutex
 	authFailures  map[string]auditWindow
 }
@@ -73,8 +71,8 @@ func boundedStoreContext() (context.Context, context.CancelFunc) {
 
 // agentSession tracks one authenticated agent transport session.
 type agentSession struct {
-	mu           sync.Mutex
-	receiveMu    sync.Mutex
+	sendMu       sync.Mutex // serializes outbound frames and nextSend
+	receiveMu    sync.Mutex // serializes inbound effects and lastReceived
 	id           string
 	connectionID string
 	credential   [sha256.Size]byte
@@ -89,22 +87,6 @@ func (s *Server) verbosef(format string, values ...any) {
 	if s.verbose || s.debug {
 		log.Printf(format, values...)
 	}
-}
-
-// AgentState is the controller's current volatile view of one authenticated agent.
-type AgentState struct {
-	Protocol        int       `json:"protocol"`
-	AgentID         string    `json:"agent_id"`
-	FriendlyName    string    `json:"friendly_name,omitempty"`
-	Hostname        string    `json:"hostname"`
-	Version         string    `json:"version"`
-	Status          string    `json:"status"`
-	StartedAt       string    `json:"started_at"`
-	UptimeSeconds   uint64    `json:"uptime_seconds"`
-	LastEventID     string    `json:"last_event_id"`
-	LastSeen        time.Time `json:"last_seen"`
-	IsAuthenticated bool      `json:"is_authenticated"`
-	Timestamp       string    `json:"timestamp"`
 }
 
 // playlistRequest is the strict HTTP payload for replacing playlist content.
@@ -123,21 +105,6 @@ type syncRequest struct {
 // displayVolumeRequest is the strict HTTP payload for absolute CEC volume.
 type displayVolumeRequest struct {
 	Level *uint8 `json:"level"`
-}
-
-// serialRequest is the strict HTTP payload for a structured peripheral command.
-type serialRequest struct {
-	Command  instruction.SerialOperation `json:"command"`
-	State    instruction.PeripheralState `json:"state,omitempty"`
-	PeriodMS int                         `json:"period_ms,omitempty"`
-	RelayID  int                         `json:"relay_id,omitempty"`
-}
-
-// bannerRequest is the strict HTTP payload for a transient UI overlay.
-type bannerRequest struct {
-	Message         string `json:"message"`
-	Severity        string `json:"severity"`
-	DurationSeconds int    `json:"duration_seconds"`
 }
 
 // authorizationContextKey prevents collisions with context keys from other packages.

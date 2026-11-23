@@ -49,8 +49,7 @@ func (a *Agent) handleDisplay(message protocol.Display) error {
 func (a *Agent) verifyDisplay(message protocol.Display) bool {
 	a.sessionMu.Lock()
 	defer a.sessionMu.Unlock()
-	if message.Protocol != protocol.Version || message.AgentID != a.config.Agent.ID || a.sessionID == "" ||
-		message.SessionID != a.sessionID || message.Sequence != a.lastInboundSequence+1 || len(message.StreamID) != 32 ||
+	if !a.validInbound(message.Protocol, message.AgentID, message.SessionID, message.Sequence) || len(message.StreamID) != 32 ||
 		len(message.Data) != 0 || message.Error != "" ||
 		(message.Action != "prepare" && message.Action != "open" && message.Action != "close") {
 		return false
@@ -93,7 +92,7 @@ func (a *Agent) openDisplayStream(streamID string) error {
 	}
 	a.displayStreams[streamID] = connection
 	a.displayMu.Unlock()
-	a.workers.Go(func() { a.captureDisplayStream(streamID, connection, credential, configuration) })
+	a.displayWorkers.Go(func() { a.captureDisplayStream(streamID, connection, credential, configuration) })
 	return nil
 }
 
@@ -162,9 +161,9 @@ func (a *Agent) closeDisplayStream(streamID string) {
 
 // removeDisplayStream removes a stream only when it still owns the expected connection.
 func (a *Agent) removeDisplayStream(streamID string, expected net.Conn) {
-	a.revokeVNCCredentials(streamID)
 	a.displayMu.Lock()
 	if a.displayStreams[streamID] == expected {
+		a.revokeVNCCredentials(streamID)
 		delete(a.displayStreams, streamID)
 	}
 	a.displayMu.Unlock()

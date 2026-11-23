@@ -199,15 +199,7 @@ func TestReserveAgentEnforcesCapacity(t *testing.T) {
 func TestTransportRoutesOpaqueFramesAndDisconnects(t *testing.T) {
 	t.Parallel()
 	key := []byte("0123456789abcdef0123456789abcdef")
-	service := &service{
-		psk:        key,
-		agents:     make(map[string]*peer),
-		authNonces: replay.New(2*time.Minute, 8192),
-		upgrader: websocket.Upgrader{
-			HandshakeTimeout: time.Second,
-			CheckOrigin:      func(r *http.Request) bool { return r.Header.Get("Origin") == "" },
-		},
-	}
+	service := newService(key)
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/controller", service.handleController)
 	mux.HandleFunc("GET /v1/agents/{agentId}", service.handleAgent)
@@ -351,15 +343,7 @@ func waitForControllerRegistration(t *testing.T, s *service) {
 // TestControllerDisconnectResetsAgents ensures an idle agent cannot retain a stale controller session.
 func TestControllerDisconnectResetsAgents(t *testing.T) {
 	key := []byte("0123456789abcdef0123456789abcdef")
-	service := &service{
-		psk:        key,
-		agents:     make(map[string]*peer),
-		authNonces: replay.New(2*time.Minute, 8192),
-		upgrader: websocket.Upgrader{
-			HandshakeTimeout: time.Second,
-			CheckOrigin:      func(r *http.Request) bool { return r.Header.Get("Origin") == "" },
-		},
-	}
+	service := newService(key)
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/controller", service.handleController)
 	mux.HandleFunc("GET /v1/agents/{agentId}", service.handleAgent)
@@ -402,7 +386,7 @@ func TestControllerDisconnectResetsAgents(t *testing.T) {
 // TestTransportRejectsUnauthorizedControllerAndInvalidAgent verifies transport rejects unauthorized controller and invalid agent.
 func TestTransportRejectsUnauthorizedControllerAndInvalidAgent(t *testing.T) {
 	t.Parallel()
-	service := &service{psk: []byte("0123456789abcdef0123456789abcdef"), agents: make(map[string]*peer), authNonces: replay.New(2*time.Minute, 8192), upgrader: websocket.Upgrader{}}
+	service := newService([]byte("0123456789abcdef0123456789abcdef"))
 	recorder := httptest.NewRecorder()
 	service.handleController(recorder, httptest.NewRequest(http.MethodGet, "/v1/controller", nil))
 	if recorder.Code != http.StatusUnauthorized {

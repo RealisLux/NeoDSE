@@ -233,9 +233,10 @@ func TestPartialHTTPConnectionsAreLimitedBeforeParsing(t *testing.T) {
 	server := &http.Server{
 		ReadHeaderTimeout: 5 * time.Second,
 		ConnState: func(_ net.Conn, state http.ConnState) {
-			if state == http.StateNew {
+			switch state {
+			case http.StateNew:
 				opened <- struct{}{}
-			} else if state == http.StateClosed {
+			case http.StateClosed:
 				closed <- struct{}{}
 			}
 		},

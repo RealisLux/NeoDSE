@@ -10,7 +10,7 @@ import (
 	"embed"
 	"net/http"
 
-	"github.com/RealisLux/NeoDSE/internal/brand"
+	"github.com/RealisLux/NeoDSE/internal/webasset"
 )
 
 const dashboardContentSecurityPolicy = "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
@@ -25,42 +25,13 @@ var scripts embed.FS
 // performed by the API calls issued from the page, so opening the page itself
 // never exposes control data.
 func RegisterRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("/dashboard/logo.png", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet {
-			http.NotFound(w, r)
-			return
-		}
-		w.Header().Set("Content-Type", "image/png")
-		w.Header().Set("Cache-Control", "public, max-age=86400")
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		_, _ = w.Write(brand.LogoPNG)
-	})
+	mux.Handle("/{$}", webasset.Handler(indexHTML, webasset.HTML, webasset.NoStore, dashboardContentSecurityPolicy))
+	mux.Handle("/dashboard/logo.png", webasset.Handler(webasset.LogoPNG, "image/png", webasset.CacheDay, ""))
 	for _, name := range []string{"app.js", "api.js", "events.js", "display.js"} {
 		source, err := scripts.ReadFile(name)
 		if err != nil {
-			// The go:embed directive above lists every name, so this is a build defect.
-			panic(err)
+			panic(err) // All four files are required at build time.
 		}
-		mux.HandleFunc("/dashboard/"+name, func(w http.ResponseWriter, r *http.Request) {
-			if r.Method != http.MethodGet {
-				http.NotFound(w, r)
-				return
-			}
-			w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
-			w.Header().Set("Cache-Control", "no-store")
-			w.Header().Set("X-Content-Type-Options", "nosniff")
-			_, _ = w.Write(source)
-		})
+		mux.Handle("/dashboard/"+name, webasset.Handler(source, webasset.JavaScript, webasset.NoStore, ""))
 	}
-	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet || r.URL.Path != "/" {
-			http.NotFound(w, r)
-			return
-		}
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.Header().Set("Cache-Control", "no-store")
-		// Live JPEG frames are decoded into a canvas without object URLs.
-		w.Header().Set("Content-Security-Policy", dashboardContentSecurityPolicy)
-		_, _ = w.Write(indexHTML)
-	})
 }

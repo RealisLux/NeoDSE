@@ -7,12 +7,21 @@
 package identity
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"regexp"
 	"strings"
 	"unicode/utf8"
 )
 
 var agentIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$`)
+
+// RandomHex encodes size cryptographically random bytes as lowercase hex.
+func RandomHex(size int) string {
+	data := make([]byte, size)
+	rand.Read(data)
+	return hex.EncodeToString(data)
+}
 
 // ValidAgentID reports whether value is a canonical NeoDSE agent identifier.
 // The broadcast identifier is reserved for fleet API routes.

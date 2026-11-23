@@ -179,7 +179,8 @@ func TestCreateScheduleReminderOverride(t *testing.T) {
 			request := httptest.NewRequest("POST", "/", bytes.NewBufferString(test.body))
 			request.Header.Set("Content-Type", "application/json")
 			response := httptest.NewRecorder()
-			server.createSchedule(response, request, agentID)
+			request.SetPathValue("agentId", agentID)
+			server.createScheduleRoute(response, request)
 			if response.Code != 200 {
 				t.Fatalf("createSchedule() status=%d body=%s", response.Code, response.Body.String())
 			}

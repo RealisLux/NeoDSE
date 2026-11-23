@@ -14,16 +14,16 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"net"
 	"net/netip"
-	"net/url"
 	"os"
 	"strconv"
 	"strings"
 
+	"github.com/RealisLux/NeoDSE/internal/config"
 	"github.com/RealisLux/NeoDSE/internal/destination"
 	"github.com/RealisLux/NeoDSE/internal/identity"
+	"github.com/RealisLux/NeoDSE/internal/keyderivation"
 	"golang.org/x/sys/unix"
 )
 
@@ -94,18 +94,15 @@ type blockInput struct {
 // Read waits for file input in short intervals so an idle terminal or pipe
 // cannot retain the provisioning lock after SIGINT or SIGTERM.
 func (input *blockInput) Read(buffer []byte) (int, error) {
-	fd := input.file.Fd()
-	if fd == ^uintptr(0) {
-		return 0, os.ErrClosed
-	}
-	if fd > math.MaxInt32 {
-		return 0, os.ErrInvalid
+	fd, err := descriptor(input.file)
+	if err != nil {
+		return 0, err
 	}
 	for {
 		if err := input.ctx.Err(); err != nil {
 			return 0, err
 		}
-		poll := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}
+		poll := []unix.PollFd{{Fd: fd, Events: unix.POLLIN}}
 		ready, err := unix.Poll(poll, 100)
 		if errors.Is(err, unix.EINTR) {
 			continue
@@ -189,27 +186,14 @@ func ValidateServerResponse(r ServerResponse) (ServerResponse, error) {
 	if serverErr != nil || !serverIP.Is4() || !serverIP.IsPrivate() || agentErr != nil || !agentIP.Is4() || !agentIP.IsPrivate() || serverIP == agentIP {
 		return ServerResponse{}, errors.New("server and agent addresses must be distinct private IPv4 addresses")
 	}
-	u, err := url.Parse(r.TransportURL)
-	if err != nil || u.Scheme != "ws" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
-		return ServerResponse{}, errors.New("invalid transport URL")
+	if address, err := config.PrivateEndpoint(r.TransportURL, "ws"); err != nil || address != serverIP {
+		return ServerResponse{}, errors.New("transport URL must use the server WireGuard address and an explicit port")
 	}
-	if address, parseErr := netip.ParseAddr(u.Hostname()); parseErr != nil || address != serverIP {
-		return ServerResponse{}, errors.New("transport URL must use the server WireGuard address")
+	if address, err := config.PrivateEndpoint(r.ProxyURL, "http"); err != nil || address != serverIP {
+		return ServerResponse{}, errors.New("proxy URL must use the server WireGuard address and an explicit port")
 	}
-	proxyURL, err := url.Parse(r.ProxyURL)
-	if err != nil || proxyURL.Scheme != "http" || proxyURL.Host == "" || proxyURL.User != nil || proxyURL.RawQuery != "" || proxyURL.Fragment != "" {
-		return ServerResponse{}, errors.New("invalid proxy URL")
-	}
-	if address, parseErr := netip.ParseAddr(proxyURL.Hostname()); parseErr != nil || address != serverIP {
-		return ServerResponse{}, errors.New("proxy URL must use the server WireGuard address")
-	}
-	if len(r.AgentPSK) != 64 {
+	if _, err := keyderivation.ParsePSK(r.AgentPSK); err != nil {
 		return ServerResponse{}, errors.New("invalid agent PSK")
-	}
-	for _, c := range r.AgentPSK {
-		if !strings.ContainsRune("0123456789abcdefABCDEF", c) {
-			return ServerResponse{}, errors.New("invalid agent PSK")
-		}
 	}
 	return r, nil
 }
@@ -228,19 +212,16 @@ func WriteServerResponse(w io.Writer, r ServerResponse) error {
 
 // exactFields rejects missing, unknown, and empty provisioning fields.
 func exactFields(values map[string]string, fields ...string) error {
-	want := make(map[string]bool, len(fields))
-	for _, field := range fields {
-		want[field] = true
-	}
-	for key := range values {
-		if !want[key] {
-			return errors.New("unknown provisioning field")
-		}
+	if len(values) != len(fields) {
+		return errors.New("incorrect number of provisioning fields")
 	}
 	for _, field := range fields {
 		if values[field] == "" {
 			return fmt.Errorf("missing provisioning field %s", field)
 		}
+	}
+	if values["NEODSE_PROVISIONING_VERSION"] != Version {
+		return errors.New("unsupported provisioning version")
 	}
 	return nil
 }

@@ -12,9 +12,7 @@ import (
 	"github.com/RealisLux/NeoDSE/internal/transport"
 )
 
-var version = "dev"
-
 // main runs the transport until SIGINT or SIGTERM.
 func main() {
-	cli.Main("neodse-transport", version, transport.Run)
+	cli.Main("neodse-transport", transport.Run)
 }

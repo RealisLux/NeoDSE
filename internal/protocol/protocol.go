@@ -12,11 +12,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"io"
 
 	"github.com/RealisLux/NeoDSE/internal/instruction"
+	"github.com/RealisLux/NeoDSE/internal/strictjson"
 	"github.com/RealisLux/NeoDSE/internal/wire"
 )
 
@@ -138,18 +137,7 @@ type Display struct {
 
 // Decode parses exactly one protocol value and rejects fields outside the production contract.
 func Decode(data []byte, destination any) error {
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(destination); err != nil {
-		return err
-	}
-	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
-		if err == nil {
-			return errors.New("protocol input contains more than one value")
-		}
-		return err
-	}
-	return nil
+	return strictjson.Decode(bytes.NewReader(data), destination)
 }
 
 // SignDesiredState returns the desired-state-domain authentication tag for value.
