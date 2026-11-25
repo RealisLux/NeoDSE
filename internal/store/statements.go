@@ -38,7 +38,7 @@ func prepareStatements(ctx context.Context, db *sql.DB) (preparedStatements, err
 		{&p.receiptOutcome, `UPDATE event_targets SET delivery_status=?,delivery_reason=substr(?,1,128) WHERE event_id=? AND agent_id=? AND delivery_status IN ('queued','uncertain','received','accepted') AND NOT (delivery_status='accepted' AND ?='received')`},
 		{&p.removePending, `DELETE FROM pending_deliveries WHERE event_id=? AND agent_id=?`},
 		{&p.eventUpdated, `UPDATE command_events SET updated_at=? WHERE event_id=?`},
-		{&p.claimDelivery, `UPDATE event_targets SET delivery_status='uncertain',delivery_reason='awaiting authenticated receipt' WHERE event_id=? AND agent_id=? AND delivery_status='queued' AND EXISTS(SELECT 1 FROM pending_deliveries p WHERE p.event_id=event_targets.event_id AND p.agent_id=event_targets.agent_id AND julianday(p.expires_at)>julianday(?))`},
+		{&p.claimDelivery, `UPDATE event_targets SET delivery_status='uncertain',delivery_reason='awaiting authenticated receipt' WHERE event_id=? AND agent_id=? AND delivery_status='queued' AND EXISTS(SELECT 1 FROM pending_deliveries p WHERE p.event_id=event_targets.event_id AND p.agent_id=event_targets.agent_id AND p.expires_at>?)`},
 	}
 	for _, query := range queries {
 		statement, err := db.PrepareContext(ctx, query.query)

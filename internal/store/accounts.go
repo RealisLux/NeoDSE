@@ -70,7 +70,7 @@ func (store *Store) CreateAccount(ctx context.Context, input AccountInput, requi
 			return Account{}, "", ErrConflict
 		}
 	}
-	stamp := now.UTC().Format(time.RFC3339)
+	stamp := storeTimestamp(now)
 	_, err = tx.ExecContext(ctx, `INSERT INTO service_accounts(id,name,description,all_agents,token_id,token_hash,expires_at,disabled,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)`,
 		identifier, input.Name, input.Description, input.AllAgents, tokenID, digest[:], accountExpiry(input.ExpiresAt), input.Disabled, stamp, stamp)
 	if err != nil {
@@ -99,7 +99,7 @@ func (store *Store) ReplaceAccount(ctx context.Context, id string, input Account
 	}
 	defer tx.Rollback()
 	result, err := tx.ExecContext(ctx, `UPDATE service_accounts SET name=?,description=?,all_agents=?,expires_at=?,disabled=?,updated_at=? WHERE id=?`,
-		input.Name, input.Description, input.AllAgents, accountExpiry(input.ExpiresAt), input.Disabled, now.UTC().Format(time.RFC3339), id)
+		input.Name, input.Description, input.AllAgents, accountExpiry(input.ExpiresAt), input.Disabled, storeTimestamp(now), id)
 	if err := requireChanged(result, err); err != nil {
 		return Account{}, mapSQLError(err)
 	}
@@ -119,7 +119,7 @@ func (store *Store) ReplaceAccount(ctx context.Context, id string, input Account
 // RotateAccountToken replaces token material and returns the new token exactly once.
 func (store *Store) RotateAccountToken(ctx context.Context, id string, now time.Time) (string, error) {
 	tokenID, token, digest := newAccountToken()
-	result, err := store.db.ExecContext(ctx, `UPDATE service_accounts SET token_id=?,token_hash=?,updated_at=? WHERE id=?`, tokenID, digest[:], now.UTC().Format(time.RFC3339), id)
+	result, err := store.db.ExecContext(ctx, `UPDATE service_accounts SET token_id=?,token_hash=?,updated_at=? WHERE id=?`, tokenID, digest[:], storeTimestamp(now), id)
 	if err := requireChanged(result, err); err != nil {
 		return "", err
 	}
@@ -138,7 +138,7 @@ func (store *Store) RestoreAdministrator(ctx context.Context, name string, now t
 		return Account{}, "", mapSQLError(err)
 	}
 	defer tx.Rollback()
-	stamp := now.UTC().Format(time.RFC3339)
+	stamp := storeTimestamp(now)
 	err = tx.QueryRowContext(ctx, `INSERT INTO service_accounts(id,name,description,all_agents,token_id,token_hash,created_at,updated_at)
 		VALUES(?,?, 'Restored on the controller host',1,?,?,?,?)
 		ON CONFLICT(name) DO UPDATE SET all_agents=1,token_id=excluded.token_id,token_hash=excluded.token_hash,
@@ -273,7 +273,7 @@ func (store *Store) AuthenticateAccountDigest(ctx context.Context, tokenID strin
 		return Authentication{}, mapSQLError(err)
 	}
 	_, err = tx.ExecContext(ctx, `UPDATE service_accounts SET last_used_at=? WHERE id=? AND (last_used_at IS NULL OR last_used_at<?)`,
-		now.UTC().Format(time.RFC3339), authentication.AccountID, now.Add(-5*time.Minute).UTC().Format(time.RFC3339))
+		storeTimestamp(now), authentication.AccountID, storeTimestamp(now.Add(-5*time.Minute)))
 	if err != nil {
 		return Authentication{}, mapSQLError(err)
 	}
@@ -311,7 +311,7 @@ func accountExpiry(t *time.Time) any {
 	if t == nil {
 		return nil
 	}
-	return t.UTC().Format(time.RFC3339)
+	return storeTimestamp(*t)
 }
 
 // parseNullableTime decodes an optional RFC3339 database timestamp.

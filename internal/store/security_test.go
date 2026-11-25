@@ -117,7 +117,7 @@ func TestRetentionWithinCutoffSecond(t *testing.T) {
 	db := openTestStore(t)
 	ctx := context.Background()
 	now := time.Date(2026, 9, 20, 12, 0, 0, 0, time.UTC)
-	for index, offset := range []time.Duration{-time.Millisecond * 50, 0, time.Millisecond * 50} {
+	for index, offset := range []time.Duration{-time.Nanosecond, 0, time.Nanosecond} {
 		id := fmt.Sprintf("display-%d", index)
 		putTestAgent(t, db, id)
 		at := now.Add(-time.Minute).Add(offset)

@@ -29,7 +29,7 @@ func TestReconciliationWithRetainedHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback()
-	stamp := time.Now().UTC().Format(time.RFC3339Nano)
+	stamp := storeTimestamp(time.Now())
 	if _, err := tx.Exec(`WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<?)
 		INSERT INTO command_events SELECT printf('history-%06d',n),'test',?,? FROM seq`, retained, stamp, stamp); err != nil {
 		t.Fatal(err)

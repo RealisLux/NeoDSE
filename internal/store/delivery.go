@@ -42,7 +42,7 @@ func (store *Store) ClaimDelivery(ctx context.Context, eventID, agentID string, 
 		return false, err
 	}
 	defer tx.Rollback()
-	result, err := tx.StmtContext(ctx, store.statements.claimDelivery).ExecContext(ctx, eventID, agentID, now.UTC().Format(time.RFC3339Nano))
+	result, err := tx.StmtContext(ctx, store.statements.claimDelivery).ExecContext(ctx, eventID, agentID, storeTimestamp(now))
 	if err != nil {
 		return false, err
 	}
@@ -95,13 +95,13 @@ func (store *Store) expireDeliveries(ctx context.Context, now time.Time, eventID
 		return err
 	}
 	defer tx.Rollback()
-	stamp := now.UTC().Format(time.RFC3339Nano)
+	stamp := storeTimestamp(now)
 	// Drive the update from the outbox, not retained history. A reconnect storm
 	// must not scan every historical target once per agent.
-	if _, err = tx.ExecContext(ctx, `UPDATE event_targets SET delivery_status='expired',delivery_reason='delivery expired' WHERE delivery_status='queued' AND (event_id,agent_id) IN (SELECT event_id,agent_id FROM pending_deliveries WHERE julianday(expires_at)<=julianday(?) AND (?='' OR event_id=?))`, stamp, eventID, eventID); err != nil {
+	if _, err = tx.ExecContext(ctx, `UPDATE event_targets SET delivery_status='expired',delivery_reason='delivery expired' WHERE delivery_status='queued' AND (event_id,agent_id) IN (SELECT event_id,agent_id FROM pending_deliveries WHERE expires_at<=? AND (?='' OR event_id=?))`, stamp, eventID, eventID); err != nil {
 		return err
 	}
-	if _, err = tx.ExecContext(ctx, `DELETE FROM pending_deliveries WHERE julianday(expires_at)<=julianday(?) AND (?='' OR event_id=?)`, stamp, eventID, eventID); err != nil {
+	if _, err = tx.ExecContext(ctx, `DELETE FROM pending_deliveries WHERE expires_at<=? AND (?='' OR event_id=?)`, stamp, eventID, eventID); err != nil {
 		return err
 	}
 	return tx.Commit()

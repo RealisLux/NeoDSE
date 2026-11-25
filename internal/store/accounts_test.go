@@ -103,8 +103,13 @@ func TestAccountAuthenticationAndRotation(t *testing.T) {
 		t.Fatalf("old token error = %v, want not found", err)
 	}
 	rotatedParts := strings.Split(rotated, "_")
-	if _, err := store.AuthenticateAccount(ctx, rotatedParts[1], rotated, now.Add(time.Minute)); err != nil {
+	nextUse := now.Add(5*time.Minute + time.Nanosecond)
+	if _, err := store.AuthenticateAccount(ctx, rotatedParts[1], rotated, nextUse); err != nil {
 		t.Fatalf("rotated token authentication error = %v", err)
+	}
+	updated, err := store.Account(ctx, account.ID)
+	if err != nil || updated.LastUsedAt == nil || !updated.LastUsedAt.Equal(nextUse) {
+		t.Fatalf("last use=%v, want %v: %v", updated.LastUsedAt, nextUse, err)
 	}
 }
 
@@ -172,7 +177,7 @@ func TestAccountListingReplacementExpiryAndDeletion(t *testing.T) {
 	store := openTestStore(t)
 	putTestAgent(t, store, "display-01")
 	ctx := context.Background()
-	now := time.Now().UTC()
+	now := time.Date(9999, 12, 30, 12, 0, 0, 789, time.FixedZone("offset", 5400))
 	account, token, err := store.CreateAccount(ctx, AccountInput{Name: "viewer", Description: "initial", Roles: []string{"viewer", "alert_operator"}, AllAgents: true}, false, now)
 	if err != nil {
 		t.Fatal(err)
@@ -184,11 +189,14 @@ func TestAccountListingReplacementExpiryAndDeletion(t *testing.T) {
 	}
 	expires := now.Add(time.Hour)
 	replaced, err := store.ReplaceAccount(ctx, account.ID, AccountInput{Name: "viewer", Description: "updated", Roles: []string{"viewer"}, Agents: []string{"display-01"}, ExpiresAt: &expires}, now.Add(time.Minute))
-	if err != nil || replaced.Description != "updated" || replaced.ExpiresAt == nil {
+	if err != nil || replaced.Description != "updated" || replaced.ExpiresAt == nil || !replaced.ExpiresAt.Equal(expires) {
 		t.Fatalf("ReplaceAccount()=%#v error=%v", replaced, err)
 	}
 	parts := strings.Split(token, "_")
-	if _, err := store.AuthenticateAccount(ctx, parts[1], token, expires.Add(time.Second)); !errors.Is(err, ErrNotFound) {
+	if _, err := store.AuthenticateAccount(ctx, parts[1], token, expires.Add(-time.Nanosecond)); err != nil {
+		t.Fatalf("token rejected before expiry: %v", err)
+	}
+	if _, err := store.AuthenticateAccount(ctx, parts[1], token, expires); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("expired token error=%v", err)
 	}
 	if err := store.DeleteAccount(ctx, account.ID); err != nil {

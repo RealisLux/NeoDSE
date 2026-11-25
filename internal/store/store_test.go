@@ -134,7 +134,7 @@ func TestAgentStateSurvivesDatabaseReopen(t *testing.T) {
 
 // TestOpenRejectsInvalidMigrationHistory verifies open rejects invalid migration history.
 func TestOpenRejectsInvalidMigrationHistory(t *testing.T) {
-	for name, versions := range map[string][]int{"newer": {3}, "gap": {1, 3}} {
+	for name, versions := range map[string][]int{"newer": {1, 2, 3, 4}, "gap": {1, 3}} {
 		t.Run(name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "controller.db")
 			if err := createEmptyFile(path); err != nil {
@@ -155,9 +155,13 @@ func TestOpenRejectsInvalidMigrationHistory(t *testing.T) {
 			if err := database.Close(); err != nil {
 				t.Fatal(err)
 			}
-			if opened, err := Open(context.Background(), path, testKey); err == nil {
+			opened, err := Open(context.Background(), path, testKey)
+			if err == nil {
 				_ = opened.Close()
 				t.Fatal("invalid migration history was accepted")
+			}
+			if name == "newer" && !strings.Contains(err.Error(), "newer than this binary") {
+				t.Fatalf("unexpected newer-schema error: %v", err)
 			}
 		})
 	}
@@ -204,6 +208,12 @@ func TestAgentQueriesAndStatusProjection(t *testing.T) {
 	cec, err := store.CECStatus(ctx, "display-a")
 	if err != nil || !cec.CECEnabled || cec.CECPower != "on" || cec.CECOutput != "power status: on" || cec.CECCheckedAt != now.Format(time.RFC3339Nano) {
 		t.Fatalf("CECStatus()=%#v error=%v", cec, err)
+	}
+	if _, err := store.db.Exec(`UPDATE agent_status SET last_seen='' WHERE agent_id='display-a'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.AgentStatus(ctx, "display-a"); err == nil {
+		t.Fatal("accepted an empty timestamp on a stored agent report")
 	}
 }
 

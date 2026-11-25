@@ -65,8 +65,7 @@ func (store *Store) CreateStateEvent(ctx context.Context, eventID, source, agent
 	if err != nil {
 		return DesiredRecord{}, err
 	}
-	stamp := now.UTC().Format(time.RFC3339Nano)
-	if err := insertEvent(ctx, tx, eventID, source, stamp); err != nil {
+	if err := insertEvent(ctx, tx, eventID, source, storeTimestamp(now)); err != nil {
 		return DesiredRecord{}, err
 	}
 	if _, err = tx.ExecContext(ctx, `INSERT INTO event_targets(event_id,agent_id,desired_generation,desired_revision) VALUES(?,?,?,?)`,
@@ -104,8 +103,8 @@ func (store *Store) CreateCommand(ctx context.Context, eventID, source string, t
 
 // queueCommands records the event, its targets, and every outbox entry in the caller's transaction.
 func queueCommands(ctx context.Context, tx *sql.Tx, eventID, source string, targets []string, command instruction.Command, now, expiresAt time.Time) ([]PendingCommand, error) {
-	stamp := now.UTC().Format(time.RFC3339Nano)
-	expiry := expiresAt.UTC().Format(time.RFC3339Nano)
+	stamp := storeTimestamp(now)
+	expiry := storeTimestamp(expiresAt)
 	if err := insertEvent(ctx, tx, eventID, source, stamp); err != nil {
 		return nil, err
 	}
@@ -139,9 +138,7 @@ func (store *Store) PendingCommands(ctx context.Context, agentID string, now tim
 	if err := store.ExpireDeliveries(ctx, now); err != nil {
 		return nil, err
 	}
-	// RFC3339Nano omits trailing fractional zeros, so lexical comparison can
-	// hide a live command within the current second. Match the expiry/claim queries.
-	rows, err := store.db.QueryContext(ctx, `SELECT event_id,command_type,command_json,created_at,expires_at FROM pending_deliveries WHERE agent_id=? AND julianday(expires_at)>julianday(?) ORDER BY julianday(created_at),event_id LIMIT ?`, agentID, now.UTC().Format(time.RFC3339Nano), limit)
+	rows, err := store.db.QueryContext(ctx, `SELECT event_id,command_type,command_json,created_at,expires_at FROM pending_deliveries WHERE agent_id=? AND expires_at>? ORDER BY created_at,event_id LIMIT ?`, agentID, storeTimestamp(now), limit)
 	if err != nil {
 		return nil, err
 	}
@@ -206,8 +203,9 @@ func (store *Store) SaveReceipt(ctx context.Context, eventID string, receipt Rec
 		return false, err
 	}
 	defer tx.Rollback()
+	stamp := storeTimestamp(receipt.Timestamp)
 	result, err := tx.StmtContext(ctx, store.statements.receiptInsert).ExecContext(ctx,
-		eventID, receipt.AgentID, receipt.Status, receipt.Operation, receipt.Error, receipt.Details, receipt.Value, receipt.Timestamp.UTC().Format(time.RFC3339Nano), eventID, receipt.AgentID, eventID, receipt.AgentID, receipt.Status)
+		eventID, receipt.AgentID, receipt.Status, receipt.Operation, receipt.Error, receipt.Details, receipt.Value, stamp, eventID, receipt.AgentID, eventID, receipt.AgentID, receipt.Status)
 	if err != nil {
 		return false, err
 	}
@@ -258,7 +256,7 @@ func (store *Store) SaveReceipt(ctx context.Context, eventID string, receipt Rec
 			return false, err
 		}
 	}
-	if _, err = tx.StmtContext(ctx, store.statements.eventUpdated).ExecContext(ctx, receipt.Timestamp.UTC().Format(time.RFC3339Nano), eventID); err != nil {
+	if _, err = tx.StmtContext(ctx, store.statements.eventUpdated).ExecContext(ctx, stamp, eventID); err != nil {
 		return false, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -281,7 +279,7 @@ func resolveEarlierDesiredTargets(ctx context.Context, tx *sql.Tx, eventID strin
 	if !generation.Valid || !revision.Valid {
 		return nil
 	}
-	stamp := receipt.Timestamp.UTC().Format(time.RFC3339Nano)
+	stamp := storeTimestamp(receipt.Timestamp)
 	if _, err := tx.ExecContext(ctx, `UPDATE command_events SET updated_at=? WHERE event_id IN (SELECT event_id FROM event_targets WHERE agent_id=? AND event_id<>? AND desired_generation=? AND desired_revision IS NOT NULL AND desired_revision<=? AND delivery_status IN ('queued','uncertain','received'))`,
 		stamp, receipt.AgentID, eventID, generation.String, revision.Int64); err != nil {
 		return err

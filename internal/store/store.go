@@ -159,6 +159,9 @@ func openDatabase(ctx context.Context, absolute string, key []byte) (*sql.DB, er
 		if err := connection.Exec(keyPragma); err != nil {
 			return err
 		}
+		if err := connection.CreateFunction("store_timestamp", 1, sqlite3.DETERMINISTIC|sqlite3.DIRECTONLY, normalizeTimestamp); err != nil {
+			return err
+		}
 		return connection.Exec(`PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON; PRAGMA trusted_schema=OFF; PRAGMA synchronous=FULL; PRAGMA temp_store=MEMORY`)
 	})
 	if err != nil {
@@ -252,12 +255,30 @@ func migrate(ctx context.Context, db *sql.DB) error {
 		if _, err = tx.ExecContext(ctx, string(contents)); err != nil {
 			return fmt.Errorf("apply migration %q: %w", entry.Name(), err)
 		}
-		if _, err = tx.ExecContext(ctx, `INSERT INTO schema_migrations(version,applied_at) VALUES(?,?)`, migrationVersion, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+		if _, err = tx.ExecContext(ctx, `INSERT INTO schema_migrations(version,applied_at) VALUES(?,?)`, migrationVersion, storeTimestamp(time.Now())); err != nil {
 			return err
 		}
 		version = migrationVersion
 	}
 	return tx.Commit()
+}
+
+// storeTimestamp produces bytewise chronological order across all four-digit UTC years.
+func storeTimestamp(t time.Time) string {
+	return t.UTC().Format("2006-01-02T15:04:05.000000000Z")
+}
+
+// normalizeTimestamp converts historical RFC3339 values during migration and preserves NULLs.
+func normalizeTimestamp(ctx sqlite3.Context, args ...sqlite3.Value) {
+	if args[0].Type() == sqlite3.NULL {
+		return
+	}
+	t, err := time.Parse(time.RFC3339Nano, args[0].Text())
+	if err != nil || t.UTC().Year() < 0 || t.UTC().Year() > 9999 {
+		ctx.ResultError(errors.New("invalid stored timestamp"))
+		return
+	}
+	ctx.ResultText(storeTimestamp(t))
 }
 
 // schemaVersion verifies that applied migrations form a contiguous sequence.

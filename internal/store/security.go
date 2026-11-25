@@ -40,13 +40,9 @@ func (store *Store) Cleanup(ctx context.Context, now time.Time, retention Retent
 	if retention.Events <= 0 {
 		return errorsInvalid("retention durations must be positive")
 	}
-	// Each batch commits independently. Keep the indexed range scan and compare
-	// actual times within the cutoff second, where RFC3339Nano ordering varies.
-	cutoff := now.Add(-retention.Events).UTC()
-	upper := cutoff.Truncate(time.Second).Add(time.Second).Format(time.RFC3339)
-	stamp := cutoff.Format(time.RFC3339Nano)
+	cutoff := storeTimestamp(now.Add(-retention.Events))
 	for {
-		result, err := store.db.ExecContext(ctx, `DELETE FROM command_events WHERE event_id IN (SELECT event_id FROM command_events WHERE created_at<? AND julianday(created_at)<julianday(?) ORDER BY created_at,event_id LIMIT ?)`, upper, stamp, retentionBatchSize)
+		result, err := store.db.ExecContext(ctx, `DELETE FROM command_events WHERE event_id IN (SELECT event_id FROM command_events WHERE created_at<? ORDER BY created_at,event_id LIMIT ?)`, cutoff, retentionBatchSize)
 		if err != nil {
 			return err
 		}

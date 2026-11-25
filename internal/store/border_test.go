@@ -7,7 +7,6 @@ package store
 
 import (
 	"context"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -16,25 +15,7 @@ import (
 
 func TestScreenBorderMigration(t *testing.T) {
 	ctx := context.Background()
-	path := filepath.Join(t.TempDir(), "controller.db")
-	if err := createEmptyFile(path); err != nil {
-		t.Fatal(err)
-	}
-	db, err := openDatabase(ctx, path, testKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	schema, err := migrationFiles.ReadFile("migrations/0001_initial.sql")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.ExecContext(ctx, string(schema)); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.ExecContext(ctx, `CREATE TABLE schema_migrations(version INTEGER PRIMARY KEY,applied_at TEXT NOT NULL); INSERT INTO schema_migrations VALUES(1,'2026-11-01T00:00:00Z')`); err != nil {
-		t.Fatal(err)
-	}
+	path, db := legacyDatabase(t, 1)
 	statements, err := prepareStatements(ctx, db)
 	if err != nil {
 		t.Fatal(err)

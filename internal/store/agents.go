@@ -52,11 +52,11 @@ func (store *Store) PutAgent(ctx context.Context, agentID, psk, tunnelAddress st
 	case err != nil && !errors.Is(err, sql.ErrNoRows):
 		return err
 	case err == nil:
-		if _, err = tx.ExecContext(ctx, `UPDATE agent_credentials SET psk=?,tunnel_address=?,updated_at=? WHERE agent_id=?`, psk, tunnelAddress, now.UTC().Format(time.RFC3339Nano), agentID); err != nil {
+		if _, err = tx.ExecContext(ctx, `UPDATE agent_credentials SET psk=?,tunnel_address=?,updated_at=? WHERE agent_id=?`, psk, tunnelAddress, storeTimestamp(now), agentID); err != nil {
 			return err
 		}
 	case errors.Is(err, sql.ErrNoRows):
-		stamp := now.UTC().Format(time.RFC3339Nano)
+		stamp := storeTimestamp(now)
 		if _, err = tx.ExecContext(ctx, `INSERT INTO agent_credentials(agent_id,psk,tunnel_address,created_at,updated_at) VALUES(?,?,?,?,?)`, agentID, psk, tunnelAddress, stamp, stamp); err != nil {
 			return err
 		}
@@ -103,7 +103,7 @@ func (store *Store) AgentIDs(ctx context.Context) ([]string, error) {
 const selectAgentStatus = `SELECT c.agent_id,COALESCE(st.friendly_name,''),COALESCE(st.protocol,?),
 	COALESCE(st.hostname,''),COALESCE(st.version,''),COALESCE(st.started_at,''),COALESCE(st.uptime_seconds,0),
 	COALESCE(st.last_event_id,''),COALESCE(st.cec_enabled,0),COALESCE(st.cec_power_status,'unknown'),
-	COALESCE(st.cec_output,''),COALESCE(st.cec_checked_at,''),COALESCE(st.reported_at,''),COALESCE(st.last_seen,'')
+	COALESCE(st.cec_output,''),COALESCE(st.cec_checked_at,''),COALESCE(st.reported_at,''),st.last_seen
 	FROM agent_credentials c LEFT JOIN agent_status st ON st.agent_id=c.agent_id`
 
 // AgentStatus returns the durable offline projection for one provisioned agent.
@@ -133,20 +133,22 @@ func (store *Store) AgentStatuses(ctx context.Context) ([]AgentStatus, error) {
 
 func scanAgentStatus(row rowScanner) (AgentStatus, error) {
 	var record AgentStatus
-	var lastSeen string
+	var lastSeen sql.NullString
 	err := row.Scan(&record.AgentID, &record.FriendlyName, &record.Protocol, &record.Hostname, &record.Version, &record.StartedAt, &record.UptimeSeconds, &record.LastEventID, &record.CECEnabled, &record.CECPower, &record.CECOutput, &record.CECCheckedAt, &record.ReportedAt, &lastSeen)
 	if err != nil {
 		return AgentStatus{}, err
 	}
 	record.Status = "offline"
-	record.LastSeen, _ = time.Parse(time.RFC3339Nano, lastSeen)
-	return record, nil
+	if lastSeen.Valid {
+		record.LastSeen, err = time.Parse(time.RFC3339Nano, lastSeen.String)
+	}
+	return record, err
 }
 
 // SaveStatus replaces the latest authenticated status for one provisioned agent.
 func (store *Store) SaveStatus(ctx context.Context, status protocol.Status, seenAt time.Time) error {
 	_, err := store.statements.saveStatus.ExecContext(ctx,
-		status.AgentID, status.FriendlyName, status.Protocol, status.Hostname, status.Version, status.Status, status.StartedAt, status.UptimeSeconds, status.LastEventID, status.CECEnabled, status.CECPower, status.CECOutput, status.CECCheckedAt, status.Timestamp, seenAt.UTC().Format(time.RFC3339Nano))
+		status.AgentID, status.FriendlyName, status.Protocol, status.Hostname, status.Version, status.Status, status.StartedAt, status.UptimeSeconds, status.LastEventID, status.CECEnabled, status.CECPower, status.CECOutput, status.CECCheckedAt, status.Timestamp, storeTimestamp(seenAt))
 	return err
 }
 

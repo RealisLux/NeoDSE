@@ -196,7 +196,7 @@ func TestConcurrentDeliveryClaims(t *testing.T) {
 	putTestAgent(t, db, "display")
 	ctx := context.Background()
 	now := time.Now().UTC()
-	if _, err := db.CreateCommand(ctx, "event", "test", []string{"display"}, instruction.NewCommand(instruction.ReloadCommand{}), now, now.Add(time.Minute)); err != nil {
+	if _, err := db.CreateCommand(ctx, "event", "test", []string{"display"}, instruction.NewCommand(instruction.ReloadCommand{}), now, now.Add(time.Nanosecond)); err != nil {
 		t.Fatal(err)
 	}
 	var winners atomic.Int32
@@ -227,10 +227,10 @@ func TestExpiredClaimCannotSend(t *testing.T) {
 	if _, err := db.CreateCommand(ctx, "event", "test", []string{"display"}, instruction.NewCommand(instruction.ReloadCommand{}), now, now.Add(time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	if claimed, err := db.ClaimDelivery(ctx, "event", "display", now.Add(2*time.Second)); err != nil || claimed {
+	if claimed, err := db.ClaimDelivery(ctx, "event", "display", now.Add(time.Second)); err != nil || claimed {
 		t.Fatalf("expired claim %v %v", claimed, err)
 	}
-	if err := db.ExpireDeliveries(ctx, now.Add(2*time.Second)); err != nil {
+	if err := db.ExpireDeliveries(ctx, now.Add(time.Second)); err != nil {
 		t.Fatal(err)
 	}
 	event, err := db.Event(ctx, "event")
@@ -239,7 +239,7 @@ func TestExpiredClaimCannotSend(t *testing.T) {
 	}
 }
 
-// TestPendingCommandsWithinExpirySecond keeps live commands with variable timestamp precision visible.
+// TestPendingCommandsWithinExpirySecond keeps commands visible through the last nanosecond of their lifetime.
 func TestPendingCommandsWithinExpirySecond(t *testing.T) {
 	for _, fraction := range []time.Duration{0, 100 * time.Millisecond} {
 		t.Run(fraction.String(), func(t *testing.T) {
@@ -247,7 +247,7 @@ func TestPendingCommandsWithinExpirySecond(t *testing.T) {
 			putTestAgent(t, db, "display")
 			ctx := context.Background()
 			now := time.Date(2026, 9, 20, 12, 0, 0, 0, time.UTC).Add(fraction)
-			expires := now.Add(50 * time.Millisecond)
+			expires := now.Add(time.Nanosecond)
 			if _, err := db.CreateCommand(ctx, "event", "test", []string{"display"}, instruction.NewCommand(instruction.ReloadCommand{}), now.Add(-time.Second), expires); err != nil {
 				t.Fatal(err)
 			}
@@ -263,14 +263,17 @@ func TestPendingCommandsWithinExpirySecond(t *testing.T) {
 	}
 }
 
-// TestPendingCommandsOrderWithinSecond uses time order despite varying RFC3339 precision.
+// TestPendingCommandsOrderWithinSecond sorts by creation time, then by event ID for simultaneous commands.
 func TestPendingCommandsOrderWithinSecond(t *testing.T) {
 	db := openTestStore(t)
 	putTestAgent(t, db, "display")
 	ctx := context.Background()
 	now := time.Date(2026, 9, 20, 12, 0, 0, 0, time.UTC)
-	for index, offset := range []time.Duration{0, 100 * time.Millisecond, 150 * time.Millisecond} {
-		if _, err := db.CreateCommand(ctx, fmt.Sprintf("event-%d", index), "test", []string{"display"}, instruction.NewCommand(instruction.ReloadCommand{}), now.Add(offset), now.Add(time.Minute)); err != nil {
+	for _, command := range []struct {
+		id     string
+		offset time.Duration
+	}{{"z", 0}, {"b", time.Nanosecond}, {"a", time.Nanosecond}} {
+		if _, err := db.CreateCommand(ctx, command.id, "test", []string{"display"}, instruction.NewCommand(instruction.ReloadCommand{}), now.Add(command.offset), now.Add(time.Minute)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -278,8 +281,8 @@ func TestPendingCommandsOrderWithinSecond(t *testing.T) {
 	if err != nil || len(pending) != 3 {
 		t.Fatalf("pending commands = %#v, %v", pending, err)
 	}
-	for index, record := range pending {
-		if record.EventID != fmt.Sprintf("event-%d", index) {
+	for index, id := range []string{"z", "a", "b"} {
+		if pending[index].EventID != id {
 			t.Fatalf("pending commands out of time order: %#v", pending)
 		}
 	}

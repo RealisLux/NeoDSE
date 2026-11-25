@@ -56,8 +56,7 @@ func (store *Store) UpdateDesiredStates(ctx context.Context, eventID, source str
 		return nil, err
 	}
 	defer tx.Rollback()
-	stamp := now.UTC().Format(time.RFC3339Nano)
-	if err := insertEvent(ctx, tx, eventID, source, stamp); err != nil {
+	if err := insertEvent(ctx, tx, eventID, source, storeTimestamp(now)); err != nil {
 		return nil, err
 	}
 	records := make([]DesiredRecord, 0, len(targets))
@@ -130,7 +129,7 @@ func loadDesired(ctx context.Context, tx *sql.Tx, agentID string) (DesiredRecord
 func replaceDesired(ctx context.Context, tx *sql.Tx, record DesiredRecord, replaceContent bool) error {
 	_, err := tx.ExecContext(ctx, `UPDATE desired_states SET revision=?,content_mode=?,interval_seconds=?,start_at=?,updated_at=? WHERE agent_id=?`,
 		record.Revision, record.State.Content.Mode, record.State.Content.Interval, record.State.Content.StartAt,
-		record.UpdatedAt.Format(time.RFC3339Nano), record.AgentID)
+		storeTimestamp(record.UpdatedAt), record.AgentID)
 	if err != nil {
 		return err
 	}
