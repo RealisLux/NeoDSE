@@ -800,7 +800,12 @@ components:
           maxItems: 256
           uniqueItems: true
           items: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$', not: { enum: [broadcast] } }
-        expires_at: { $ref: '#/components/schemas/NullableCanonicalTimestamp' }
+        expires_at:
+          type: string
+          format: date-time
+          nullable: true
+          pattern: '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?Z$'
+          description: Exact UTC instant at which the token stops authenticating.
         disabled: { type: boolean }
         created_at: { $ref: '#/components/schemas/CanonicalTimestamp' }
         updated_at: { $ref: '#/components/schemas/CanonicalTimestamp' }

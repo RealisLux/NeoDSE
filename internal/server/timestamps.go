@@ -25,11 +25,11 @@ func formatAPIStoredTimestamp(value string) string {
 	return formatAPITimestamp(parsed)
 }
 
-// formatAPIOptionalTimestamp preserves nil optional fields while normalizing present values.
-func formatAPIOptionalTimestamp(value *time.Time) *string {
+// formatAPIOptionalTimestamp emits a present value in UTC at the field's precision.
+func formatAPIOptionalTimestamp(value *time.Time, layout string) *string {
 	if value == nil {
 		return nil
 	}
-	formatted := formatAPITimestamp(*value)
+	formatted := value.UTC().Format(layout)
 	return &formatted
 }

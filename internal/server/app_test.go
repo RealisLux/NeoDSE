@@ -112,9 +112,8 @@ func TestServiceAccountNamesRejectNUL(t *testing.T) {
 	}
 }
 
-// TestServiceAccountsReportAgentsAsArray keeps accounts without assigned agents
-// within the OpenAPI contract, which requires an agents array, never null.
-func TestServiceAccountsReportAgentsAsArray(t *testing.T) {
+// TestServiceAccountResponses checks the public scope and expiry on each account route.
+func TestServiceAccountResponses(t *testing.T) {
 	server := testServerWithAgents(t, Config{}, nil)
 	handler, token := testAPI(t, server)
 	call := func(method, path, body string) string {
@@ -131,7 +130,7 @@ func TestServiceAccountsReportAgentsAsArray(t *testing.T) {
 		}
 		return response.Body.String()
 	}
-	body := `{"name":"content","roles":["content_manager"],"all_agents":true}`
+	body := `{"name":"content","roles":["content_manager"],"all_agents":true,"expires_at":"9999-01-01T01:00:00.123456789+01:00"}`
 	created := call(http.MethodPost, "/api/v1/service-accounts", body)
 	var creation struct {
 		ServiceAccount struct {
@@ -150,6 +149,9 @@ func TestServiceAccountsReportAgentsAsArray(t *testing.T) {
 	} {
 		if strings.Contains(response, `"agents":null`) || !strings.Contains(response, `"agents":[]`) {
 			t.Errorf("%s response does not report agents as an empty array", name)
+		}
+		if !strings.Contains(response, `"expires_at":"9999-01-01T00:00:00.123456789Z"`) {
+			t.Errorf("%s response lost the account expiry precision", name)
 		}
 	}
 }

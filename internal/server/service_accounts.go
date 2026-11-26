@@ -208,9 +208,9 @@ func serverAccount(account store.Account) serviceAccount {
 	agents := append(make([]string, 0, len(account.Agents)), account.Agents...)
 	return serviceAccount{
 		ID: account.ID, Name: account.Name, Description: account.Description, Roles: roles,
-		AllAgents: account.AllAgents, Agents: agents, ExpiresAt: formatAPIOptionalTimestamp(account.ExpiresAt),
+		AllAgents: account.AllAgents, Agents: agents, ExpiresAt: formatAPIOptionalTimestamp(account.ExpiresAt, time.RFC3339Nano),
 		Disabled: account.Disabled, CreatedAt: formatAPITimestamp(account.CreatedAt), UpdatedAt: formatAPITimestamp(account.UpdatedAt),
-		LastUsedAt: formatAPIOptionalTimestamp(account.LastUsedAt),
+		LastUsedAt: formatAPIOptionalTimestamp(account.LastUsedAt, time.RFC3339),
 	}
 }
 

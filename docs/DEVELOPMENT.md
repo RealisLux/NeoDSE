@@ -339,9 +339,12 @@ runtime updates; CI and release builds use the committed versions.
 
    ```bash
    export GOTOOLCHAIN=local
-   go get github.com/gorilla/websocket@latest github.com/ncruces/go-sqlite3@latest \
+   go get github.com/gorilla/websocket@upgrade github.com/ncruces/go-sqlite3@latest \
      go.yaml.in/yaml/v3@latest golang.org/x/crypto@latest golang.org/x/sys@latest
    ```
+
+   For Gorilla WebSocket, `@upgrade` keeps the patched revision until a newer
+   release includes the fix for [GO-2026-6278](https://pkg.go.dev/vuln/GO-2026-6278).
 
 2. **Tidy, review and validate:**
 

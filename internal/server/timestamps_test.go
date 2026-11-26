@@ -40,7 +40,7 @@ func TestFormatAPITimestampCanonicalizesZoneAndPrecision(t *testing.T) {
 	if got := formatAPIStoredTimestamp(""); got != "" {
 		t.Fatalf("empty stored timestamp=%q", got)
 	}
-	if got := formatAPIOptionalTimestamp(nil); got != nil {
+	if got := formatAPIOptionalTimestamp(nil, time.RFC3339); got != nil {
 		t.Fatalf("nil optional timestamp=%v", got)
 	}
 }
@@ -58,7 +58,7 @@ func TestTimestampResponseProjectionsNormalizeEveryField(t *testing.T) {
 
 	account := serverAccount(store.Account{CreatedAt: value, UpdatedAt: value, ExpiresAt: &value, LastUsedAt: &value})
 	if account.CreatedAt != canonicalTimestamp || account.UpdatedAt != canonicalTimestamp ||
-		account.ExpiresAt == nil || *account.ExpiresAt != canonicalTimestamp || account.LastUsedAt == nil || *account.LastUsedAt != canonicalTimestamp {
+		account.ExpiresAt == nil || *account.ExpiresAt != "2026-08-31T18:05:42.987654321Z" || account.LastUsedAt == nil || *account.LastUsedAt != canonicalTimestamp {
 		t.Fatalf("account timestamps=%#v", account)
 	}
 	withoutOptional := serverAccount(store.Account{CreatedAt: value, UpdatedAt: value})
