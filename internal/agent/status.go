@@ -14,7 +14,7 @@ import (
 
 	"github.com/RealisLux/NeoDSE/internal/keyderivation"
 	"github.com/RealisLux/NeoDSE/internal/protocol"
-	"github.com/gorilla/websocket"
+	"github.com/coder/websocket/wsjson"
 )
 
 const cecStatusPollInterval = time.Minute
@@ -33,7 +33,7 @@ func (a *Agent) heartbeat(ctx context.Context) {
 		if !a.transportConnected.Load() {
 			continue
 		}
-		if err := a.sendTransportPing(); err != nil {
+		if err := a.sendTransportPing(ctx); err != nil {
 			a.verbosef("! Transport keepalive failed: %v", err)
 			continue
 		}
@@ -45,18 +45,18 @@ func (a *Agent) heartbeat(ctx context.Context) {
 }
 
 // sendTransportPing keeps an otherwise idle control connection observable from the agent.
-func (a *Agent) sendTransportPing() error {
+func (a *Agent) sendTransportPing(ctx context.Context) error {
 	a.connectionMu.RLock()
 	conn := a.connection
 	a.connectionMu.RUnlock()
 	if conn == nil {
 		return os.ErrNotExist
 	}
-	conn.writeMu.Lock()
-	defer conn.writeMu.Unlock()
-	err := conn.ws.WriteControl(websocket.PingMessage, nil, time.Now().Add(transportWriteTimeout))
+	ctx, cancel := context.WithTimeout(ctx, transportPongTimeout-transportPingInterval)
+	defer cancel()
+	err := conn.ws.Ping(ctx)
 	if err != nil {
-		_ = conn.ws.Close()
+		_ = conn.ws.CloseNow()
 	}
 	return err
 }
@@ -182,10 +182,11 @@ func (a *Agent) send(kind string, value any) error {
 	}
 	conn.writeMu.Lock()
 	defer conn.writeMu.Unlock()
-	_ = conn.ws.SetWriteDeadline(time.Now().Add(transportWriteTimeout))
-	err = conn.ws.WriteJSON(frame)
+	ctx, cancel := context.WithTimeout(context.Background(), transportWriteTimeout)
+	defer cancel()
+	err = wsjson.Write(ctx, conn.ws, frame)
 	if err != nil {
-		_ = conn.ws.Close()
+		_ = conn.ws.CloseNow()
 	}
 	return err
 }

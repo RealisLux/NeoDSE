@@ -332,9 +332,10 @@ func TestPackagedServicesAreIPv4Only(t *testing.T) {
 		}
 	}
 	for relative, marker := range map[string]string{
-		"internal/agent/app.go":        `DialContext(ctx, "tcp4", address)`,
+		"internal/agent/app.go":        `config.PlaintextWebSocketClient(a.config.Agent.WireGuardInterface,`,
+		"internal/config/wireguard.go": `DialContext(ctx, "tcp4", address)`,
 		"internal/proxy/network.go":    `LookupNetIP(ctx, "ip4", host)`,
-		"internal/server/transport.go": `DialContext(ctx, "tcp4", address)`,
+		"internal/server/transport.go": `config.PlaintextWebSocketClient(l.s.config.Server.WireGuardInterface,`,
 	} {
 		requireFileText(t, root, relative, marker)
 	}

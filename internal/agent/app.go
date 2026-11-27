@@ -14,7 +14,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"net"
 	"net/url"
 	"os"
 	"strings"
@@ -27,7 +26,8 @@ import (
 	"github.com/RealisLux/NeoDSE/internal/protocol"
 	"github.com/RealisLux/NeoDSE/internal/replay"
 	"github.com/RealisLux/NeoDSE/internal/wire"
-	"github.com/gorilla/websocket"
+	"github.com/coder/websocket"
+	"github.com/coder/websocket/wsjson"
 )
 
 const (
@@ -141,7 +141,7 @@ func (a *Agent) runSession(ctx context.Context) error {
 		return err
 	}
 	defer cleanup()
-	handshakeTimer := time.AfterFunc(transportDialTimeout, func() { _ = connection.ws.Close() })
+	handshakeTimer := time.AfterFunc(transportDialTimeout, func() { _ = connection.ws.CloseNow() })
 	defer handshakeTimer.Stop()
 	hello, handshakeKey, err := a.sendHello()
 	if err != nil {
@@ -153,11 +153,11 @@ func (a *Agent) runSession(ctx context.Context) error {
 	var queuedBytes atomic.Int64
 	go func() {
 		defer close(readerDone)
-		defer connection.ws.Close()
-		readErrors <- readTransportFrames(connection.ws, frames, &queuedBytes)
+		defer connection.ws.CloseNow()
+		readErrors <- readTransportFrames(ctx, connection.ws, frames, &queuedBytes)
 	}()
 	defer func() {
-		_ = connection.ws.Close()
+		_ = connection.ws.CloseNow()
 		<-readerDone
 	}()
 	for {
@@ -200,10 +200,10 @@ type inboundFrame struct {
 
 // readTransportFrames keeps processing WebSocket control traffic while ordered
 // command execution waits on hardware or the UI. Saturation ends the connection.
-func readTransportFrames(ws *websocket.Conn, frames chan<- inboundFrame, queuedBytes *atomic.Int64) error {
+func readTransportFrames(ctx context.Context, ws *websocket.Conn, frames chan<- inboundFrame, queuedBytes *atomic.Int64) error {
 	for {
 		var raw []byte
-		if err := ws.ReadJSON(&raw); err != nil {
+		if err := wsjson.Read(ctx, ws, &raw); err != nil {
 			return err
 		}
 		var frame protocol.Frame
@@ -224,17 +224,6 @@ func readTransportFrames(ws *websocket.Conn, frames chan<- inboundFrame, queuedB
 	}
 }
 
-// newTransportDialer constructs the IPv4-only, proxy-independent control-channel dialer.
-func newTransportDialer(device string) websocket.Dialer {
-	return websocket.Dialer{
-		Proxy:            nil,
-		HandshakeTimeout: transportDialTimeout,
-		NetDialContext: func(ctx context.Context, _, address string) (net.Conn, error) {
-			return (&net.Dialer{Timeout: transportDialTimeout, KeepAlive: 30 * time.Second, Control: config.PlaintextSocketControl(device)}).DialContext(ctx, "tcp4", address)
-		},
-	}
-}
-
 // openTransportConnection dials the configured endpoint and returns cleanup that erases session state.
 func (a *Agent) openTransportConnection(ctx context.Context) (*agentConnection, func(), error) {
 	u, err := url.Parse(a.config.Transport.URL)
@@ -242,24 +231,20 @@ func (a *Agent) openTransportConnection(ctx context.Context) (*agentConnection, 
 		return nil, nil, err
 	}
 	u.Path = strings.TrimRight(u.Path, "/") + "/v1/agents/" + url.PathEscape(a.config.Agent.ID)
-	dialer := newTransportDialer(a.config.Agent.WireGuardInterface)
-	ws, _, err := dialer.DialContext(ctx, u.String(), nil)
+	opts := &websocket.DialOptions{HTTPClient: config.PlaintextWebSocketClient(a.config.Agent.WireGuardInterface, transportDialTimeout)}
+	ws, _, err := websocket.Dial(ctx, u.String(), opts)
 	if err != nil {
 		return nil, nil, err
 	}
 	ws.SetReadLimit(wire.MaxFrameBytes)
-	_ = ws.SetReadDeadline(time.Now().Add(transportPongTimeout))
-	ws.SetPongHandler(func(string) error {
-		return ws.SetReadDeadline(time.Now().Add(transportPongTimeout))
-	})
 	c := &agentConnection{ws: ws}
-	stopClose := context.AfterFunc(ctx, func() { _ = ws.Close() })
+	stopClose := context.AfterFunc(ctx, func() { _ = ws.CloseNow() })
 	a.connectionMu.Lock()
 	a.connection = c
 	a.connectionMu.Unlock()
 	cleanup := func() {
 		stopClose()
-		_ = ws.Close()
+		_ = ws.CloseNow()
 		a.clearSession()
 		a.connectionMu.Lock()
 		if a.connection == c {

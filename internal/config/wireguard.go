@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"net/netip"
 	"net/url"
 	"strings"
@@ -53,6 +54,23 @@ func PlaintextSocketControl(device string) func(string, string, syscall.RawConn)
 			return fmt.Errorf("bind plaintext socket to WireGuard: %w", bindErr)
 		}
 		return nil
+	}
+}
+
+// PlaintextWebSocketClient bounds the upgrade and confines its TCP connection
+// to IPv4 and the configured WireGuard device. Proxies and redirects would
+// allow the upgrade to reach an endpoint outside the configured route.
+func PlaintextWebSocketClient(device string, timeout time.Duration) *http.Client {
+	dialer := &net.Dialer{Timeout: timeout, KeepAlive: 30 * time.Second, Control: PlaintextSocketControl(device)}
+	return &http.Client{
+		Timeout: timeout,
+		Transport: &http.Transport{
+			DisableKeepAlives: true,
+			DialContext: func(ctx context.Context, _, address string) (net.Conn, error) {
+				return dialer.DialContext(ctx, "tcp4", address)
+			},
+		},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 }
 

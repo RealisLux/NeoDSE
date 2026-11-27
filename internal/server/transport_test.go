@@ -20,17 +20,19 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gorilla/websocket"
+	"github.com/RealisLux/NeoDSE/internal/config"
+	"github.com/coder/websocket"
+	"github.com/coder/websocket/wsjson"
 )
 
 // TestControllerDialerFailsClosedWhenWireGuardDisappears exercises the production dialer.
 func TestControllerDialerFailsClosedWhenWireGuardDisappears(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	dialer := newControllerDialer("neodse-missing")
-	conn, err := dialer.NetDialContext(ctx, "tcp4", "192.0.2.1:80")
+	client := config.PlaintextWebSocketClient("neodse-missing", controllerDialTimeout)
+	conn, _, err := websocket.Dial(ctx, "ws://192.0.2.1", &websocket.DialOptions{HTTPClient: client})
 	if conn != nil {
-		conn.Close()
+		_ = conn.CloseNow()
 	}
 	if !errors.Is(err, syscall.ENODEV) {
 		t.Fatalf("missing WireGuard must prevent network dialing: %v", err)
@@ -81,7 +83,7 @@ func TestControllerTransportSignsWithConfiguredKey(t *testing.T) {
 	}))
 	defer peer.Close()
 	link := newControllerLink(newServer(Config{}, "test"), "ws"+strings.TrimPrefix(peer.URL, "http"), strings.Repeat("AB", 32))
-	if err := link.session(context.Background()); !errors.Is(err, websocket.ErrBadHandshake) {
+	if err := link.session(context.Background()); err == nil || !strings.Contains(err.Error(), "401") {
 		t.Fatalf("controller did not reach the credential verifier: %v", err)
 	}
 	if !<-verified {
@@ -91,14 +93,14 @@ func TestControllerTransportSignsWithConfiguredKey(t *testing.T) {
 
 // TestControllerTransportReadLimit verifies an oversized routed frame terminates the session.
 func TestControllerTransportReadLimit(t *testing.T) {
-	upgrader := websocket.Upgrader{}
+
 	peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		connection, err := upgrader.Upgrade(w, r, nil)
+		connection, err := websocket.Accept(w, r, nil)
 		if err != nil {
 			return
 		}
-		defer connection.Close()
-		_ = connection.WriteJSON(routedFrame{Type: "connected", Reason: strings.Repeat("x", controllerMaxMessageBytes)})
+		defer connection.CloseNow()
+		_ = wsjson.Write(context.Background(), connection, routedFrame{Type: "connected", Reason: strings.Repeat("x", controllerMaxMessageBytes)})
 	}))
 	defer peer.Close()
 
@@ -114,12 +116,35 @@ func TestControllerDialerIgnoresEnvironmentProxies(t *testing.T) {
 	for _, name := range []string{"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"} {
 		t.Setenv(name, "http://attacker.invalid:8080")
 	}
-	dialer := newControllerDialer("")
-	if dialer.Proxy != nil {
+	client := config.PlaintextWebSocketClient("", controllerDialTimeout)
+	transport := client.Transport.(*http.Transport)
+	if transport.Proxy != nil {
 		t.Fatal("controller WebSocket dialer inherited an environment proxy")
 	}
-	if dialer.HandshakeTimeout != controllerDialTimeout || dialer.NetDialContext == nil {
+	if client.Timeout != controllerDialTimeout || transport.DialContext == nil {
 		t.Fatal("controller WebSocket dialer is missing explicit network timeouts")
+	}
+}
+
+func TestControllerTransportDoesNotFollowUpgradeRedirect(t *testing.T) {
+	redirected := make(chan struct{}, 1)
+	peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/controller" {
+			http.Redirect(w, r, "/other", http.StatusTemporaryRedirect)
+			return
+		}
+		redirected <- struct{}{}
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer peer.Close()
+	link := newControllerLink(newServer(Config{}, "test"), peer.URL, strings.Repeat("ab", 32))
+	if err := link.session(t.Context()); err == nil {
+		t.Fatal("redirect unexpectedly established a transport session")
+	}
+	select {
+	case <-redirected:
+		t.Fatal("WebSocket upgrade followed a redirect")
+	default:
 	}
 }
 

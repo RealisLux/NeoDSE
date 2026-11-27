@@ -33,7 +33,8 @@ import (
 	"github.com/RealisLux/NeoDSE/internal/replay"
 	"github.com/RealisLux/NeoDSE/internal/strictjson"
 	"github.com/RealisLux/NeoDSE/internal/wire"
-	"github.com/gorilla/websocket"
+	"github.com/coder/websocket"
+	"github.com/coder/websocket/wsjson"
 )
 
 const (
@@ -63,7 +64,6 @@ type service struct {
 	closing     bool
 	peers       map[*peer]struct{}
 	handlers    sync.WaitGroup
-	upgrader    websocket.Upgrader
 	psk         []byte
 	mu          sync.RWMutex
 	controller  *peer
@@ -124,10 +124,6 @@ func newService(psk []byte) *service {
 		authNonces: replay.New(wire.MaxClockSkew, 8192),
 		frameSlots: make(chan struct{}, maxConcurrentAgentFrames),
 		helloSlots: make(chan struct{}, maxConcurrentHandshakes),
-		upgrader: websocket.Upgrader{
-			HandshakeTimeout: 10 * time.Second,
-			CheckOrigin:      func(r *http.Request) bool { return r.Header.Get("Origin") == "" },
-		},
 	}
 }
 
@@ -160,7 +156,10 @@ func Run(ctx context.Context, args []string, _ string) error {
 	})
 	mux.HandleFunc("GET /v1/controller", s.handleController)
 	mux.HandleFunc("GET /v1/agents/{agentId}", s.handleAgent)
-	httpServer := &http.Server{Addr: cfg.Transport.Listen, Handler: mux, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 << 10}
+	httpServer := &http.Server{
+		Addr: cfg.Transport.Listen, Handler: mux, ReadHeaderTimeout: 10 * time.Second,
+		WriteTimeout: 10 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 << 10,
+	}
 	admission, err := netlimit.New(maxAcceptedConnections, maxAcceptedConnectionsPerSource)
 	if err != nil {
 		return fmt.Errorf("transport connection limits: %w", err)
@@ -194,13 +193,23 @@ func Run(ctx context.Context, args []string, _ string) error {
 	return err
 }
 
+// acceptPeer keeps the private control channel unavailable to browser origins,
+// including origins that match the transport's host.
+func acceptPeer(w http.ResponseWriter, r *http.Request) (*websocket.Conn, error) {
+	if r.Header.Get("Origin") != "" {
+		http.Error(w, "origin not allowed", http.StatusForbidden)
+		return nil, errors.New("origin not allowed")
+	}
+	return websocket.Accept(w, r, nil)
+}
+
 // handleController authenticates the sole controller and routes opaque agent envelopes.
 func (s *service) handleController(w http.ResponseWriter, r *http.Request) {
 	if !s.authorized(r) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
-	c, err := s.upgrader.Upgrade(w, r, nil)
+	c, err := acceptPeer(w, r)
 	if err != nil {
 		return
 	}
@@ -217,7 +226,7 @@ func (s *service) handleController(w http.ResponseWriter, r *http.Request) {
 	agents := slices.Collect(maps.Values(s.agents))
 	s.mu.Unlock()
 	if old != nil {
-		_ = old.conn.Close()
+		old.stop()
 	}
 	// Force a fresh end-to-end hello after controller replacement so no agent
 	// remains attached to a session the new controller never authenticated.
@@ -237,11 +246,10 @@ func (s *service) handleController(w http.ResponseWriter, r *http.Request) {
 		for _, agent := range agents {
 			agent.stop()
 		}
-		_ = c.Close()
 	}()
 	for {
 		var frame routedFrame
-		if err := c.ReadJSON(&frame); err != nil {
+		if err := wsjson.Read(context.Background(), c, &frame); err != nil {
 			return
 		}
 		if !s.routeControllerFrame(p, frame) {
@@ -296,7 +304,7 @@ func (s *service) handleAgent(w http.ResponseWriter, r *http.Request) {
 	}
 	releasePending := sync.OnceFunc(func() { s.releasePendingSource(source) })
 	defer releasePending()
-	c, err := s.upgrader.Upgrade(w, r, nil)
+	c, err := acceptPeer(w, r)
 	if err != nil {
 		return
 	}
@@ -310,8 +318,7 @@ func (s *service) handleAgent(w http.ResponseWriter, r *http.Request) {
 	defer s.releasePeer(p)
 	controller, admitted := s.reserveAgent(id, p)
 	if !admitted {
-		_ = c.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.ClosePolicyViolation, "agent connection unavailable"), time.Now().Add(writeTimeout))
-		_ = c.Close()
+		_ = c.Close(websocket.StatusPolicyViolation, "agent connection unavailable")
 		return
 	}
 
@@ -326,7 +333,6 @@ func (s *service) handleAgent(w http.ResponseWriter, r *http.Request) {
 			delete(s.agents, id)
 		}
 		s.mu.Unlock()
-		_ = c.Close()
 	}()
 	if controller != nil {
 		// The controller compares the source with the agent's enrolled tunnel
@@ -348,7 +354,7 @@ func (s *service) handleAgent(w http.ResponseWriter, r *http.Request) {
 	// Do not enter the active pool until the trusted controller replies: a
 	// pipelined second frame must not reserve active capacity before approval.
 	c.SetReadLimit(maxHandshakeMessageBytes)
-	if !s.readFrame(c, s.helloSlots, route) {
+	if !s.readFrame(context.Background(), c, s.helloSlots, route) {
 		return
 	}
 	select {
@@ -358,14 +364,14 @@ func (s *service) handleAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c.SetReadLimit(maxMessageBytes)
-	for s.readFrame(c, s.frameSlots, route) {
+	for s.readFrame(context.Background(), c, s.frameSlots, route) {
 	}
 }
 
 // readFrame reserves a decoder only after a message arrives. The caller sets
 // the WebSocket message limit and selects a separate pool for unapproved peers.
-func (s *service) readFrame(c *websocket.Conn, slots chan struct{}, route func([]byte) bool) bool {
-	_, reader, err := c.NextReader()
+func (s *service) readFrame(ctx context.Context, c *websocket.Conn, slots chan struct{}, route func([]byte) bool) bool {
+	_, reader, err := c.Reader(ctx)
 	if err != nil {
 		return false
 	}

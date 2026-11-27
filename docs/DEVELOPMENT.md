@@ -245,7 +245,7 @@ requires a compatible serial controller.
 | Runtime Go module | Purpose |
 | --- | --- |
 | `github.com/ncruces/go-sqlite3` | SQLite translated to pure Go, with the AES-XTS VFS that encrypts the controller database |
-| `github.com/gorilla/websocket` | Bounded controller/agent WebSocket framing |
+| `github.com/coder/websocket` | Bounded controller/agent WebSocket framing |
 | `go.yaml.in/yaml/v3` | Strict local configuration |
 | `golang.org/x/crypto` | XTS mode for the database and Argon2id for its passphrase |
 | `golang.org/x/sys` | Linux CEC system calls, deadline-bound serial configuration and terminal control |
@@ -339,12 +339,9 @@ runtime updates; CI and release builds use the committed versions.
 
    ```bash
    export GOTOOLCHAIN=local
-   go get github.com/gorilla/websocket@upgrade github.com/ncruces/go-sqlite3@latest \
+   go get github.com/coder/websocket@latest github.com/ncruces/go-sqlite3@latest \
      go.yaml.in/yaml/v3@latest golang.org/x/crypto@latest golang.org/x/sys@latest
    ```
-
-   For Gorilla WebSocket, `@upgrade` keeps the patched revision until a newer
-   release includes the fix for [GO-2026-6278](https://pkg.go.dev/vuln/GO-2026-6278).
 
 2. **Tidy, review and validate:**
 

@@ -20,7 +20,7 @@ import (
 	"github.com/RealisLux/NeoDSE/internal/keyderivation"
 	"github.com/RealisLux/NeoDSE/internal/protocol"
 	"github.com/RealisLux/NeoDSE/internal/replay"
-	"github.com/gorilla/websocket"
+	"github.com/coder/websocket"
 )
 
 // agentConnection owns one authenticated controller transport connection.

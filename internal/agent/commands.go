@@ -183,7 +183,7 @@ func (a *Agent) reconcileRenderer() {
 		connection := a.connection
 		a.connectionMu.RUnlock()
 		if connection != nil {
-			_ = connection.ws.Close()
+			_ = connection.ws.CloseNow()
 		}
 	}
 }

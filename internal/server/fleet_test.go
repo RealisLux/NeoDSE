@@ -36,7 +36,8 @@ import (
 	"github.com/RealisLux/NeoDSE/internal/protocol"
 	"github.com/RealisLux/NeoDSE/internal/store"
 	"github.com/RealisLux/NeoDSE/internal/transport"
-	"github.com/gorilla/websocket"
+	"github.com/coder/websocket"
+	"github.com/coder/websocket/wsjson"
 )
 
 type fleetDisplay struct {
@@ -91,7 +92,7 @@ func (d *fleetDisplay) disconnect() {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.conn != nil {
-		_ = d.conn.Close()
+		_ = d.conn.CloseNow()
 	}
 }
 
@@ -124,14 +125,15 @@ func fleetSend(conn *websocket.Conn, kind string, value any) error {
 	if err != nil {
 		return err
 	}
-	_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-	return conn.WriteJSON(frame)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	return wsjson.Write(ctx, conn, frame)
 }
 
 // fleetRead decodes a bounded application frame from the transport's opaque payload.
-func fleetRead(conn *websocket.Conn) (protocol.Frame, error) {
+func fleetRead(ctx context.Context, conn *websocket.Conn) (protocol.Frame, error) {
 	var payload []byte
-	if err := conn.ReadJSON(&payload); err != nil {
+	if err := wsjson.Read(ctx, conn, &payload); err != nil {
 		return protocol.Frame{}, err
 	}
 	var frame protocol.Frame
@@ -141,13 +143,13 @@ func fleetRead(conn *websocket.Conn) (protocol.Frame, error) {
 
 // session authenticates both endpoints and acknowledges only verified, ordered operations.
 func (d *fleetDisplay) session(ctx context.Context) error {
-	conn, _, err := websocket.DefaultDialer.DialContext(ctx, d.endpoint+"/v1/agents/"+d.id, nil)
+	conn, _, err := websocket.Dial(ctx, d.endpoint+"/v1/agents/"+d.id, nil)
 	if err != nil {
 		return err
 	}
-	defer conn.Close()
+	defer conn.CloseNow()
 	conn.SetReadLimit(4 << 20)
-	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	stop := context.AfterFunc(ctx, func() { _ = conn.CloseNow() })
 	defer stop()
 	d.mu.Lock()
 	d.conn = conn
@@ -164,8 +166,9 @@ func (d *fleetDisplay) session(ctx context.Context) error {
 	if err := fleetSend(conn, "hello", hello); err != nil {
 		return err
 	}
-	_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
-	frame, err := fleetRead(conn)
+	handshakeCtx, cancelHandshake := context.WithTimeout(ctx, 10*time.Second)
+	frame, err := fleetRead(handshakeCtx, conn)
+	cancelHandshake()
 	if err != nil {
 		return err
 	}
@@ -181,7 +184,6 @@ func (d *fleetDisplay) session(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	_ = conn.SetReadDeadline(time.Time{})
 	if d.slow {
 		<-ctx.Done()
 		return ctx.Err()
@@ -208,16 +210,16 @@ func (d *fleetDisplay) session(ctx context.Context) error {
 				return
 			case <-ticker.C:
 				if err := sendStatus(); err != nil {
-					_ = conn.Close()
+					_ = conn.CloseNow()
 					return
 				}
 			}
 		}
 	})
-	defer func() { cancelHeartbeat(); _ = conn.Close(); heartbeat.Wait() }()
+	defer func() { cancelHeartbeat(); _ = conn.CloseNow(); heartbeat.Wait() }()
 	var received uint64
 	for {
-		frame, err := fleetRead(conn)
+		frame, err := fleetRead(ctx, conn)
 		if err != nil {
 			return err
 		}
@@ -449,7 +451,7 @@ func TestFleetIntegration(t *testing.T) {
 			d.mu.Lock()
 			d.credential = credential
 			if d.conn != nil {
-				_ = d.conn.Close()
+				_ = d.conn.CloseNow()
 			}
 			d.mu.Unlock()
 			fleetWait(t, failures, 15*time.Second, func() bool {
@@ -463,7 +465,7 @@ func TestFleetIntegration(t *testing.T) {
 			connection := controller.link.conn
 			controller.link.mu.RUnlock()
 			if connection != nil {
-				_ = connection.Close()
+				_ = connection.CloseNow()
 			}
 			fleetWait(t, failures, 15*time.Second, reconciled)
 		}

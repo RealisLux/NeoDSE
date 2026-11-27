@@ -7,8 +7,9 @@ package transport
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"fmt"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -16,7 +17,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gorilla/websocket"
+	"github.com/coder/websocket"
+	"github.com/coder/websocket/wsjson"
 )
 
 // TestPartialAgentFramesHaveGlobalReceiveBound holds incomplete JSON strings
@@ -32,31 +34,23 @@ func TestPartialAgentFramesHaveGlobalReceiveBound(t *testing.T) {
 	defer s.stopPeers()
 	base := "ws" + strings.TrimPrefix(server.URL, "http")
 	request := signedControllerRequest(key, time.Now().UTC().Format(time.RFC3339), strings.Repeat("ab", 32))
-	controller, _, err := websocket.DefaultDialer.Dial(base+"/v1/controller", request.Header)
+	controller, _, err := websocket.Dial(context.Background(), base+"/v1/controller", &websocket.DialOptions{HTTPHeader: request.Header})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer controller.Close()
+	defer controller.CloseNow()
 	waitForControllerRegistration(t, s)
 	frames := make(chan routedFrame, 64)
-	pong := make(chan struct{}, 1)
-	controller.SetPongHandler(func(string) error {
-		select {
-		case pong <- struct{}{}:
-		default:
-		}
-		return nil
-	})
 	readerDone := make(chan struct{})
 	go func() {
 		defer close(readerDone)
 		for {
 			var frame routedFrame
-			if controller.ReadJSON(&frame) != nil {
+			if wsjson.Read(context.Background(), controller, &frame) != nil {
 				return
 			}
 			if frame.Type == "from_agent" && string(frame.Payload) == "hello" {
-				if controller.WriteJSON(routedFrame{Type: "to_agent", AgentID: frame.AgentID, ConnectionID: frame.ConnectionID, Payload: []byte("approved")}) != nil {
+				if wsjson.Write(context.Background(), controller, routedFrame{Type: "to_agent", AgentID: frame.AgentID, ConnectionID: frame.ConnectionID, Payload: []byte("approved")}) != nil {
 					return
 				}
 			} else {
@@ -64,27 +58,27 @@ func TestPartialAgentFramesHaveGlobalReceiveBound(t *testing.T) {
 			}
 		}
 	}()
-	defer func() { _ = controller.Close(); <-readerDone }()
+	defer func() { _ = controller.CloseNow(); <-readerDone }()
 
 	dialAgent := func(id string) *websocket.Conn {
 		t.Helper()
-		connection, _, err := websocket.DefaultDialer.Dial(base+"/v1/agents/"+id, nil)
+		connection, _, err := websocket.Dial(context.Background(), base+"/v1/agents/"+id, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(func() { _ = connection.Close() })
-		if err := connection.WriteJSON([]byte("hello")); err != nil {
+		t.Cleanup(func() { _ = connection.CloseNow() })
+		if err := wsjson.Write(context.Background(), connection, []byte("hello")); err != nil {
 			t.Fatal(err)
 		}
 		var reply []byte
-		if err := connection.ReadJSON(&reply); err != nil || string(reply) != "approved" {
+		if err := wsjson.Read(context.Background(), connection, &reply); err != nil || string(reply) != "approved" {
 			t.Fatalf("controller approval failed: %q %v", reply, err)
 		}
 		return connection
 	}
 	startPartialFrame := func(connection *websocket.Conn) error {
 		t.Helper()
-		writer, err := connection.NextWriter(websocket.TextMessage)
+		writer, err := connection.Writer(context.Background(), websocket.MessageText)
 		if err != nil {
 			return err
 		}
@@ -103,27 +97,25 @@ func TestPartialAgentFramesHaveGlobalReceiveBound(t *testing.T) {
 	}
 	limited := dialAgent("over-capacity")
 	_ = startPartialFrame(limited)
-	_ = limited.SetReadDeadline(time.Now().Add(agentFrameAdmissionWait + time.Second))
-	if _, _, err := limited.ReadMessage(); err == nil {
+	readCtx, cancelRead := context.WithTimeout(t.Context(), agentFrameAdmissionWait+time.Second)
+	defer cancelRead()
+	if _, _, err := limited.Read(readCtx); err == nil {
 		t.Fatal("over-capacity partial frame remained connected")
-	} else if networkError, ok := err.(net.Error); ok && networkError.Timeout() {
+	} else if errors.Is(err, context.DeadlineExceeded) {
 		t.Fatal("over-capacity partial frame was not rejected promptly")
 	}
 	if got := len(s.frameSlots); got != maxConcurrentAgentFrames {
 		t.Fatalf("active receive frames = %d, want %d", got, maxConcurrentAgentFrames)
 	}
-	if err := controller.WriteControl(websocket.PingMessage, []byte("receive-capacity"), time.Now().Add(time.Second)); err != nil {
-		t.Fatal(err)
+	pingCtx, cancelPing := context.WithTimeout(t.Context(), time.Second)
+	defer cancelPing()
+	if err := controller.Ping(pingCtx); err != nil {
+		t.Fatalf("agent receive saturation blocked the authenticated controller: %v", err)
 	}
-	select {
-	case <-pong:
-	case <-time.After(time.Second):
-		t.Fatal("agent receive saturation blocked the authenticated controller")
-	}
-	_ = clients[0].Close()
+	_ = clients[0].CloseNow()
 	waitForAgentFrameCount(t, s, maxConcurrentAgentFrames-1)
 	recovered := dialAgent("recovered")
-	if err := recovered.WriteJSON([]byte("probe")); err != nil {
+	if err := wsjson.Write(context.Background(), recovered, []byte("probe")); err != nil {
 		t.Fatal(err)
 	}
 	deadline := time.After(2 * time.Second)
@@ -158,20 +150,21 @@ func TestAgentFrameBurstSurvivesAdmissionDelay(t *testing.T) {
 	var pendingStartOnce sync.Once
 	releaseHolders := func() { releaseOnce.Do(func() { close(release) }) }
 	startPending := func() { pendingStartOnce.Do(func() { close(pendingStart) }) }
-	upgrader := websocket.Upgrader{}
+
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		connection, err := upgrader.Upgrade(w, r, nil)
+		connection, err := websocket.Accept(w, r, nil)
 		if err != nil {
 			return
 		}
-		defer connection.Close()
+		defer connection.CloseNow()
 		connection.SetReadLimit(maxMessageBytes)
 		if r.URL.Path == "/pending" {
 			started <- struct{}{}
 			<-pendingStart
 		}
-		_ = connection.SetReadDeadline(time.Now().Add(5 * time.Second))
-		accepted := s.readFrame(connection, s.frameSlots, func(payload []byte) bool {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		accepted := s.readFrame(ctx, connection, s.frameSlots, func(payload []byte) bool {
 			if r.URL.Path == "/holder" {
 				held <- struct{}{}
 				<-release
@@ -190,12 +183,12 @@ func TestAgentFrameBurstSurvivesAdmissionDelay(t *testing.T) {
 	base := "ws" + strings.TrimPrefix(server.URL, "http")
 	dialFrame := func(path string) {
 		t.Helper()
-		connection, _, err := websocket.DefaultDialer.Dial(base+path, nil)
+		connection, _, err := websocket.Dial(context.Background(), base+path, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(func() { _ = connection.Close() })
-		if err := connection.WriteJSON([]byte("probe")); err != nil {
+		t.Cleanup(func() { _ = connection.CloseNow() })
+		if err := wsjson.Write(context.Background(), connection, []byte("probe")); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -257,16 +250,17 @@ func TestAgentFrameBurstWaitsForReceiveCapacity(t *testing.T) {
 	s := newService(nil)
 	frames := make(chan []byte, 1)
 	pendingDone := make(chan bool, 1)
-	upgrader := websocket.Upgrader{}
+
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		connection, err := upgrader.Upgrade(w, r, nil)
+		connection, err := websocket.Accept(w, r, nil)
 		if err != nil {
 			return
 		}
-		defer connection.Close()
+		defer connection.CloseNow()
 		connection.SetReadLimit(maxMessageBytes)
-		_ = connection.SetReadDeadline(time.Now().Add(5 * time.Second))
-		accepted := s.readFrame(connection, s.frameSlots, func(payload []byte) bool {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		accepted := s.readFrame(ctx, connection, s.frameSlots, func(payload []byte) bool {
 			frames <- payload
 			return true
 		})
@@ -278,13 +272,13 @@ func TestAgentFrameBurstWaitsForReceiveCapacity(t *testing.T) {
 	base := "ws" + strings.TrimPrefix(server.URL, "http")
 	clients := make([]*websocket.Conn, maxConcurrentAgentFrames)
 	for index := range clients {
-		connection, _, err := websocket.DefaultDialer.Dial(base, nil)
+		connection, _, err := websocket.Dial(context.Background(), base, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer connection.Close()
+		defer connection.CloseNow()
 		clients[index] = connection
-		writer, err := connection.NextWriter(websocket.TextMessage)
+		writer, err := connection.Writer(context.Background(), websocket.MessageText)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -293,12 +287,12 @@ func TestAgentFrameBurstWaitsForReceiveCapacity(t *testing.T) {
 		}
 		waitForAgentFrameCount(t, s, index+1)
 	}
-	pending, _, err := websocket.DefaultDialer.Dial(base+"/pending", nil)
+	pending, _, err := websocket.Dial(context.Background(), base+"/pending", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer pending.Close()
-	if err := pending.WriteJSON([]byte("probe")); err != nil {
+	defer pending.CloseNow()
+	if err := wsjson.Write(context.Background(), pending, []byte("probe")); err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -309,7 +303,7 @@ func TestAgentFrameBurstWaitsForReceiveCapacity(t *testing.T) {
 	if got := len(s.frameSlots); got != maxConcurrentAgentFrames {
 		t.Fatalf("waiting frame exceeded the decoder bound: %d", got)
 	}
-	_ = clients[0].Close()
+	_ = clients[0].CloseNow()
 	select {
 	case payload := <-frames:
 		if string(payload) != "probe" {

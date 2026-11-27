@@ -16,7 +16,8 @@ import (
 
 	"github.com/RealisLux/NeoDSE/internal/keyderivation"
 	"github.com/RealisLux/NeoDSE/internal/protocol"
-	"github.com/gorilla/websocket"
+	"github.com/coder/websocket"
+	"github.com/coder/websocket/wsjson"
 )
 
 func TestRoutingLifecycleSkipsStaleWork(t *testing.T) {
@@ -151,24 +152,24 @@ func TestConnectionSourceMustMatchEnrollment(t *testing.T) {
 		}
 	}
 	responses := make(chan routedFrame, 16)
-	upgrader := websocket.Upgrader{}
+
 	transport := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		connection, err := upgrader.Upgrade(w, r, nil)
+		connection, err := websocket.Accept(w, r, nil)
 		if err != nil {
 			return
 		}
-		defer connection.Close()
+		defer connection.CloseNow()
 		foreign, enrolled := strings.Repeat("ab", 16), strings.Repeat("cd", 16)
 		for _, frame := range []routedFrame{
 			{Type: "connected", AgentID: "display", ConnectionID: foreign, RemoteAddress: "10.99.0.9"},
 			controllerWorkerFrame(t, foreign),
 		} {
-			if err := connection.WriteJSON(frame); err != nil {
+			if err := wsjson.Write(context.Background(), connection, frame); err != nil {
 				return
 			}
 		}
 		var response routedFrame
-		if err := connection.ReadJSON(&response); err != nil {
+		if err := wsjson.Read(context.Background(), connection, &response); err != nil {
 			return
 		}
 		responses <- response
@@ -177,11 +178,11 @@ func TestConnectionSourceMustMatchEnrollment(t *testing.T) {
 			{Type: "connected", AgentID: "display", ConnectionID: enrolled, RemoteAddress: "10.99.0.2"},
 			controllerWorkerFrame(t, enrolled),
 		} {
-			if err := connection.WriteJSON(frame); err != nil {
+			if err := wsjson.Write(context.Background(), connection, frame); err != nil {
 				return
 			}
 		}
-		if err := connection.ReadJSON(&response); err == nil {
+		if err := wsjson.Read(context.Background(), connection, &response); err == nil {
 			responses <- response
 		}
 	}))

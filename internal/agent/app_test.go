@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -21,6 +22,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/RealisLux/NeoDSE/internal/config"
 	"github.com/RealisLux/NeoDSE/internal/instruction"
 	"github.com/RealisLux/NeoDSE/internal/keyderivation"
 	"github.com/RealisLux/NeoDSE/internal/protocol"
@@ -152,11 +154,12 @@ func TestTransportDialerIgnoresEnvironmentProxies(t *testing.T) {
 	for _, name := range []string{"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"} {
 		t.Setenv(name, "http://attacker.invalid:8080")
 	}
-	dialer := newTransportDialer("")
-	if dialer.Proxy != nil {
+	client := config.PlaintextWebSocketClient("", transportDialTimeout)
+	transport := client.Transport.(*http.Transport)
+	if transport.Proxy != nil {
 		t.Fatal("agent WebSocket dialer inherited an environment proxy")
 	}
-	if dialer.HandshakeTimeout != transportDialTimeout || dialer.NetDialContext == nil {
+	if client.Timeout != transportDialTimeout || transport.DialContext == nil {
 		t.Fatal("agent WebSocket dialer is missing explicit network timeouts")
 	}
 }

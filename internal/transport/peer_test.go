@@ -6,6 +6,7 @@
 package transport
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -14,7 +15,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gorilla/websocket"
+	"github.com/coder/websocket"
+	"github.com/coder/websocket/wsjson"
 )
 
 // TestSlowPeerCannotBlockHealthyWrites saturates a real socket with an unread client.
@@ -23,8 +25,8 @@ func TestSlowPeerCannotBlockHealthyWrites(t *testing.T) {
 	var handlers sync.WaitGroup
 	accepted := make(chan *peer, 2)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		upgrader := websocket.Upgrader{}
-		conn, err := upgrader.Upgrade(w, r, nil)
+
+		conn, err := websocket.Accept(w, r, nil)
 		if err != nil {
 			return
 		}
@@ -45,18 +47,18 @@ func TestSlowPeerCannotBlockHealthyWrites(t *testing.T) {
 		handlers.Wait()
 	}()
 	url := "ws" + strings.TrimPrefix(server.URL, "http")
-	slow, _, err := websocket.DefaultDialer.Dial(url, nil)
+	slow, _, err := websocket.Dial(context.Background(), url, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer slow.Close()
+	defer slow.CloseNow()
 	slowPeer := <-accepted
 	peers = append(peers, slowPeer)
-	healthy, _, err := websocket.DefaultDialer.Dial(url, nil)
+	healthy, _, err := websocket.Dial(context.Background(), url, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer healthy.Close()
+	defer healthy.CloseNow()
 	healthyPeer := <-accepted
 	peers = append(peers, healthyPeer)
 	payload := strings.Repeat("x", 512<<10)
@@ -80,9 +82,10 @@ func TestSlowPeerCannotBlockHealthyWrites(t *testing.T) {
 	if err := healthyPeer.writeJSON("healthy"); err != nil {
 		t.Fatal(err)
 	}
-	_ = healthy.SetReadDeadline(time.Now().Add(time.Second))
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
 	var received string
-	if err := healthy.ReadJSON(&received); err != nil || received != "healthy" {
+	if err := wsjson.Read(ctx, healthy, &received); err != nil || received != "healthy" {
 		t.Fatalf("healthy peer stalled: %q %v", received, err)
 	}
 	for _, p := range peers {

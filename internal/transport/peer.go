@@ -6,13 +6,14 @@
 package transport
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"sync"
 	"sync/atomic"
 	"time"
 
-	"github.com/gorilla/websocket"
+	"github.com/coder/websocket"
 )
 
 const peerQueueBytes = 8 << 20
@@ -22,12 +23,11 @@ type peer struct {
 	connectionID string
 	conn         *websocket.Conn
 	queueMu      sync.Mutex
-	once         sync.Once
 	approval     sync.Once
 	done         chan struct{}
 	approved     chan struct{}
 	queue        chan []byte
-	rejections   chan string
+	rejecting    bool
 	handshake    *time.Timer
 	workers      sync.WaitGroup
 	queued       atomic.Int64
@@ -41,11 +41,8 @@ func (p *peer) start(budget *atomic.Int64, frames int, bytes int64) {
 	p.done = make(chan struct{})
 	p.approved = make(chan struct{})
 	p.queue = make(chan []byte, frames)
-	p.rejections = make(chan string, 1)
 	p.budget = budget
 	p.conn.SetReadLimit(maxMessageBytes)
-	_ = p.conn.SetReadDeadline(time.Now().Add(pongTimeout))
-	p.conn.SetPongHandler(func(string) error { return p.conn.SetReadDeadline(time.Now().Add(pongTimeout)) })
 	p.workers.Go(p.writeLoop)
 	p.workers.Go(p.keepalive)
 }
@@ -70,11 +67,17 @@ func (p *peer) close() {
 	p.workers.Wait()
 }
 
-// stop interrupts both reader and writer without waiting on the current worker.
+// stop schedules socket shutdown without waiting under a routing lock.
 func (p *peer) stop() {
 	p.queueMu.Lock()
 	defer p.queueMu.Unlock()
-	p.once.Do(func() { close(p.done); _ = p.conn.Close() })
+	select {
+	case <-p.done:
+		return
+	default:
+		close(p.done)
+		p.workers.Go(func() { _ = p.conn.CloseNow() })
+	}
 }
 
 // writeJSON queues bounded encoded data; a slow peer never blocks routing.
@@ -133,8 +136,9 @@ func (p *peer) writeLoop() {
 		case <-p.done:
 			return
 		case data := <-p.queue:
-			_ = p.conn.SetWriteDeadline(time.Now().Add(writeTimeout))
-			err := p.conn.WriteMessage(websocket.TextMessage, data)
+			ctx, cancel := context.WithTimeout(context.Background(), writeTimeout)
+			err := p.conn.Write(ctx, websocket.MessageText, data)
+			cancel()
 			p.release(int64(len(data)))
 			if err != nil {
 				p.stop()
@@ -144,20 +148,20 @@ func (p *peer) writeLoop() {
 	}
 }
 
-// keepalive only uses concurrency-safe control writes; reader configuration is fixed.
+// keepalive lets the message reader receive pongs while the ping is pending.
 func (p *peer) keepalive() {
-	ticker := time.NewTicker(pongTimeout / 3)
+	interval := pongTimeout / 3
+	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
 		select {
 		case <-p.done:
 			return
-		case reason := <-p.rejections:
-			_ = p.conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.ClosePolicyViolation, reason), time.Now().Add(time.Second))
-			p.stop()
-			return
 		case <-ticker.C:
-			if err := p.conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(writeTimeout)); err != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), pongTimeout-interval)
+			err := p.conn.Ping(ctx)
+			cancel()
+			if err != nil {
 				p.stop()
 				return
 			}
@@ -170,9 +174,19 @@ func (p *peer) reject(reason string) {
 	if reason == "" || len(reason) > 123 {
 		reason = "controller rejected agent session"
 	}
+	p.queueMu.Lock()
+	defer p.queueMu.Unlock()
 	select {
-	case p.rejections <- reason:
+	case <-p.done:
+		return
 	default:
-		p.stop()
 	}
+	if p.rejecting {
+		return
+	}
+	p.rejecting = true
+	p.workers.Go(func() {
+		_ = p.conn.Close(websocket.StatusPolicyViolation, reason)
+		p.stop()
+	})
 }

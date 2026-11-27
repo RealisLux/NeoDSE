@@ -14,7 +14,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -27,7 +26,8 @@ import (
 	"github.com/RealisLux/NeoDSE/internal/keyderivation"
 	"github.com/RealisLux/NeoDSE/internal/protocol"
 	"github.com/RealisLux/NeoDSE/internal/wire"
-	"github.com/gorilla/websocket"
+	"github.com/coder/websocket"
+	"github.com/coder/websocket/wsjson"
 )
 
 type routedFrame = wire.RoutedFrame
@@ -42,11 +42,12 @@ type controllerLink struct {
 }
 
 const (
-	controllerMaxMessageBytes = wire.MaxFrameBytes
-	controllerRetryMax        = time.Minute
-	controllerDialTimeout     = 10 * time.Second
-	controllerPongTimeout     = 45 * time.Second
-	stableTransportSession    = time.Minute
+	controllerMaxMessageBytes  = wire.MaxFrameBytes
+	controllerRetryMax         = time.Minute
+	controllerDialTimeout      = 10 * time.Second
+	controllerKeepaliveTimeout = 45 * time.Second
+	controllerWriteTimeout     = 15 * time.Second
+	stableTransportSession     = time.Minute
 	// A reconnecting agent may retain at most this many fresh hello nonces.
 	// Entries live until their timestamps leave the two-minute skew window;
 	// future timestamps can therefore retain capacity for four minutes.
@@ -91,17 +92,6 @@ func resetControllerBackoff(current, sessionDuration time.Duration, progressed b
 	return current
 }
 
-// newControllerDialer constructs the IPv4-only, proxy-independent transport dialer.
-func newControllerDialer(device string) websocket.Dialer {
-	return websocket.Dialer{
-		Proxy:            nil,
-		HandshakeTimeout: controllerDialTimeout,
-		NetDialContext: func(ctx context.Context, _, address string) (net.Conn, error) {
-			return (&net.Dialer{Timeout: controllerDialTimeout, KeepAlive: 30 * time.Second, Control: config.PlaintextSocketControl(device)}).DialContext(ctx, "tcp4", address)
-		},
-	}
-}
-
 // session authenticates one transport WebSocket and routes frames until it closes.
 func (l *controllerLink) session(ctx context.Context) error {
 	key, err := keyderivation.ParsePSK(l.psk)
@@ -119,20 +109,24 @@ func (l *controllerLink) session(ctx context.Context) error {
 	_, _ = mac.Write([]byte("neodse/transport/v1\x00" + ts + "\x00" + nonce))
 	header := http.Header{"Authorization": []string{"NeoDSE " + ts + ":" + hex.EncodeToString(mac.Sum(nil))}}
 	header.Set("X-NeoDSE-Nonce", nonce)
-	dialer := newControllerDialer(l.s.config.Server.WireGuardInterface)
-	ws, _, err := dialer.DialContext(ctx, u.String(), header)
+	var keepalive *time.Timer
+	opts := &websocket.DialOptions{
+		HTTPClient: config.PlaintextWebSocketClient(l.s.config.Server.WireGuardInterface, controllerDialTimeout),
+		HTTPHeader: header,
+		OnPingReceived: func(context.Context, []byte) bool {
+			keepalive.Reset(controllerKeepaliveTimeout)
+			return true
+		},
+	}
+	ws, _, err := websocket.Dial(ctx, u.String(), opts)
 	if err != nil {
 		return err
 	}
-	defer ws.Close()
-	stopClose := context.AfterFunc(ctx, func() { _ = ws.Close() })
-	defer stopClose()
-	_ = ws.SetReadDeadline(time.Now().Add(controllerPongTimeout))
-	ws.SetPongHandler(func(string) error { return ws.SetReadDeadline(time.Now().Add(controllerPongTimeout)) })
-	ws.SetPingHandler(func(data string) error {
-		_ = ws.SetReadDeadline(time.Now().Add(controllerPongTimeout))
-		return ws.WriteControl(websocket.PongMessage, []byte(data), time.Now().Add(5*time.Second))
-	})
+	defer ws.CloseNow()
+	readCtx, cancelRead := context.WithCancel(ctx)
+	defer cancelRead()
+	keepalive = time.AfterFunc(controllerKeepaliveTimeout, cancelRead)
+	defer keepalive.Stop()
 	ws.SetReadLimit(controllerMaxMessageBytes)
 	l.mu.Lock()
 	l.conn = ws
@@ -147,7 +141,7 @@ func (l *controllerLink) session(ctx context.Context) error {
 	defer func() {
 		cancel()
 		agentWorkers.stop()
-		_ = ws.Close()
+		_ = ws.CloseNow()
 		l.mu.Lock()
 		if l.conn == ws {
 			l.conn = nil
@@ -158,7 +152,7 @@ func (l *controllerLink) session(ctx context.Context) error {
 	}()
 	for {
 		var f routedFrame
-		if err := ws.ReadJSON(&f); err != nil {
+		if err := wsjson.Read(readCtx, ws, &f); err != nil {
 			return err
 		}
 		accepted, err := l.acceptRoute(f)
@@ -198,8 +192,9 @@ func (l *controllerLink) send(agentID, connectionID string, frame protocol.Frame
 	}
 	l.writeMu.Lock()
 	defer l.writeMu.Unlock()
-	_ = c.SetWriteDeadline(time.Now().Add(15 * time.Second))
-	return c.WriteJSON(routedFrame{Type: "to_agent", AgentID: agentID, ConnectionID: connectionID, Payload: payload})
+	ctx, cancel := context.WithTimeout(context.Background(), controllerWriteTimeout)
+	defer cancel()
+	return wsjson.Write(ctx, c, routedFrame{Type: "to_agent", AgentID: agentID, ConnectionID: connectionID, Payload: payload})
 }
 
 // disconnect asks the transport to terminate one compromised or inconsistent agent session.
@@ -212,8 +207,9 @@ func (l *controllerLink) disconnect(agentID, connectionID, reason string) error 
 	}
 	l.writeMu.Lock()
 	defer l.writeMu.Unlock()
-	_ = connection.SetWriteDeadline(time.Now().Add(15 * time.Second))
-	return connection.WriteJSON(routedFrame{Type: "disconnect", AgentID: agentID, ConnectionID: connectionID, Reason: reason})
+	ctx, cancel := context.WithTimeout(context.Background(), controllerWriteTimeout)
+	defer cancel()
+	return wsjson.Write(ctx, connection, routedFrame{Type: "disconnect", AgentID: agentID, ConnectionID: connectionID, Reason: reason})
 }
 
 // connected reports whether the controller currently owns a transport WebSocket.

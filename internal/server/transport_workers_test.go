@@ -20,7 +20,8 @@ import (
 
 	"github.com/RealisLux/NeoDSE/internal/keyderivation"
 	"github.com/RealisLux/NeoDSE/internal/protocol"
-	"github.com/gorilla/websocket"
+	"github.com/coder/websocket"
+	"github.com/coder/websocket/wsjson"
 )
 
 // TestRejectedIdentityChurnPreservesController checks historical identities cannot exhaust live capacity.
@@ -29,28 +30,29 @@ func TestRejectedIdentityChurnPreservesController(t *testing.T) {
 	log.SetOutput(io.Discard)
 	defer log.SetOutput(previousLog)
 	completed := make(chan error, 1)
-	upgrader := websocket.Upgrader{}
+
 	transport := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		connection, err := upgrader.Upgrade(w, r, nil)
+		connection, err := websocket.Accept(w, r, nil)
 		if err != nil {
 			completed <- err
 			return
 		}
-		defer connection.Close()
-		_ = connection.SetReadDeadline(time.Now().Add(20 * time.Second))
+		defer connection.CloseNow()
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
 		for index := range controllerMaxAgentWorkers + 1 {
 			id, connectionID := fmt.Sprintf("unprovisioned-%d", index), fmt.Sprintf("%032x", index+1)
 			for _, frame := range []routedFrame{
 				{Type: "connected", AgentID: id, ConnectionID: connectionID},
 				{Type: "from_agent", AgentID: id, ConnectionID: connectionID, Payload: []byte("{}")},
 			} {
-				if err := connection.WriteJSON(frame); err != nil {
+				if err := wsjson.Write(context.Background(), connection, frame); err != nil {
 					completed <- fmt.Errorf("identity %d: %w", index, err)
 					return
 				}
 			}
 			var response routedFrame
-			if err := connection.ReadJSON(&response); err != nil {
+			if err := wsjson.Read(ctx, connection, &response); err != nil {
 				completed <- fmt.Errorf("identity %d: %w", index, err)
 				return
 			}
@@ -58,7 +60,7 @@ func TestRejectedIdentityChurnPreservesController(t *testing.T) {
 				completed <- fmt.Errorf("wrong rejection for identity %d: %+v", index, response)
 				return
 			}
-			if err := connection.WriteJSON(routedFrame{Type: "disconnected", AgentID: id, ConnectionID: connectionID}); err != nil {
+			if err := wsjson.Write(context.Background(), connection, routedFrame{Type: "disconnected", AgentID: id, ConnectionID: connectionID}); err != nil {
 				completed <- err
 				return
 			}

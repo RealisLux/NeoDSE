@@ -7,6 +7,8 @@ package transport
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -16,7 +18,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gorilla/websocket"
+	"github.com/coder/websocket"
+	"github.com/coder/websocket/wsjson"
 )
 
 type handshakeFixture struct {
@@ -51,7 +54,7 @@ func newHandshakeFixtureFrom(t *testing.T, source string) *handshakeFixture {
 	t.Cleanup(s.stopPeers)
 	base := "ws" + strings.TrimPrefix(server.URL, "http")
 	request := signedControllerRequest(key, time.Now().UTC().Format(time.RFC3339), strings.Repeat("ab", 32))
-	controller, _, err := websocket.DefaultDialer.Dial(base+"/v1/controller", request.Header)
+	controller, _, err := websocket.Dial(context.Background(), base+"/v1/controller", &websocket.DialOptions{HTTPHeader: request.Header})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -62,7 +65,7 @@ func newHandshakeFixtureFrom(t *testing.T, source string) *handshakeFixture {
 		defer close(done)
 		for {
 			var frame routedFrame
-			if controller.ReadJSON(&frame) != nil {
+			if wsjson.Read(context.Background(), controller, &frame) != nil {
 				return
 			}
 			select {
@@ -72,20 +75,37 @@ func newHandshakeFixtureFrom(t *testing.T, source string) *handshakeFixture {
 			}
 		}
 	}()
-	t.Cleanup(func() { close(stop); _ = controller.Close(); <-done })
+	t.Cleanup(func() { close(stop); _ = controller.CloseNow(); <-done })
 	return fixture
 }
 
-// dial opens a small-buffer client so partial fragments reach the transport immediately.
+// dial opens an agent connection with the fixture's transport.
 func (fixture *handshakeFixture) dial(t *testing.T, id string) *websocket.Conn {
 	t.Helper()
-	dialer := websocket.Dialer{WriteBufferSize: 128}
-	connection, _, err := dialer.Dial(fixture.url+"/v1/agents/"+id, nil)
+	connection, _, err := websocket.Dial(t.Context(), fixture.url+"/v1/agents/"+id, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = connection.Close() })
+	t.Cleanup(func() { _ = connection.CloseNow() })
 	return connection
+}
+
+// startPartialHandshake sends an unfinished JSON string. Empty continuation
+// frames flush the client buffer while staying below the first-message limit.
+func startPartialHandshake(t *testing.T, conn *websocket.Conn) {
+	t.Helper()
+	writer, err := conn.Writer(t.Context(), websocket.MessageText)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := writer.Write([]byte(`"hello`)); err != nil {
+		t.Fatal(err)
+	}
+	for range 1024 {
+		if _, err := writer.Write(nil); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 // nextPayload waits for a routed application message while ignoring lifecycle notices.
@@ -109,11 +129,11 @@ func (fixture *handshakeFixture) nextPayload(t *testing.T, id string) routedFram
 func (fixture *handshakeFixture) approve(t *testing.T, id string, connection *websocket.Conn) {
 	t.Helper()
 	frame := fixture.nextPayload(t, id)
-	if err := fixture.controller.WriteJSON(routedFrame{Type: "to_agent", AgentID: id, ConnectionID: frame.ConnectionID, Payload: []byte("approved")}); err != nil {
+	if err := wsjson.Write(context.Background(), fixture.controller, routedFrame{Type: "to_agent", AgentID: id, ConnectionID: frame.ConnectionID, Payload: []byte("approved")}); err != nil {
 		t.Fatal(err)
 	}
 	var reply []byte
-	if err := connection.ReadJSON(&reply); err != nil || string(reply) != "approved" {
+	if err := wsjson.Read(context.Background(), connection, &reply); err != nil || string(reply) != "approved" {
 		t.Fatalf("controller approval failed: %q %v", reply, err)
 	}
 }
@@ -123,34 +143,23 @@ func (fixture *handshakeFixture) approve(t *testing.T, id string, connection *we
 func TestUnapprovedFramesCannotStarveActiveAgents(t *testing.T) {
 	fixture := newHandshakeFixture(t)
 	healthy := fixture.dial(t, "healthy")
-	if err := healthy.WriteJSON([]byte("hello")); err != nil {
+	if err := wsjson.Write(context.Background(), healthy, []byte("hello")); err != nil {
 		t.Fatal(err)
 	}
 	fixture.approve(t, "healthy", healthy)
 	clients := make([]*websocket.Conn, maxConcurrentHandshakes)
 	for index := range clients {
 		clients[index] = fixture.dial(t, fmt.Sprintf("partial-%02d", index))
-		writer, err := clients[index].NextWriter(websocket.TextMessage)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := writer.Write(append([]byte{'"'}, bytes.Repeat([]byte{'a'}, 1024)...)); err != nil {
-			t.Fatal(err)
-		}
+		startPartialHandshake(t, clients[index])
 		waitForHandshakeFrameCount(t, fixture.service, index+1)
 	}
 	overCapacity := fixture.dial(t, "over-capacity")
-	writer, err := overCapacity.NextWriter(websocket.TextMessage)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := writer.Write(append([]byte{'"'}, bytes.Repeat([]byte{'a'}, 1024)...)); err != nil {
-		t.Fatal(err)
-	}
-	_ = overCapacity.SetReadDeadline(time.Now().Add(agentFrameAdmissionWait + time.Second))
-	if _, _, err := overCapacity.ReadMessage(); err == nil {
+	startPartialHandshake(t, overCapacity)
+	ctx, cancel := context.WithTimeout(t.Context(), agentFrameAdmissionWait+time.Second)
+	defer cancel()
+	if _, _, err := overCapacity.Read(ctx); err == nil {
 		t.Fatal("over-capacity handshake remained connected")
-	} else if networkError, ok := err.(net.Error); ok && networkError.Timeout() {
+	} else if errors.Is(err, context.DeadlineExceeded) {
 		t.Fatal("over-capacity handshake did not release its connection promptly")
 	}
 	if got := len(fixture.service.helloSlots); got != maxConcurrentHandshakes {
@@ -159,7 +168,7 @@ func TestUnapprovedFramesCannotStarveActiveAgents(t *testing.T) {
 	if got := len(fixture.service.frameSlots); got != 0 {
 		t.Fatalf("unapproved partial frames consumed %d active slots", got)
 	}
-	if err := healthy.WriteJSON([]byte("healthy-status")); err != nil {
+	if err := wsjson.Write(context.Background(), healthy, []byte("healthy-status")); err != nil {
 		t.Fatal(err)
 	}
 	if got := fixture.nextPayload(t, "healthy"); string(got.Payload) != "healthy-status" {
@@ -168,10 +177,10 @@ func TestUnapprovedFramesCannotStarveActiveAgents(t *testing.T) {
 	// The controller can receive the queued status before its routing caller's
 	// deferred reservation release runs. Wait for that healthy frame to finish.
 	waitForAgentFrameCount(t, fixture.service, 0)
-	_ = clients[0].Close()
+	_ = clients[0].CloseNow()
 	waitForHandshakeFrameCount(t, fixture.service, maxConcurrentHandshakes-1)
 	recovered := fixture.dial(t, "recovered")
-	if err := recovered.WriteJSON([]byte("hello")); err != nil {
+	if err := wsjson.Write(context.Background(), recovered, []byte("hello")); err != nil {
 		t.Fatal(err)
 	}
 	fixture.approve(t, "recovered", recovered)
@@ -192,11 +201,12 @@ func TestHandshakeRejectsOversizedAndTrailingFrames(t *testing.T) {
 		t.Run(scenario.name, func(t *testing.T) {
 			fixture := newHandshakeFixture(t)
 			connection := fixture.dial(t, "oversized")
-			_ = connection.WriteMessage(websocket.TextMessage, []byte(scenario.frame))
-			_ = connection.SetReadDeadline(time.Now().Add(2 * time.Second))
-			if _, _, err := connection.ReadMessage(); err == nil {
+			_ = connection.Write(context.Background(), websocket.MessageText, []byte(scenario.frame))
+			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+			defer cancel()
+			if _, _, err := connection.Read(ctx); err == nil {
 				t.Fatal("invalid first frame remained connected")
-			} else if networkError, ok := err.(net.Error); ok && networkError.Timeout() {
+			} else if errors.Is(err, context.DeadlineExceeded) {
 				t.Fatal("invalid first frame was not rejected promptly")
 			}
 			for {
@@ -218,10 +228,10 @@ func TestHandshakeRejectsOversizedAndTrailingFrames(t *testing.T) {
 func TestPipelinedFrameWaitsForControllerApproval(t *testing.T) {
 	fixture := newHandshakeFixture(t)
 	connection := fixture.dial(t, "pipeline")
-	if err := connection.WriteJSON([]byte("hello")); err != nil {
+	if err := wsjson.Write(context.Background(), connection, []byte("hello")); err != nil {
 		t.Fatal(err)
 	}
-	if err := connection.WriteJSON(bytes.Repeat([]byte{'x'}, maxHandshakeMessageBytes)); err != nil {
+	if err := wsjson.Write(context.Background(), connection, bytes.Repeat([]byte{'x'}, maxHandshakeMessageBytes)); err != nil {
 		t.Fatal(err)
 	}
 	first := fixture.nextPayload(t, "pipeline")
@@ -238,7 +248,7 @@ func TestPipelinedFrameWaitsForControllerApproval(t *testing.T) {
 	if len(fixture.service.frameSlots) != 0 {
 		t.Fatal("pipelined message reserved active capacity before approval")
 	}
-	if err := fixture.controller.WriteJSON(routedFrame{Type: "to_agent", AgentID: first.AgentID, ConnectionID: first.ConnectionID, Payload: []byte("approved")}); err != nil {
+	if err := wsjson.Write(context.Background(), fixture.controller, routedFrame{Type: "to_agent", AgentID: first.AgentID, ConnectionID: first.ConnectionID, Payload: []byte("approved")}); err != nil {
 		t.Fatal(err)
 	}
 	if got := fixture.nextPayload(t, "pipeline"); len(got.Payload) != maxHandshakeMessageBytes {
@@ -251,7 +261,7 @@ func TestPipelinedFrameWaitsForControllerApproval(t *testing.T) {
 func TestUnapprovedPeerRetainsHandshakeDeadline(t *testing.T) {
 	fixture := newHandshakeFixture(t)
 	connection := fixture.dial(t, "unapproved")
-	if err := connection.WriteJSON([]byte("hello")); err != nil {
+	if err := wsjson.Write(context.Background(), connection, []byte("hello")); err != nil {
 		t.Fatal(err)
 	}
 	fixture.nextPayload(t, "unapproved")
@@ -261,10 +271,11 @@ func TestUnapprovedPeerRetainsHandshakeDeadline(t *testing.T) {
 	// Reset the actual production timer after the peer is fully registered.
 	// Waiting eleven seconds adds no evidence beyond exercising its callback.
 	peer.handshake.Reset(25 * time.Millisecond)
-	_ = connection.SetReadDeadline(time.Now().Add(time.Second))
-	if _, _, err := connection.ReadMessage(); err == nil {
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	if _, _, err := connection.Read(ctx); err == nil {
 		t.Fatal("unapproved peer survived its handshake deadline")
-	} else if networkError, ok := err.(net.Error); ok && networkError.Timeout() {
+	} else if errors.Is(err, context.DeadlineExceeded) {
 		t.Fatal("unapproved peer was not closed by its handshake timer")
 	}
 }
@@ -276,7 +287,7 @@ func TestControllerChangeReleasesUnapprovedPeer(t *testing.T) {
 		t.Run(change, func(t *testing.T) {
 			fixture := newHandshakeFixture(t)
 			connection := fixture.dial(t, "unapproved")
-			if err := connection.WriteJSON([]byte("hello")); err != nil {
+			if err := wsjson.Write(context.Background(), connection, []byte("hello")); err != nil {
 				t.Fatal(err)
 			}
 			fixture.nextPayload(t, "unapproved")
@@ -284,14 +295,14 @@ func TestControllerChangeReleasesUnapprovedPeer(t *testing.T) {
 			peer := fixture.service.agents["unapproved"]
 			fixture.service.mu.RUnlock()
 			if change == "disconnect" {
-				_ = fixture.controller.Close()
+				_ = fixture.controller.CloseNow()
 			} else {
 				request := signedControllerRequest(bytes.Repeat([]byte{0xab}, 32), time.Now().UTC().Format(time.RFC3339), strings.Repeat("cd", 32))
-				replacement, _, err := websocket.DefaultDialer.Dial(fixture.url+"/v1/controller", request.Header)
+				replacement, _, err := websocket.Dial(context.Background(), fixture.url+"/v1/controller", &websocket.DialOptions{HTTPHeader: request.Header})
 				if err != nil {
 					t.Fatal(err)
 				}
-				t.Cleanup(func() { _ = replacement.Close() })
+				t.Cleanup(func() { _ = replacement.CloseNow() })
 			}
 			select {
 			case <-peer.done:
@@ -320,8 +331,8 @@ func TestPendingConnectionsAreBoundedPerSource(t *testing.T) {
 	fixture := newHandshakeFixtureFrom(t, "10.99.0.7")
 	first := fixture.dial(t, "display-a")
 	fixture.dial(t, "display-b")
-	if connection, response, err := (&websocket.Dialer{}).Dial(fixture.url+"/v1/agents/display-c", nil); err == nil {
-		_ = connection.Close()
+	if connection, response, err := websocket.Dial(t.Context(), fixture.url+"/v1/agents/display-c", nil); err == nil {
+		_ = connection.CloseNow()
 		t.Fatal("a third pending connection from one source was admitted")
 	} else if response == nil || response.StatusCode != http.StatusTooManyRequests {
 		t.Fatalf("over-limit source response=%v error=%v", response, err)
@@ -341,7 +352,7 @@ func TestPendingConnectionsAreBoundedPerSource(t *testing.T) {
 			t.Fatal("controller was not told about the new connection")
 		}
 	}
-	if err := first.WriteJSON([]byte("hello")); err != nil {
+	if err := wsjson.Write(context.Background(), first, []byte("hello")); err != nil {
 		t.Fatal(err)
 	}
 	fixture.approve(t, "display-a", first)

@@ -19,20 +19,22 @@ import (
 	"testing"
 	"time"
 
+	"github.com/RealisLux/NeoDSE/internal/config"
 	"github.com/RealisLux/NeoDSE/internal/instruction"
 	"github.com/RealisLux/NeoDSE/internal/keyderivation"
 	"github.com/RealisLux/NeoDSE/internal/protocol"
-	"github.com/gorilla/websocket"
+	"github.com/coder/websocket"
+	"github.com/coder/websocket/wsjson"
 )
 
 // TestTransportDialerFailsClosedWhenWireGuardDisappears exercises the production dialer.
 func TestTransportDialerFailsClosedWhenWireGuardDisappears(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	dialer := newTransportDialer("neodse-missing")
-	conn, err := dialer.NetDialContext(ctx, "tcp4", "192.0.2.1:80")
+	client := config.PlaintextWebSocketClient("neodse-missing", transportDialTimeout)
+	conn, _, err := websocket.Dial(ctx, "ws://192.0.2.1", &websocket.DialOptions{HTTPClient: client})
 	if conn != nil {
-		conn.Close()
+		_ = conn.CloseNow()
 	}
 	if !errors.Is(err, syscall.ENODEV) {
 		t.Fatalf("missing WireGuard must prevent network dialing: %v", err)
@@ -53,29 +55,30 @@ func TestTransportReaderBoundsPendingWork(t *testing.T) {
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			fixture := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				upgrader := websocket.Upgrader{}
-				ws, err := upgrader.Upgrade(w, r, nil)
+
+				ws, err := websocket.Accept(w, r, nil)
 				if err != nil {
 					return
 				}
-				defer ws.Close()
+				defer ws.CloseNow()
 				for range scenario.accepted + 1 {
-					if err := ws.WriteJSON([]byte(raw)); err != nil {
+					if err := wsjson.Write(context.Background(), ws, []byte(raw)); err != nil {
 						return
 					}
 				}
 			}))
 			defer fixture.Close()
-			dialer := newTransportDialer("")
-			ws, _, err := dialer.Dial("ws"+strings.TrimPrefix(fixture.URL, "http"), nil)
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			ws, _, err := websocket.Dial(ctx, fixture.URL, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer ws.Close()
+			defer ws.CloseNow()
 			frames := make(chan inboundFrame, transportInboundFrames)
 			var queuedBytes atomic.Int64
 			queuedBytes.Store(scenario.queuedBytes)
-			err = readTransportFrames(ws, frames, &queuedBytes)
+			err = readTransportFrames(ctx, ws, frames, &queuedBytes)
 			if err == nil || !strings.Contains(err.Error(), scenario.reason) {
 				t.Fatalf("unbounded input returned %v", err)
 			}
@@ -106,13 +109,13 @@ func TestTransportKeepaliveDuringHardwareCommand(t *testing.T) {
 	pong := make(chan struct{})
 	serverErrors := make(chan error, 1)
 	fixture := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		upgrader := websocket.Upgrader{}
-		ws, err := upgrader.Upgrade(w, r, nil)
+
+		ws, err := websocket.Accept(w, r, nil)
 		if err != nil {
 			serverErrors <- err
 			return
 		}
-		defer ws.Close()
+		defer ws.CloseNow()
 		err = serveHardwareKeepaliveFixture(ws, agent, pong)
 		if err != nil {
 			serverErrors <- err
@@ -171,7 +174,7 @@ func TestTransportKeepaliveDuringHardwareCommand(t *testing.T) {
 // ordered operations plus a ping whose reply must arrive before hardware resumes.
 func serveHardwareKeepaliveFixture(ws *websocket.Conn, agent *Agent, pong chan<- struct{}) error {
 	var raw []byte
-	if err := ws.ReadJSON(&raw); err != nil {
+	if err := wsjson.Read(context.Background(), ws, &raw); err != nil {
 		return err
 	}
 	var frame protocol.Frame
@@ -225,20 +228,29 @@ func serveHardwareKeepaliveFixture(ws *websocket.Conn, agent *Agent, pong chan<-
 		if err != nil {
 			return err
 		}
-		if err := ws.WriteJSON(raw); err != nil {
+		if err := wsjson.Write(context.Background(), ws, raw); err != nil {
 			return err
 		}
 	}
-	var once sync.Once
-	ws.SetPongHandler(func(string) error { once.Do(func() { close(pong) }); return nil })
-	if err := ws.WriteControl(websocket.PingMessage, []byte("hardware-running"), time.Now().Add(time.Second)); err != nil {
+	readerDone := make(chan struct{})
+	go func() {
+		defer close(readerDone)
+		for {
+			if _, _, err := ws.Read(context.Background()); err != nil {
+				return
+			}
+		}
+	}()
+	defer func() { _ = ws.CloseNow(); <-readerDone }()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	err = ws.Ping(ctx)
+	cancel()
+	if err != nil {
 		return err
 	}
-	for {
-		if err := ws.ReadJSON(&raw); err != nil {
-			return nil
-		}
-	}
+	close(pong)
+	<-readerDone
+	return nil
 }
 
 // TestExpiredCommandIsReportedWithoutResettingSession reports an authentic
@@ -249,26 +261,26 @@ func TestExpiredCommandIsReportedWithoutResettingSession(t *testing.T) {
 	agent.displayController = func(instruction.DisplayOperation) error { executed = true; return nil }
 	frames := make(chan protocol.Frame, 4)
 	fixture := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		ws, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+		ws, err := websocket.Accept(w, r, nil)
 		if err != nil {
 			return
 		}
-		defer ws.Close()
+		defer ws.CloseNow()
 		for {
 			var raw []byte
 			var frame protocol.Frame
-			if ws.ReadJSON(&raw) != nil || protocol.Decode(raw, &frame) != nil {
+			if wsjson.Read(context.Background(), ws, &raw) != nil || protocol.Decode(raw, &frame) != nil {
 				return
 			}
 			frames <- frame
 		}
 	}))
 	defer fixture.Close()
-	ws, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(fixture.URL, "http"), nil)
+	ws, _, err := websocket.Dial(context.Background(), "ws"+strings.TrimPrefix(fixture.URL, "http"), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer ws.Close()
+	defer ws.CloseNow()
 	agent.connection = &agentConnection{ws: ws}
 
 	now := time.Now().UTC()

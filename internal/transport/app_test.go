@@ -10,6 +10,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -20,7 +21,8 @@ import (
 	"github.com/RealisLux/NeoDSE/internal/identity"
 	"github.com/RealisLux/NeoDSE/internal/keyderivation"
 	"github.com/RealisLux/NeoDSE/internal/replay"
-	"github.com/gorilla/websocket"
+	"github.com/coder/websocket"
+	"github.com/coder/websocket/wsjson"
 )
 
 // TestTransportRejectsPositionalArguments prevents misplaced flags from being
@@ -205,32 +207,34 @@ func TestTransportRoutesOpaqueFramesAndDisconnects(t *testing.T) {
 	mux.HandleFunc("GET /v1/agents/{agentId}", service.handleAgent)
 	httpServer := httptest.NewServer(mux)
 	t.Cleanup(httpServer.Close)
+	t.Cleanup(service.stopPeers)
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
 	websocketBase := "ws" + strings.TrimPrefix(httpServer.URL, "http")
 
 	timestamp := time.Now().UTC().Format(time.RFC3339)
 	nonce := strings.Repeat("ab", 32)
 	signed := signedControllerRequest(key, timestamp, nonce)
-	controller, response, err := websocket.DefaultDialer.Dial(websocketBase+"/v1/controller", signed.Header)
+	controller, response, err := websocket.Dial(context.Background(), websocketBase+"/v1/controller", &websocket.DialOptions{HTTPHeader: signed.Header})
 	if err != nil {
 		if response != nil {
 			t.Fatalf("controller dial: %v status=%d", err, response.StatusCode)
 		}
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = controller.Close() })
+	t.Cleanup(func() { _ = controller.CloseNow() })
 	waitForControllerRegistration(t, service)
 
-	agent, response, err := websocket.DefaultDialer.Dial(websocketBase+"/v1/agents/display-01", nil)
+	agent, response, err := websocket.Dial(context.Background(), websocketBase+"/v1/agents/display-01", nil)
 	if err != nil {
 		if response != nil {
 			t.Fatalf("agent dial: %v status=%d", err, response.StatusCode)
 		}
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = agent.Close() })
-	_ = controller.SetReadDeadline(time.Now().Add(2 * time.Second))
+	t.Cleanup(func() { _ = agent.CloseNow() })
 	var connected routedFrame
-	if err := controller.ReadJSON(&connected); err != nil {
+	if err := wsjson.Read(ctx, controller, &connected); err != nil {
 		t.Fatal(err)
 	}
 	if connected.Type != "connected" || connected.AgentID != "display-01" {
@@ -238,11 +242,11 @@ func TestTransportRoutesOpaqueFramesAndDisconnects(t *testing.T) {
 	}
 
 	agentPayload := []byte(`{"type":"hello"}`)
-	if err := agent.WriteJSON(agentPayload); err != nil {
+	if err := wsjson.Write(context.Background(), agent, agentPayload); err != nil {
 		t.Fatal(err)
 	}
 	var fromAgent routedFrame
-	if err := controller.ReadJSON(&fromAgent); err != nil {
+	if err := wsjson.Read(ctx, controller, &fromAgent); err != nil {
 		t.Fatal(err)
 	}
 	if fromAgent.Type != "from_agent" || fromAgent.AgentID != "display-01" || string(fromAgent.Payload) != string(agentPayload) {
@@ -253,40 +257,38 @@ func TestTransportRoutesOpaqueFramesAndDisconnects(t *testing.T) {
 	}
 
 	controllerPayload := []byte(`{"type":"welcome"}`)
-	if err := controller.WriteJSON(routedFrame{Type: "to_agent", AgentID: "display-01", ConnectionID: connected.ConnectionID, Payload: controllerPayload}); err != nil {
+	if err := wsjson.Write(context.Background(), controller, routedFrame{Type: "to_agent", AgentID: "display-01", ConnectionID: connected.ConnectionID, Payload: controllerPayload}); err != nil {
 		t.Fatal(err)
 	}
-	_ = agent.SetReadDeadline(time.Now().Add(2 * time.Second))
 	var delivered []byte
-	if err := agent.ReadJSON(&delivered); err != nil {
+	if err := wsjson.Read(ctx, agent, &delivered); err != nil {
 		t.Fatal(err)
 	}
 	if string(delivered) != string(controllerPayload) {
 		t.Fatalf("agent payload = %q, want %q", delivered, controllerPayload)
 	}
 
-	if err := controller.WriteJSON(routedFrame{Type: "disconnect", AgentID: "display-01", ConnectionID: connected.ConnectionID}); err != nil {
+	if err := wsjson.Write(context.Background(), controller, routedFrame{Type: "disconnect", AgentID: "display-01", ConnectionID: connected.ConnectionID}); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := agent.ReadMessage(); err == nil {
-		t.Fatal("agent connection remained open after controller disconnect")
-	} else if closeError, ok := err.(*websocket.CloseError); !ok || closeError.Code != websocket.ClosePolicyViolation || closeError.Text != "controller rejected agent session" {
+	var closeError websocket.CloseError
+	if _, _, err := agent.Read(ctx); !errors.As(err, &closeError) || closeError.Code != websocket.StatusPolicyViolation || closeError.Reason != "controller rejected agent session" {
 		t.Fatalf("agent close = %v, want policy rejection with reason", err)
 	}
 	var disconnected routedFrame
-	if err := controller.ReadJSON(&disconnected); err != nil {
+	if err := wsjson.Read(ctx, controller, &disconnected); err != nil {
 		t.Fatal(err)
 	}
 	if disconnected.Type != "disconnected" || disconnected.ConnectionID != connected.ConnectionID {
 		t.Fatal("disconnect notice lost connection identity")
 	}
-	replacement, _, err := websocket.DefaultDialer.Dial(websocketBase+"/v1/agents/display-01", nil)
+	replacement, _, err := websocket.Dial(context.Background(), websocketBase+"/v1/agents/display-01", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer replacement.Close()
+	defer replacement.CloseNow()
 	var reconnected routedFrame
-	if err := controller.ReadJSON(&reconnected); err != nil {
+	if err := wsjson.Read(ctx, controller, &reconnected); err != nil {
 		t.Fatal(err)
 	}
 	if reconnected.Type != "connected" || reconnected.ConnectionID == "" || reconnected.ConnectionID == connected.ConnectionID {
@@ -296,16 +298,15 @@ func TestTransportRoutesOpaqueFramesAndDisconnects(t *testing.T) {
 	// reaching or closing the replacement. No timing-based absence check is needed.
 	for _, oldID := range []string{connected.ConnectionID, ""} {
 		for _, kind := range []string{"to_agent", "disconnect"} {
-			if err := controller.WriteJSON(routedFrame{Type: kind, AgentID: "display-01", ConnectionID: oldID, Payload: []byte("stale")}); err != nil {
+			if err := wsjson.Write(context.Background(), controller, routedFrame{Type: kind, AgentID: "display-01", ConnectionID: oldID, Payload: []byte("stale")}); err != nil {
 				t.Fatal(err)
 			}
 		}
 	}
-	if err := controller.WriteJSON(routedFrame{Type: "to_agent", AgentID: "display-01", ConnectionID: reconnected.ConnectionID, Payload: []byte("current")}); err != nil {
+	if err := wsjson.Write(context.Background(), controller, routedFrame{Type: "to_agent", AgentID: "display-01", ConnectionID: reconnected.ConnectionID, Payload: []byte("current")}); err != nil {
 		t.Fatal(err)
 	}
-	_ = replacement.SetReadDeadline(time.Now().Add(2 * time.Second))
-	if err := replacement.ReadJSON(&delivered); err != nil || string(delivered) != "current" {
+	if err := wsjson.Read(ctx, replacement, &delivered); err != nil || string(delivered) != "current" {
 		t.Fatalf("stale routing affected replacement: payload=%q error=%v", delivered, err)
 	}
 }
@@ -349,37 +350,60 @@ func TestControllerDisconnectResetsAgents(t *testing.T) {
 	mux.HandleFunc("GET /v1/agents/{agentId}", service.handleAgent)
 	httpServer := httptest.NewServer(mux)
 	t.Cleanup(httpServer.Close)
+	t.Cleanup(service.stopPeers)
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
 	websocketBase := "ws" + strings.TrimPrefix(httpServer.URL, "http")
 
 	controllerRequest := signedControllerRequest(key, time.Now().UTC().Format(time.RFC3339), strings.Repeat("cd", 32))
-	controller, _, err := websocket.DefaultDialer.Dial(websocketBase+"/v1/controller", controllerRequest.Header)
+	controller, _, err := websocket.Dial(context.Background(), websocketBase+"/v1/controller", &websocket.DialOptions{HTTPHeader: controllerRequest.Header})
 	if err != nil {
 		t.Fatalf("dial controller: %v", err)
 	}
-	t.Cleanup(func() { _ = controller.Close() })
+	t.Cleanup(func() { _ = controller.CloseNow() })
 	waitForControllerRegistration(t, service)
-	agent, _, err := websocket.DefaultDialer.Dial(websocketBase+"/v1/agents/display-01", nil)
+	agent, _, err := websocket.Dial(context.Background(), websocketBase+"/v1/agents/display-01", nil)
 	if err != nil {
 		t.Fatalf("dial agent: %v", err)
 	}
-	t.Cleanup(func() { _ = agent.Close() })
+	t.Cleanup(func() { _ = agent.CloseNow() })
 
-	_ = controller.SetReadDeadline(time.Now().Add(2 * time.Second))
 	var connected routedFrame
-	if err := controller.ReadJSON(&connected); err != nil {
+	if err := wsjson.Read(ctx, controller, &connected); err != nil {
 		t.Fatalf("read agent connection notification: %v", err)
 	}
 	if connected.Type != "connected" || connected.AgentID != "display-01" || connected.ConnectionID == "" {
 		t.Fatalf("unexpected agent connection notification: %+v", connected)
 	}
-	if err := controller.Close(); err != nil {
+	if err := controller.CloseNow(); err != nil {
 		t.Fatalf("close controller: %v", err)
 	}
-	_ = agent.SetReadDeadline(time.Now().Add(2 * time.Second))
-	if _, _, err := agent.ReadMessage(); err == nil {
+	if _, _, err := agent.Read(ctx); err == nil {
 		t.Fatal("agent connection remained open after controller disconnect")
-	} else if _, ok := err.(*websocket.CloseError); !ok {
-		t.Fatalf("agent read failed without a WebSocket close: %v", err)
+	} else if errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("agent connection was not closed promptly: %v", err)
+	}
+}
+
+func TestTransportRejectsSameOriginUpgrade(t *testing.T) {
+	key := []byte("0123456789abcdef0123456789abcdef")
+	service := newService(key)
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /v1/controller", service.handleController)
+	mux.HandleFunc("GET /v1/agents/{agentId}", service.handleAgent)
+	server := httptest.NewServer(mux)
+	t.Cleanup(server.Close)
+	t.Cleanup(service.stopPeers)
+	header := signedControllerRequest(key, time.Now().UTC().Format(time.RFC3339), strings.Repeat("cd", 32)).Header
+	header.Set("Origin", server.URL)
+	for _, path := range []string{"/v1/controller", "/v1/agents/display-01"} {
+		conn, response, err := websocket.Dial(t.Context(), server.URL+path, &websocket.DialOptions{HTTPHeader: header})
+		if conn != nil {
+			_ = conn.CloseNow()
+		}
+		if err == nil || response == nil || response.StatusCode != http.StatusForbidden {
+			t.Fatalf("%s accepted a same-origin upgrade: response=%v error=%v", path, response, err)
+		}
 	}
 }
 
