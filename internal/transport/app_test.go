@@ -83,6 +83,34 @@ func TestReserveAgentDoesNotDisplaceLiveIdentity(t *testing.T) {
 	}
 }
 
+func TestDuplicateAgentReleasesHandlerBeforeCloseAcknowledgement(t *testing.T) {
+	s := newService(nil)
+	s.agents["display-01"] = &peer{}
+	released := make(chan struct{})
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /v1/agents/{agentId}", func(w http.ResponseWriter, r *http.Request) {
+		s.handleAgent(w, r)
+		close(released)
+	})
+	server := httptest.NewServer(mux)
+	t.Cleanup(server.Close)
+	t.Cleanup(s.stopPeers)
+	conn, _, err := websocket.Dial(t.Context(), server.URL+"/v1/agents/display-01", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.CloseNow() })
+	select {
+	case <-released:
+	case <-time.After(policyCloseTimeout + 2*time.Second):
+		t.Fatal("admission rejection retained its handler")
+	}
+	var closeError websocket.CloseError
+	if _, _, err := conn.Read(t.Context()); !errors.As(err, &closeError) || closeError.Code != websocket.StatusPolicyViolation || closeError.Reason != "agent connection unavailable" {
+		t.Fatalf("admission rejection: %v", err)
+	}
+}
+
 // TestControllerAuthorization verifies controller authorization.
 func TestControllerAuthorization(t *testing.T) {
 	key := []byte("0123456789abcdef0123456789abcdef")

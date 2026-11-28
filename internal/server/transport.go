@@ -26,8 +26,8 @@ import (
 	"github.com/RealisLux/NeoDSE/internal/keyderivation"
 	"github.com/RealisLux/NeoDSE/internal/protocol"
 	"github.com/RealisLux/NeoDSE/internal/wire"
+	"github.com/RealisLux/NeoDSE/internal/wsconn"
 	"github.com/coder/websocket"
-	"github.com/coder/websocket/wsjson"
 )
 
 type routedFrame = wire.RoutedFrame
@@ -150,9 +150,10 @@ func (l *controllerLink) session(ctx context.Context) error {
 		l.s.clearSessions()
 		group.Wait()
 	}()
+	var reader wsconn.JSONReader
 	for {
 		var f routedFrame
-		if err := wsjson.Read(readCtx, ws, &f); err != nil {
+		if err := reader.Read(readCtx, ws, &f); err != nil {
 			return err
 		}
 		accepted, err := l.acceptRoute(f)
@@ -194,7 +195,7 @@ func (l *controllerLink) send(agentID, connectionID string, frame protocol.Frame
 	defer l.writeMu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), controllerWriteTimeout)
 	defer cancel()
-	return wsjson.Write(ctx, c, routedFrame{Type: "to_agent", AgentID: agentID, ConnectionID: connectionID, Payload: payload})
+	return wsconn.WriteJSON(ctx, c, routedFrame{Type: "to_agent", AgentID: agentID, ConnectionID: connectionID, Payload: payload})
 }
 
 // disconnect asks the transport to terminate one compromised or inconsistent agent session.
@@ -209,7 +210,7 @@ func (l *controllerLink) disconnect(agentID, connectionID, reason string) error 
 	defer l.writeMu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), controllerWriteTimeout)
 	defer cancel()
-	return wsjson.Write(ctx, connection, routedFrame{Type: "disconnect", AgentID: agentID, ConnectionID: connectionID, Reason: reason})
+	return wsconn.WriteJSON(ctx, connection, routedFrame{Type: "disconnect", AgentID: agentID, ConnectionID: connectionID, Reason: reason})
 }
 
 // connected reports whether the controller currently owns a transport WebSocket.

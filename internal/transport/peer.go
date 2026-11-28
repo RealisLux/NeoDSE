@@ -9,19 +9,23 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/RealisLux/NeoDSE/internal/wsconn"
 	"github.com/coder/websocket"
 )
 
 const peerQueueBytes = 8 << 20
 const serviceQueueBytes = 64 << 20
+const policyCloseTimeout = time.Second
 
 type peer struct {
 	connectionID string
 	conn         *websocket.Conn
+	socket       net.Conn
 	queueMu      sync.Mutex
 	approval     sync.Once
 	done         chan struct{}
@@ -76,7 +80,10 @@ func (p *peer) stop() {
 		return
 	default:
 		close(p.done)
-		p.workers.Go(func() { _ = p.conn.CloseNow() })
+		p.workers.Go(func() {
+			_ = p.socket.Close()
+			_ = p.conn.CloseNow()
+		})
 	}
 }
 
@@ -137,7 +144,7 @@ func (p *peer) writeLoop() {
 			return
 		case data := <-p.queue:
 			ctx, cancel := context.WithTimeout(context.Background(), writeTimeout)
-			err := p.conn.Write(ctx, websocket.MessageText, data)
+			err := wsconn.WriteText(ctx, p.conn, data)
 			cancel()
 			p.release(int64(len(data)))
 			if err != nil {
@@ -158,10 +165,7 @@ func (p *peer) keepalive() {
 		case <-p.done:
 			return
 		case <-ticker.C:
-			ctx, cancel := context.WithTimeout(context.Background(), pongTimeout-interval)
-			err := p.conn.Ping(ctx)
-			cancel()
-			if err != nil {
+			if err := wsconn.Ping(context.Background(), p.conn, pongTimeout-interval); err != nil {
 				p.stop()
 				return
 			}
@@ -186,7 +190,17 @@ func (p *peer) reject(reason string) {
 	}
 	p.rejecting = true
 	p.workers.Go(func() {
-		_ = p.conn.Close(websocket.StatusPolicyViolation, reason)
+		p.closePolicy(reason)
 		p.stop()
 	})
+}
+
+// closePolicy bounds both the close notification and the peer's acknowledgement,
+// including reads performed internally while the WebSocket drains a message.
+func (p *peer) closePolicy(reason string) {
+	if err := p.socket.SetDeadline(time.Now().Add(policyCloseTimeout)); err != nil {
+		p.stop()
+		return
+	}
+	_ = p.conn.Close(websocket.StatusPolicyViolation, reason)
 }

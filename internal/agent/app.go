@@ -26,8 +26,8 @@ import (
 	"github.com/RealisLux/NeoDSE/internal/protocol"
 	"github.com/RealisLux/NeoDSE/internal/replay"
 	"github.com/RealisLux/NeoDSE/internal/wire"
+	"github.com/RealisLux/NeoDSE/internal/wsconn"
 	"github.com/coder/websocket"
-	"github.com/coder/websocket/wsjson"
 )
 
 const (
@@ -201,9 +201,10 @@ type inboundFrame struct {
 // readTransportFrames keeps processing WebSocket control traffic while ordered
 // command execution waits on hardware or the UI. Saturation ends the connection.
 func readTransportFrames(ctx context.Context, ws *websocket.Conn, frames chan<- inboundFrame, queuedBytes *atomic.Int64) error {
+	var reader wsconn.JSONReader
 	for {
 		var raw []byte
-		if err := wsjson.Read(ctx, ws, &raw); err != nil {
+		if err := reader.Read(ctx, ws, &raw); err != nil {
 			return err
 		}
 		var frame protocol.Frame

@@ -8,6 +8,7 @@
 package transport
 
 import (
+	"bufio"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -33,8 +34,8 @@ import (
 	"github.com/RealisLux/NeoDSE/internal/replay"
 	"github.com/RealisLux/NeoDSE/internal/strictjson"
 	"github.com/RealisLux/NeoDSE/internal/wire"
+	"github.com/RealisLux/NeoDSE/internal/wsconn"
 	"github.com/coder/websocket"
-	"github.com/coder/websocket/wsjson"
 )
 
 const (
@@ -193,14 +194,32 @@ func Run(ctx context.Context, args []string, _ string) error {
 	return err
 }
 
+// peerUpgrade retains the admitted TCP socket so shutdown can interrupt a
+// WebSocket close handshake and return the listener's connection reservation.
+type peerUpgrade struct {
+	http.ResponseWriter
+	socket net.Conn
+}
+
+func (w *peerUpgrade) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	conn, rw, err := http.NewResponseController(w.ResponseWriter).Hijack()
+	w.socket = conn
+	return conn, rw, err
+}
+
 // acceptPeer keeps the private control channel unavailable to browser origins,
 // including origins that match the transport's host.
-func acceptPeer(w http.ResponseWriter, r *http.Request) (*websocket.Conn, error) {
+func acceptPeer(w http.ResponseWriter, r *http.Request) (*peer, error) {
 	if r.Header.Get("Origin") != "" {
 		http.Error(w, "origin not allowed", http.StatusForbidden)
 		return nil, errors.New("origin not allowed")
 	}
-	return websocket.Accept(w, r, nil)
+	upgrade := &peerUpgrade{ResponseWriter: w}
+	conn, err := websocket.Accept(upgrade, r, nil)
+	if err != nil {
+		return nil, err
+	}
+	return &peer{conn: conn, socket: upgrade.socket}, nil
 }
 
 // handleController authenticates the sole controller and routes opaque agent envelopes.
@@ -209,11 +228,10 @@ func (s *service) handleController(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
-	c, err := acceptPeer(w, r)
+	p, err := acceptPeer(w, r)
 	if err != nil {
 		return
 	}
-	p := &peer{conn: c}
 	p.start(&s.queueBudget, 1024, serviceQueueBytes)
 	if !s.trackPeer(p) {
 		p.close()
@@ -247,9 +265,10 @@ func (s *service) handleController(w http.ResponseWriter, r *http.Request) {
 			agent.stop()
 		}
 	}()
+	var reader wsconn.JSONReader
 	for {
 		var frame routedFrame
-		if err := wsjson.Read(context.Background(), c, &frame); err != nil {
+		if err := reader.Read(context.Background(), p.conn, &frame); err != nil {
 			return
 		}
 		if !s.routeControllerFrame(p, frame) {
@@ -304,11 +323,11 @@ func (s *service) handleAgent(w http.ResponseWriter, r *http.Request) {
 	}
 	releasePending := sync.OnceFunc(func() { s.releasePendingSource(source) })
 	defer releasePending()
-	c, err := acceptPeer(w, r)
+	p, err := acceptPeer(w, r)
 	if err != nil {
 		return
 	}
-	p := &peer{conn: c, connectionID: identity.RandomHex(16)}
+	p.connectionID = identity.RandomHex(16)
 	p.start(&s.queueBudget, 32, peerQueueBytes)
 	p.handshake = time.AfterFunc(10*time.Second, p.stop)
 	if !s.trackPeer(p) {
@@ -318,7 +337,7 @@ func (s *service) handleAgent(w http.ResponseWriter, r *http.Request) {
 	defer s.releasePeer(p)
 	controller, admitted := s.reserveAgent(id, p)
 	if !admitted {
-		_ = c.Close(websocket.StatusPolicyViolation, "agent connection unavailable")
+		p.closePolicy("agent connection unavailable")
 		return
 	}
 
@@ -353,8 +372,8 @@ func (s *service) handleAgent(w http.ResponseWriter, r *http.Request) {
 	// Unapproved peers get one small message and a separate decoder budget.
 	// Do not enter the active pool until the trusted controller replies: a
 	// pipelined second frame must not reserve active capacity before approval.
-	c.SetReadLimit(maxHandshakeMessageBytes)
-	if !s.readFrame(context.Background(), c, s.helloSlots, route) {
+	p.conn.SetReadLimit(maxHandshakeMessageBytes)
+	if !s.readFrame(context.Background(), p.conn, s.helloSlots, route) {
 		return
 	}
 	select {
@@ -363,8 +382,8 @@ func (s *service) handleAgent(w http.ResponseWriter, r *http.Request) {
 	case <-p.done:
 		return
 	}
-	c.SetReadLimit(maxMessageBytes)
-	for s.readFrame(context.Background(), c, s.frameSlots, route) {
+	p.conn.SetReadLimit(maxMessageBytes)
+	for s.readFrame(context.Background(), p.conn, s.frameSlots, route) {
 	}
 }
 

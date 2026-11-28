@@ -26,11 +26,10 @@ func TestSlowPeerCannotBlockHealthyWrites(t *testing.T) {
 	accepted := make(chan *peer, 2)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 
-		conn, err := websocket.Accept(w, r, nil)
+		p, err := acceptPeer(w, r)
 		if err != nil {
 			return
 		}
-		p := &peer{conn: conn}
 		p.start(&budget, 32, peerQueueBytes)
 		handlers.Add(1)
 		defer handlers.Done()

@@ -177,6 +177,8 @@ reply before admitting that connection to the active receive pool. Unapproved
 partial or pipelined frames cannot consume active receive slots; the ten-second
 handshake deadline closes unapproved peers. At most two unapproved connections
 per source address wait at once, so one host cannot fill the handshake pool.
+Rejected peers have one second to acknowledge the WebSocket close. Shutdown
+can interrupt that wait and release the underlying TCP connection immediately.
 
 Each connection accepts one hello. The controller retains at most 128 hello
 nonces per agent and 8192 overall, until each nonce's timestamp leaves the
@@ -194,6 +196,9 @@ Slow agents cannot block routing:
   hardware/UI waits cannot delay keepalive replies. Its inbound queue allows
   128 frames and 8 MiB of encoded messages. Saturation closes the session and
   requires fresh authenticated reconciliation.
+- Large outbound messages use 16 KiB WebSocket fragments so a pong can pass
+  during a display transfer. Keepalive retries share one deadline while an
+  application write holds the connection's writer.
 - Controller queues belong to individual agent connections. Disconnecting frees
   buffered bytes immediately. Active handlers count toward the 4096-worker and
   shared 64 MiB inbound payload limits until they finish. A replacement session

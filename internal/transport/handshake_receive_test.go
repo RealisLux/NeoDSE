@@ -223,6 +223,31 @@ func TestHandshakeRejectsOversizedAndTrailingFrames(t *testing.T) {
 	}
 }
 
+func TestControllerRejectionReleasesAgentBeforeCloseAcknowledgement(t *testing.T) {
+	fixture := newHandshakeFixture(t)
+	agent := fixture.dial(t, "display")
+	if err := wsjson.Write(t.Context(), agent, []byte("hello")); err != nil {
+		t.Fatal(err)
+	}
+	hello := fixture.nextPayload(t, "display")
+	reject := routedFrame{Type: "disconnect", AgentID: "display", ConnectionID: hello.ConnectionID, Reason: "session expired"}
+	if err := wsjson.Write(t.Context(), fixture.controller, reject); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case frame := <-fixture.frames:
+		if frame.Type != "disconnected" || frame.ConnectionID != hello.ConnectionID {
+			t.Fatalf("unexpected rejection notice: %+v", frame)
+		}
+	case <-time.After(policyCloseTimeout + 2*time.Second):
+		t.Fatal("controller rejection retained the agent identity")
+	}
+	var closeError websocket.CloseError
+	if _, _, err := agent.Read(t.Context()); !errors.As(err, &closeError) || closeError.Code != websocket.StatusPolicyViolation || closeError.Reason != reject.Reason {
+		t.Fatalf("controller rejection: %v", err)
+	}
+}
+
 // TestPipelinedFrameWaitsForControllerApproval prevents read-ahead from
 // reserving active capacity before a controller accepts the first message.
 func TestPipelinedFrameWaitsForControllerApproval(t *testing.T) {

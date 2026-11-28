@@ -14,7 +14,7 @@ import (
 
 	"github.com/RealisLux/NeoDSE/internal/keyderivation"
 	"github.com/RealisLux/NeoDSE/internal/protocol"
-	"github.com/coder/websocket/wsjson"
+	"github.com/RealisLux/NeoDSE/internal/wsconn"
 )
 
 const cecStatusPollInterval = time.Minute
@@ -52,9 +52,7 @@ func (a *Agent) sendTransportPing(ctx context.Context) error {
 	if conn == nil {
 		return os.ErrNotExist
 	}
-	ctx, cancel := context.WithTimeout(ctx, transportPongTimeout-transportPingInterval)
-	defer cancel()
-	err := conn.ws.Ping(ctx)
+	err := wsconn.Ping(ctx, conn.ws, transportPongTimeout-transportPingInterval)
 	if err != nil {
 		_ = conn.ws.CloseNow()
 	}
@@ -184,7 +182,7 @@ func (a *Agent) send(kind string, value any) error {
 	defer conn.writeMu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), transportWriteTimeout)
 	defer cancel()
-	err = wsjson.Write(ctx, conn.ws, frame)
+	err = wsconn.WriteJSON(ctx, conn.ws, frame)
 	if err != nil {
 		_ = conn.ws.CloseNow()
 	}
