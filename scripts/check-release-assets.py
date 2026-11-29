@@ -27,8 +27,8 @@ def package_names(version):
     return sorted(names)
 
 
-def verify_published_assets(document, version):
-    """Reject missing, duplicate or unexpected assets on a resumed GitHub draft."""
+def verify_published_assets(document, version, directory):
+    """Compare the complete draft release to the verified local files."""
     assets = document.get("assets") if isinstance(document, dict) else None
     if (not isinstance(assets, list)
             or any(not isinstance(asset, dict) or not isinstance(asset.get("name"), str)
@@ -39,6 +39,10 @@ def verify_published_assets(document, version):
     names = [asset["name"] for asset in assets]
     if len(names) != len(expected) or set(names) != expected:
         raise ValueError("GitHub release assets differ from the expected packages and checksums")
+    for asset in assets:
+        name = asset["name"]
+        if asset.get("digest") != f"sha256:{digest(directory / name)}":
+            raise ValueError(f"Uploaded GitHub release checksum differs: {name}")
     print(f"Verified all {len(expected)} uploaded GitHub release assets")
 
 
@@ -184,7 +188,7 @@ def verify_directory(directory, manifest, version):
         raise ValueError("Release assets must be regular files without symbolic links")
     if {path.name for path in contents} != expected | ({manifest_name} if manifest else set()):
         raise ValueError("Release assets differ from the supported ten-package matrix")
-    hashes = {name: digest(directory / name) for name in expected}
+    hashes = {name: digest(directory / name) for name in (published if manifest else packages)}
     for package in packages:
         verify_checksums(directory / f"{package}.sha256", {package}, hashes)
         verify_evidence(directory, package, hashes[package])
@@ -210,20 +214,20 @@ def main():
     parser.add_argument("--version", required=True, type=release_version, help="application version, without the v tag prefix")
     parser.add_argument("--manifest", action="store_true", help="require SHA256SUMS covering only published packages and checksums")
     parser.add_argument("--list-packages", action="store_true")
-    parser.add_argument("--published-assets", action="store_true", help="validate GitHub release assets JSON from standard input")
+    parser.add_argument("--published-assets", action="store_true", help="compare GitHub release assets JSON from standard input with the local files")
     args = parser.parse_args()
     if args.list_packages:
         if args.directory is not None or args.manifest or args.published_assets:
             parser.error("--list-packages cannot be combined with asset validation")
         print("\n".join(package_names(args.version)))
         return
-    if args.published_assets and (args.directory is not None or args.manifest):
-        parser.error("--published-assets cannot be combined with local asset validation")
-    if args.directory is None and not args.published_assets:
+    if args.published_assets and args.manifest:
+        parser.error("--published-assets cannot be combined with --manifest")
+    if args.directory is None:
         parser.error("an asset directory is required")
     try:
         if args.published_assets:
-            verify_published_assets(json.load(sys.stdin), args.version)
+            verify_published_assets(json.load(sys.stdin), args.version, args.directory)
         else:
             verify_directory(args.directory, args.manifest, args.version)
     except (OSError, UnicodeError, ValueError) as error:

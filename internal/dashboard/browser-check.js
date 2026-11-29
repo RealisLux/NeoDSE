@@ -174,6 +174,7 @@
 
     // test records one scenario outcome without stopping subsequent checks.
     const test = async (name, run) => {
+      window.webkit.messageHandlers.test_result.postMessage(JSON.stringify({ running: name }));
       try {
         await run();
         passed.push(name);
@@ -370,6 +371,9 @@
         await select("alpha");
         $("urls").value = "https://private-draft.example/";
         $("banner-message").value = "private banner";
+        $("sync-playback-at").value = "2030-01-01T12:00";
+        $("relay-id").value = "7";
+        $("beacon-period").value = "3000";
         await login("empty");
         assert(
           !$("dashboard").textContent.includes("alpha-private"),
@@ -380,9 +384,21 @@
           "previous target remains selected visually",
         );
         assert(
-          !$("urls").value && !$("banner-message").value,
+          !$("urls").value && !$("banner-message").value && !$("sync-playback-at").value
+            && $("relay-id").value === $("relay-id").defaultValue
+            && $("beacon-period").value === $("beacon-period").defaultValue,
           "previous account draft retained",
         );
+      });
+      await test("playlist details render controller values as text", async () => {
+        await login();
+        const state = hold("GET /api/v1/agents/alpha/state");
+        document.querySelector('[data-id="alpha"]').click();
+        await until(() => state.called, "playlist state request");
+        const url = "https://example.test/?label=<em>display</em>";
+        state.release({ revision: 2, content: { mode: "playlist", urls: [url, url], interval: 30 } });
+        await until(() => $("content-detail").textContent.includes(url), "literal playlist URL");
+        assert(!$("content-detail").childElementCount, "playlist details created HTML elements");
       });
       await test("late target response cannot replace current content", async () => {
         await login();

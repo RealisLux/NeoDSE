@@ -27,9 +27,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - id: toolchain
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
-          go-version: '1.27.4'
+          go-version-file: go.mod
           check-latest: false
           cache: true
           cache-dependency-path: go.sum
@@ -44,7 +45,7 @@ jobs:
         uses: golang/govulncheck-action@032d45514ae346b1db93c04b0c90b841c370344f # v1.1.0
         with:
           repo-checkout: false
-          go-version-input: '1.27.4'
+          go-version-input: ${{ steps.toolchain.outputs.go-version }}
           check-latest: false
           # The initial setup-go owns the shared module/build cache. Restoring
           # it again over populated Go module directories causes tar collisions.
@@ -131,7 +132,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
-          go-version: '1.27.4'
+          go-version-file: go.mod
           check-latest: false
           cache: true
           cache-dependency-path: go.sum

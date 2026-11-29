@@ -24,8 +24,7 @@ validate_service_group() {
 }
 
 validate_service_user() {
-    local name=$1 expected_home=$2 record user_name uid gid home shell expected_gid group
-    local -a current_groups
+    local name=$1 expected_home=$2 record user_name uid gid home shell expected_gid memberships
     record="$(getent passwd "$name")" || fail "required account ${name} is unavailable"
     IFS=: read -r user_name _ uid gid _ home shell <<< "$record"
     expected_gid="$(getent group "$name" | cut -d: -f3)"
@@ -34,10 +33,8 @@ validate_service_user() {
     [[ "$gid" == "$expected_gid" ]] || fail "account ${name} has an unexpected primary group"
     [[ "$home" == "$expected_home" ]] || fail "account ${name} has an unexpected home directory"
     [[ "$shell" == /usr/sbin/nologin ]] || fail "account ${name} has an unexpected login shell"
-    read -r -a current_groups <<< "$(id -nG "$name")"
-    for group in "${current_groups[@]}"; do
-        [[ "$group" == "$name" ]] || fail "account ${name} belongs to unexpected group ${group}"
-    done
+    memberships=$(id -nG "$name") || fail "cannot read groups for account ${name}"
+    [[ "$memberships" == "$name" ]] || fail "account ${name} must belong only to group ${name}"
 }
 
 for account in neodse-server neodse-proxy neodse-transport; do

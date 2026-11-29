@@ -14,92 +14,37 @@ import (
 	"testing"
 )
 
-// TestRendererSessionEnvironment checks the pre-start helper publishes the user
-// runtime directory and bus together without accepting a failed activation update.
+// TestRendererSessionEnvironment checks that activation and the renderer share
+// the Weston user bus, and failed activation prevents renderer startup.
 func TestRendererSessionEnvironment(t *testing.T) {
 	source, err := os.ReadFile(filepath.Join(repositoryRoot(t), "scripts/neodse-session-environment.sh"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, scenario := range []struct {
-		name                     string
-		activationExit, wantExit int
-	}{
-		{"fresh environment", 0, 0},
-		{"stale environment", 0, 0},
-		{"unsafe file permissions", 0, 0},
-		{"activation failure", 71, 71},
-		{"write failure", 0, 1},
+	dir := t.TempDir()
+	updater, renderer := filepath.Join(dir, "activate"), filepath.Join(dir, "renderer")
+	for path, program := range map[string]string{
+		updater:  "#!/bin/sh\nprintf 'activate %s %s %s\\n' \"$XDG_RUNTIME_DIR\" \"$DBUS_SESSION_BUS_ADDRESS\" \"$*\"\nexit \"$ACTIVATION_EXIT\"\n",
+		renderer: "#!/bin/sh\nprintf 'render %s %s\\n' \"$XDG_RUNTIME_DIR\" \"$DBUS_SESSION_BUS_ADDRESS\"\n",
 	} {
-		t.Run(scenario.name, func(t *testing.T) {
-			directory := t.TempDir()
-			updater := filepath.Join(directory, "update-environment")
-			renderer := filepath.Join(directory, "renderer")
-			for path, program := range map[string]string{
-				updater:  "#!/bin/sh\nprintf 'activation runtime=%s bus=%s args=%s\\n' \"$XDG_RUNTIME_DIR\" \"$DBUS_SESSION_BUS_ADDRESS\" \"$*\"\nexit \"$ACTIVATION_EXIT\"\n",
-				renderer: "#!/bin/sh\nprintf 'unexpected renderer launch\\n'\nexit 99\n",
-			} {
-				if err := os.WriteFile(path, []byte(program), 0o700); err != nil {
-					t.Fatal(err)
-				}
-			}
-			environment := filepath.Join(directory, "session.env")
-			const stale = "XDG_RUNTIME_DIR=/stale/runtime\nDBUS_SESSION_BUS_ADDRESS=unix:path=/stale/bus\n"
-			switch scenario.name {
-			case "stale environment", "activation failure", "unsafe file permissions":
-				if err := os.WriteFile(environment, []byte(stale), 0o600); err != nil {
-					t.Fatal(err)
-				}
-				if scenario.name == "unsafe file permissions" {
-					if err := os.Chmod(environment, 0o644); err != nil {
-						t.Fatal(err)
-					}
-				}
-			case "write failure":
-				if err := os.Mkdir(environment, 0o700); err != nil {
-					t.Fatal(err)
-				}
-			}
-			helper := filepath.Join(directory, "prepare.sh")
-			program := strings.NewReplacer("/usr/bin/dbus-update-activation-environment", updater, "/usr/bin/neodse-ui", renderer).Replace(string(source))
-			if err := os.WriteFile(helper, []byte(program), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			command := exec.Command("bash", helper)
-			command.Env = append(os.Environ(), "RUNTIME_DIRECTORY="+directory, "XDG_RUNTIME_DIR=/unexpected/runtime",
-				"DBUS_SESSION_BUS_ADDRESS=unix:path=/unexpected/bus", fmt.Sprintf("ACTIVATION_EXIT=%d", scenario.activationExit))
-			output, err := command.CombinedOutput()
-			if command.ProcessState == nil || command.ProcessState.ExitCode() != scenario.wantExit {
-				t.Fatalf("exit=%v, want=%d: %v\n%s", command.ProcessState, scenario.wantExit, err, output)
-			}
-			bus := fmt.Sprintf("unix:path=/run/user/%d/bus", os.Getuid())
-			wantOutput := fmt.Sprintf("activation runtime=/run/user/%d bus=%s args=--systemd WAYLAND_DISPLAY=wayland-0 XDG_SESSION_TYPE=wayland\n", os.Getuid(), bus)
-			if !strings.HasPrefix(string(output), wantOutput) || strings.Contains(string(output), "unexpected renderer launch") {
-				t.Fatalf("unexpected pre-start behavior: %s", output)
-			}
-			leftovers, err := filepath.Glob(environment + ".*")
-			if err != nil || len(leftovers) != 0 {
-				t.Fatalf("temporary environment files were not cleaned up: %v, %v", leftovers, err)
-			}
-			if scenario.name == "write failure" {
-				return
-			}
-			contents, err := os.ReadFile(environment)
-			if err != nil {
-				t.Fatal(err)
-			}
-			wantEnvironment := fmt.Sprintf("XDG_RUNTIME_DIR=/run/user/%d\nDBUS_SESSION_BUS_ADDRESS=%s\n", os.Getuid(), bus)
-			if scenario.activationExit != 0 {
-				wantEnvironment = stale
-			}
-			if string(contents) != wantEnvironment {
-				t.Fatalf("environment=%q, want=%q", contents, wantEnvironment)
-			}
-			info, err := os.Stat(environment)
-			if err != nil || info.Mode().Perm() != 0o600 {
-				t.Fatalf("session environment must remain private: %v, %v", info, err)
-			}
-		})
+		if err := os.WriteFile(path, []byte(program), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	script := strings.NewReplacer("/usr/bin/dbus-update-activation-environment", updater, "/usr/bin/neodse-ui", renderer).Replace(string(source))
+	runtimeDir := fmt.Sprintf("/run/user/%d", os.Getuid())
+	environment := runtimeDir + " unix:path=" + runtimeDir + "/bus"
+	for _, code := range []int{0, 71} {
+		cmd := exec.Command("bash", "-c", script)
+		cmd.Env = append(os.Environ(), "XDG_RUNTIME_DIR=/unexpected", "DBUS_SESSION_BUS_ADDRESS=unexpected", fmt.Sprintf("ACTIVATION_EXIT=%d", code))
+		output, err := cmd.CombinedOutput()
+		want := "activate " + environment + " --systemd WAYLAND_DISPLAY=wayland-0 XDG_SESSION_TYPE=wayland\n"
+		if code == 0 {
+			want += "render " + environment + "\n"
+		}
+		if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != code || string(output) != want {
+			t.Fatalf("activation exit %d: got %q (%v), want %q", code, output, err, want)
+		}
 	}
 }
 

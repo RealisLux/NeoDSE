@@ -562,6 +562,7 @@
         font-size: 12px;
       }
       .content-state p {
+        white-space: pre-line;
         margin: 5px 0 0;
         color: var(--muted);
         font-size: 12px;
@@ -964,6 +965,16 @@
                     ><button type="button" id="target-broadcast">Broadcast</button>
                   </div>
                 </div>
+                <template id="agent-row">
+                  <button class="agent" type="button">
+                    <span class="agent-avatar"></span>
+                    <span class="agent-info"><span class="agent-name"></span><span class="agent-meta"></span></span>
+                    <span class="agent-state">
+                      <span class="status"><span class="dot"></span><span class="status-label"></span></span>
+                      <span class="agent-meta"></span>
+                    </span>
+                  </button>
+                </template>
                 <div class="agent-list" id="agents"></div>
               </section>
               <section class="panel" id="agent-detail">
@@ -974,9 +985,7 @@
                       Choose a display from the fleet list
                     </p>
                   </div>
-                  <span class="status offline" id="selected-status"
-                    ><span class="dot"></span>—</span
-                  >
+                  <span class="status offline" id="selected-status"><span class="dot"></span><span class="status-label">—</span></span>
                 </div>
                 <div class="display">
                   <div class="screen" id="screen" aria-expanded="false">

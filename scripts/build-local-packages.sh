@@ -114,56 +114,22 @@ read_os_release_value() {
     ' /etc/os-release
 }
 
-detect_format() {
-    local distro_id
-    local distro_like
-
-    distro_id="$(read_os_release_value ID)"
-    distro_like="$(read_os_release_value ID_LIKE)"
-
-    case " ${distro_id} ${distro_like} " in
-        *debian*|*ubuntu*) printf 'deb\n' ;;
-        *rhel*|*centos*) printf 'rpm\n' ;;
-        *) fatal "The host distribution is not supported for native package builds." ;;
+native_target() {
+    local distro version family
+    distro=$(read_os_release_value ID)
+    version=$(read_os_release_value VERSION_ID)
+    case "$distro:$version" in
+        debian:13|ubuntu:26.04) printf '%s%s\n' "$distro" "$version"; return ;;
     esac
-}
-
-validate_supported_release() {
-    local format="$1"
-    local distro_id
-    local distro_like
-    local distro_version
-    local major_version
-
-    distro_id="$(read_os_release_value ID)"
-    distro_like="$(read_os_release_value ID_LIKE)"
-    distro_version="$(read_os_release_value VERSION_ID)"
-    major_version="${distro_version%%.*}"
-
-    if [[ "$format" == "deb" ]]; then
-        case "${distro_id}:${distro_version}" in
-            debian:13|ubuntu:26.04) return ;;
-            *) fatal "DEB packages must be built natively on Debian 13 or Ubuntu 26.04; detected ${distro_id} ${distro_version}." ;;
-        esac
-    fi
-
-    [[ " ${distro_id} ${distro_like} " == *rhel* || " ${distro_id} ${distro_like} " == *centos* ]] || \
-        fatal "RPM packages must be built on an Enterprise Linux base; detected ${distro_id} ${distro_version}."
-    [[ "$major_version" == "9" || "$major_version" == "10" ]] || \
-        fatal "Server RPM packages support only Enterprise Linux 9 or 10; detected ${distro_id} ${distro_version}."
-}
-
-distro_label() {
-    local distro_id
-    local distro_version
-
-    distro_id="$(read_os_release_value ID)"
-    distro_version="$(read_os_release_value VERSION_ID)"
-    if [[ "$(detect_format)" == rpm ]]; then
-        printf 'el%s\n' "${distro_version%%.*}"
-    else
-        printf '%s%s\n' "$distro_id" "$distro_version" | tr -cd 'A-Za-z0-9._-'
-    fi
+    family=$(read_os_release_value ID_LIKE)
+    case " $distro $family " in
+        *" rhel "*|*" centos "*)
+            case "${version%%.*}" in
+                9|10) printf 'el%s\n' "${version%%.*}"; return ;;
+            esac
+            ;;
+    esac
+    fatal "Unsupported native distribution: ${distro} ${version}. Expected Debian 13, Ubuntu 26.04 or Enterprise Linux 9/10."
 }
 
 validate_selection() {
@@ -174,73 +140,36 @@ validate_selection() {
     [[ "$PACKAGE_FORMAT" =~ ^(auto|deb|rpm)$ ]] || fatal "Invalid package format: ${PACKAGE_FORMAT}"
 }
 
-write_checksum() {
-    local artifact="$1"
-    local directory
-    local filename
+build_package() {
+    local component=$1 arch=$2 label=$3
+    local filename="NeoDSE-${component}_${PACKAGE_VERSION}_${label}_${arch}.${PACKAGE_FORMAT}"
+    local archive="dist/${filename}" manifest
+    local -a targets binaries
+    if [[ "$component" == client ]]; then
+        manifest=packaging/nfpm-client.yaml
+        targets=(agent ui vnc-auth-helper)
+        binaries=(build/neodse-agent build/neodse-vnc-auth)
+    else
+        manifest="packaging/nfpm-server-${PACKAGE_FORMAT}.yaml"
+        targets=(server transport proxy)
+        binaries=(build/neodse-server build/neodse-transport build/neodse-proxy)
+        if [[ "$PACKAGE_FORMAT" == rpm ]]; then
+            targets+=(selinux-policy)
+        fi
+    fi
 
-    directory="$(dirname "$artifact")"
-    filename="$(basename "$artifact")"
-    (
-        cd "$directory"
-        sha256sum "$filename" > "${filename}.sha256"
-    )
-}
-
-build_client_deb() {
-    local arch="$1"
-    local label="$2"
-    local artifact="dist/NeoDSE-client_${PACKAGE_VERSION}_${label}_${arch}.deb"
-
-    [[ "$PACKAGE_FORMAT" == "deb" ]] || fatal "The client is supported only as a Debian/Ubuntu package."
-    require_command dpkg-deb
-    require_command pkg-config
-    require_command "${CC:-cc}"
-
-    make agent ui vnc-auth-helper BUILD_DIR=build VERSION="$PACKAGE_VERSION"
-    python3 scripts/package-notices.py client build/neodse-client-notices.txt build/neodse-agent build/neodse-vnc-auth
-    ARCH="$arch" VERSION="$PACKAGE_VERSION" \
-        "$NFPM_BINARY" package \
-        --config packaging/nfpm-client.yaml --packager deb --target "$artifact"
-    dpkg-deb --info "$artifact" >/dev/null
-    dpkg-deb --contents "$artifact" >/dev/null
-    write_checksum "$artifact"
-    printf 'Built %s\n' "$artifact"
-}
-
-build_server_deb() {
-    local arch="$1"
-    local label="$2"
-    local artifact="dist/NeoDSE-server_${PACKAGE_VERSION}_${label}_${arch}.deb"
-
-    [[ "$PACKAGE_FORMAT" == "deb" ]] || fatal "Server DEB requested with a non-DEB format."
-    require_command dpkg-deb
-
-    make server transport proxy BUILD_DIR=build VERSION="$PACKAGE_VERSION"
-    python3 scripts/package-notices.py server build/neodse-server-notices.txt build/neodse-server build/neodse-transport build/neodse-proxy
-    ARCH="$arch" VERSION="$PACKAGE_VERSION" \
-        "$NFPM_BINARY" package \
-        --config packaging/nfpm-server-deb.yaml --packager deb --target "$artifact"
-    dpkg-deb --info "$artifact" >/dev/null
-    dpkg-deb --contents "$artifact" >/dev/null
-    write_checksum "$artifact"
-    printf 'Built %s\n' "$artifact"
-}
-
-build_server_rpm() {
-    local label="$1"
-    local artifact="dist/NeoDSE-server_${PACKAGE_VERSION}_${label}_amd64.rpm"
-
-    [[ "$PACKAGE_FORMAT" == "rpm" ]] || fatal "Server RPM requested with a non-RPM format."
-
-    make server transport proxy selinux-policy BUILD_DIR=build VERSION="$PACKAGE_VERSION"
-    python3 scripts/package-notices.py server build/neodse-server-notices.txt build/neodse-server build/neodse-transport build/neodse-proxy
-    ARCH=amd64 VERSION="$PACKAGE_VERSION" \
-        "$NFPM_BINARY" package \
-        --config packaging/nfpm-server-rpm.yaml --packager rpm --target "$artifact"
-    rpm -qpl "$artifact" >/dev/null
-    write_checksum "$artifact"
-    printf 'Built %s\n' "$artifact"
+    make "${targets[@]}" BUILD_DIR=build VERSION="$PACKAGE_VERSION"
+    python3 scripts/package-notices.py "$component" "build/neodse-${component}-notices.txt" "${binaries[@]}"
+    ARCH="$arch" VERSION="$PACKAGE_VERSION" "$NFPM_BINARY" package \
+        --config "$manifest" --packager "$PACKAGE_FORMAT" --target "$archive"
+    if [[ "$PACKAGE_FORMAT" == deb ]]; then
+        dpkg-deb --info "$archive" >/dev/null
+        dpkg-deb --contents "$archive" >/dev/null
+    else
+        rpm -qpl "$archive" >/dev/null
+    fi
+    (cd dist && sha256sum "$filename" > "${filename}.sha256")
+    printf 'Built %s\n' "$archive"
 }
 
 main() {
@@ -253,13 +182,10 @@ main() {
 
     require_command awk
     require_command go
-    require_command python3
     require_command make
     require_command sha256sum
 
-    local arch
-    local label
-    local native_format
+    local arch label native_format
 
     arch="$(detect_architecture)"
     # Effective values include both environment overrides and `go env -w`.
@@ -268,10 +194,11 @@ main() {
     [[ "$(go env GOOS)" == linux && "$(go env GOARCH)" == "$arch" ]] || \
         fatal "Go must target linux/${arch} for this native build. Check go env GOOS GOARCH and remove cross-compilation overrides."
 
-    label="$(distro_label)"
-    native_format="$(detect_format)"
-    validate_supported_release "$native_format"
-    [[ -n "$label" ]] || fatal "Unable to determine a distribution label."
+    label=$(native_target)
+    case "$label" in
+        el*) native_format=rpm ;;
+        *) native_format=deb ;;
+    esac
     [[ -z "$TARGET_LABEL" || "$TARGET_LABEL" == "$label" ]] || fatal "Requested target does not match native host: ${label}."
 
     if [[ "$PACKAGE_FORMAT" == "auto" ]]; then
@@ -280,24 +207,18 @@ main() {
         fatal "Requested ${PACKAGE_FORMAT} packaging does not match this ${native_format} host. Build RPMs inside the target Enterprise Linux release and DEBs on Debian/Ubuntu."
     fi
 
-    if [[ "$COMPONENT" == "auto" ]]; then
-        if [[ "$PACKAGE_FORMAT" == "deb" ]]; then
-            COMPONENT="all"
-        elif [[ "$PACKAGE_FORMAT" == "rpm" && "$arch" == "amd64" ]]; then
-            COMPONENT="server"
-        else
-            fatal "No supported package set exists for ${PACKAGE_FORMAT}/${arch}."
-        fi
-    fi
-
-    if [[ "$COMPONENT" =~ ^(server|all)$ && "$PACKAGE_FORMAT" == "rpm" && "$arch" != "amd64" ]]; then
-        fatal "Server RPM packages are supported only on amd64."
-    fi
-    if [[ "$COMPONENT" =~ ^(client|all)$ && "$PACKAGE_FORMAT" != "deb" ]]; then
-        fatal "Client packages are supported only on Debian/Ubuntu."
-    fi
-    if [[ "$COMPONENT" =~ ^(server|all)$ && "$PACKAGE_FORMAT" == "rpm" ]]; then
+    if [[ "$PACKAGE_FORMAT" == rpm ]]; then
+        [[ "$arch" == amd64 ]] || fatal "Server RPM packages are supported only on amd64."
+        [[ "$COMPONENT" == auto || "$COMPONENT" == server ]] || fatal "Client packages are supported only on Debian/Ubuntu."
+        COMPONENT=server
         validate_rpm_build_host
+    else
+        require_command dpkg-deb
+        if [[ "$COMPONENT" == auto ]]; then COMPONENT=all; fi
+        if [[ "$COMPONENT" != server ]]; then
+            require_command pkg-config
+            require_command "${CC:-cc}"
+        fi
     fi
 
     make packaging-tools BUILD_DIR=build
@@ -307,15 +228,11 @@ main() {
         go test ./...
     fi
 
-    if [[ "$COMPONENT" =~ ^(client|all)$ ]]; then
-        build_client_deb "$arch" "$label"
+    if [[ "$COMPONENT" != server ]]; then
+        build_package client "$arch" "$label"
     fi
-    if [[ "$COMPONENT" =~ ^(server|all)$ ]]; then
-        if [[ "$PACKAGE_FORMAT" == "deb" ]]; then
-            build_server_deb "$arch" "$label"
-        else
-            build_server_rpm "$label"
-        fi
+    if [[ "$COMPONENT" != client ]]; then
+        build_package server "$arch" "$label"
     fi
 }
 

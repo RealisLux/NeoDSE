@@ -55,6 +55,7 @@ test("logout and credential replacement invalidate response bodies already in fl
 
 test("HTTP failures expose structured messages without dropping authentication", async () => {
   const api = createAPI(async (_, options) => {
+    assert.equal(options.mode, "same-origin");
     assert.equal(options.headers.Authorization, "Bearer secret");
     assert.equal(options.headers["Content-Type"], "application/json");
     return new Response('{"message":"agent offline"}', { status: 409 });
@@ -99,12 +100,14 @@ test("role controls follow controller capabilities", () => {
     "sound/info",
     "serial",
     "banner",
+    "border",
+    "unknown",
   ])
     assert.equal(canOperate(roles, operation), false);
   assert.equal(canOperate(new Set(["administrator"]), "reboot"), true);
   assert.equal(canOperate(new Set(["system_operator"]), "restart"), true);
   const alerts = new Set(["alert_operator"]);
-  for (const operation of ["banner", "sound/info", "sound/warning", "sound/critical", "serial"])
+  for (const operation of ["banner", "border", "sound/info", "sound/warning", "sound/critical", "serial"])
     assert.equal(canOperate(alerts, operation), true);
   for (const operation of ["playlist", "playlist/reload", "playlist/sync", "display/off", "reboot"])
     assert.equal(canOperate(alerts, operation), false);

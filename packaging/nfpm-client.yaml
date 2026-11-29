@@ -38,10 +38,13 @@ contents:
     file_info: { mode: 0755, owner: root, group: root }
   - src: systemd/neodse-agent.service
     dst: /usr/lib/systemd/system/neodse-agent.service
+    file_info: { mode: 0644, owner: root, group: root }
   - src: systemd/neodse-ui.service
     dst: /usr/lib/systemd/system/neodse-ui.service
+    file_info: { mode: 0644, owner: root, group: root }
   - src: systemd/neodse-weston.service
     dst: /usr/lib/systemd/system/neodse-weston.service
+    file_info: { mode: 0644, owner: root, group: root }
   - src: config/neodse.conf
     dst: /usr/lib/tmpfiles.d/neodse.conf
     file_info: { mode: 0644, owner: root, group: root }

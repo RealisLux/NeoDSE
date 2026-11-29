@@ -59,7 +59,7 @@ rotated; they are shown only once. Set expiry dates appropriate to their use.
 | --- | --- |
 | `viewer` | Read state, events and schedules |
 | `content_manager` | Playlists, reload, synchronization and proxy revocation |
-| `alert_operator` | Banners, sound and serial actions |
+| `alert_operator` | Banners, screen borders, sound and serial actions |
 | `cec_manager` | Display power and audio |
 | `system_operator` | Restart, reboot and shutdown |
 | `administrator` | All operations, schedule changes and global account management |
@@ -305,8 +305,8 @@ and retries the affected page after about ten seconds while GTK stays running.
 
 Weston opens a graphical PAM session for `neodse-ui`, which provides its
 `/run/user/<uid>` runtime directory, user manager, D-Bus socket and `wayland-0`.
-Before the renderer starts, its `ExecStartPre` helper records that session in
-`/run/neodse-ui/session.env`; the renderer opens no PAM session of its own. See
+The renderer’s launcher exports the runtime directory and bus address, updates
+the session activation environment, and starts the renderer. See
 [state and delivery](ARCHITECTURE.md#state-and-delivery) for the runtime
 directories.
 

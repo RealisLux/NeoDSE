@@ -385,11 +385,6 @@ func TestWestonVNCProfileKeepsRemoteAccessExplicit(t *testing.T) {
 	} {
 		requireFileText(t, root, "pam/weston-remote-access", marker)
 	}
-	for _, marker := range []string{
-		"printf 'name=%s\\n' 'vnc'", "printf 'mirror-of=%s\\n'", "printf 'resizeable=%s\\n' 'false'",
-	} {
-		requireFileText(t, root, "scripts/neodse-weston-config.sh", marker)
-	}
 	for _, marker := range []string{"127.0.0.1:5900", "stream is one-way"} {
 		requireFileText(t, root, "docs/CONFIGURATION.md", marker)
 	}
@@ -405,9 +400,9 @@ func TestWestonVNCProfileKeepsRemoteAccessExplicit(t *testing.T) {
 	}
 	for _, marker := range []string{
 		"PartOf=neodse-weston.service", "ReadWritePaths=/run/user", "Environment=WAYLAND_DISPLAY=wayland-0",
-		"ExecStartPre=/usr/lib/neodse/neodse-session-environment", "ExecStart=/usr/bin/neodse-ui",
+		"ExecStart=/usr/lib/neodse/neodse-session-environment",
 		"RuntimeDirectory=neodse-ui", "RuntimeDirectoryMode=0700",
-		"EnvironmentFile=-/run/neodse-ui/session.env", "Environment=XDG_SESSION_TYPE=wayland",
+		"Environment=XDG_SESSION_TYPE=wayland",
 		"ExecCondition=/usr/bin/systemctl is-active --quiet neodse-weston.service", "RestartSec=15s",
 	} {
 		requireFileText(t, root, "systemd/neodse-ui.service", marker)
@@ -440,7 +435,7 @@ func TestWestonVNCProfileKeepsRemoteAccessExplicit(t *testing.T) {
 			}
 		}
 	}
-	for _, forbidden := range []string{"PAMName=", "TTYPath="} {
+	for _, forbidden := range []string{"PAMName=", "TTYPath=", "/run/neodse-ui/session.env"} {
 		if strings.Contains(string(rendererUnit), forbidden) {
 			t.Fatalf("renderer must reuse the compositor session without %s", forbidden)
 		}
@@ -575,7 +570,7 @@ func TestClientPreinstallOptionalGroups(t *testing.T) {
 	if _, err := exec.LookPath("bash"); err != nil {
 		t.Skip("bash is required for package script checks")
 	}
-	for _, scenario := range []string{"missing-render", "missing-all", "usermod-fails"} {
+	for _, scenario := range []string{"missing-render", "missing-all", "usermod-fails", "id-fails"} {
 		t.Run(scenario, func(t *testing.T) {
 			cmd := exec.Command("bash", "-c", `
 getent() {
@@ -592,6 +587,7 @@ getent() {
     esac
 }
 id() {
+    [[ "$SCENARIO" != id-fails ]] || return 1
     case "$2" in
         neodse-agent) printf 'neodse-agent\n' ;;
         neodse-ui) printf 'neodse-ipc\n' ;;
@@ -607,9 +603,9 @@ source "$1"
 `, "preinstall-test", filepath.Join(repositoryRoot(t), "scripts", "preinstall-agent.sh"))
 			cmd.Env = append(os.Environ(), "SCENARIO="+scenario)
 			output, err := cmd.CombinedOutput()
-			if scenario == "usermod-fails" {
+			if scenario == "usermod-fails" || scenario == "id-fails" {
 				if err == nil {
-					t.Fatal("installation ignored failed group membership update")
+					t.Fatal("installation ignored group membership failure")
 				}
 			} else if err != nil {
 				t.Fatalf("optional groups prevented installation: %v\n%s", err, output)

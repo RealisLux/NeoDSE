@@ -91,10 +91,7 @@ function renderSelectedAgent() {
   $("selected-title").textContent = selected.agent_id;
   $("selected-subtitle").textContent =
     `${selected.friendly_name ? `${selected.friendly_name} · ` : ""}${selected.hostname || "Hostname unknown"} · ${uptime(selected.uptime_seconds)} · last seen ${time(selected.last_seen)}`;
-  $("selected-status").className =
-    `status ${online(selected) ? "online" : "offline"}`;
-  $("selected-status").innerHTML =
-    `<span class="dot"></span>${online(selected) ? "Online" : "Offline"}`;
+  renderStatus($("selected-status"), selected);
 }
 
 // targetPath resolves an operation against the selected display or broadcast scope.
@@ -104,20 +101,6 @@ const targetPath = (path) =>
     : selected
       ? `/api/v1/agents/${encodeURIComponent(selected.agent_id)}/${path}`
       : null;
-
-// safe escapes untrusted controller values before inserting them into HTML.
-const safe = (value) =>
-  String(value || "").replace(
-    /[&<>"']/g,
-    (c) =>
-      ({
-        "&": "&amp;",
-        "<": "&lt;",
-        ">": "&gt;",
-        '"': "&quot;",
-        "'": "&#039;",
-      })[c],
-  );
 
 // sentence normalizes a message for notifications and status text.
 const sentence = (value) => {
@@ -141,7 +124,9 @@ function activity(text) {
   if (empty) empty.remove();
   const item = document.createElement("div");
   item.className = "activity-item";
-  item.innerHTML = `<span class="dot"></span><div><p>${safe(sentence(text))}</p><time>${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</time></div>`;
+  item.innerHTML = '<span class="dot"></span><div><p></p><time></time></div>';
+  item.querySelector("p").textContent = sentence(text);
+  item.querySelector("time").textContent = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
   box.prepend(item);
   while (box.children.length > 50) box.lastElementChild.remove();
   return item;
@@ -173,6 +158,12 @@ async function trackEvent(eventID, target, operation) {
   }
 }
 
+function renderStatus(badge, agent) {
+  const connected = online(agent);
+  badge.className = `status ${connected ? "online" : "offline"}`;
+  badge.querySelector(".status-label").textContent = agent ? (connected ? "Online" : "Offline") : "—";
+}
+
 // renderAgents rebuilds the selector from the authorized fleet snapshot.
 function renderAgents() {
   const box = $("agents");
@@ -183,19 +174,22 @@ function renderAgents() {
       '<div class="empty">No displays are available to this token.</div>';
     return;
   }
-  box.innerHTML = agents
-    .map(
-      (a) =>
-        `<button class="agent ${selected && selected.agent_id === a.agent_id ? "selected" : ""}" data-id="${safe(a.agent_id)}" type="button"><span class="agent-avatar">${safe(a.agent_id.slice(0, 2).toUpperCase())}</span><span class="agent-info"><span class="agent-name">${safe(a.agent_id)}</span><span class="agent-meta">${safe(a.hostname || "Hostname unknown")} · ${safe(a.version || "version unknown")}</span></span><span class="agent-state"><span class="status ${online(a) ? "online" : "offline"}"><span class="dot"></span>${online(a) ? "Online" : "Offline"}</span><span class="agent-meta">${time(a.last_seen)}</span></span></button>`,
-    )
-    .join("");
-  box
-    .querySelectorAll("[data-id]")
-    .forEach((el) =>
-      el.addEventListener("click", () =>
-        select(agents.find((a) => a.agent_id === el.dataset.id)),
-      ),
-    );
+  const template = $("agent-row").content.firstElementChild;
+  const rows = document.createDocumentFragment();
+  for (const agent of agents) {
+    const row = template.cloneNode(true);
+    row.dataset.id = agent.agent_id;
+    row.classList.toggle("selected", selected?.agent_id === agent.agent_id);
+    row.querySelector(".agent-avatar").textContent = agent.agent_id.slice(0, 2).toUpperCase();
+    row.querySelector(".agent-name").textContent = agent.agent_id;
+    row.querySelector(".agent-info .agent-meta").textContent =
+      `${agent.hostname || "Hostname unknown"} · ${agent.version || "version unknown"}`;
+    row.querySelector(".agent-state .agent-meta").textContent = time(agent.last_seen);
+    renderStatus(row.querySelector(".status"), agent);
+    row.addEventListener("click", () => select(agent));
+    rows.append(row);
+  }
+  box.replaceChildren(rows);
 }
 
 // renderMetrics summarizes online and attention counts for the current fleet.
@@ -236,8 +230,7 @@ function clearSelectedView() {
   resetSchedule();
   $("selected-title").textContent = "Select a display";
   $("selected-subtitle").textContent = "Choose a display from the fleet list";
-  $("selected-status").className = "status offline";
-  $("selected-status").innerHTML = '<span class="dot"></span>—';
+  renderStatus($("selected-status"), null);
   $("content-title").textContent = "Content state";
   $("content-detail").textContent =
     "Choose a display to inspect its desired content.";
@@ -359,7 +352,8 @@ async function startDisplay(agentID) {
     request.controller.abort();
     if (displayRequest === request) {
       displayRequest = null;
-      screen.innerHTML = `<div class="screen-empty"><strong>Live view disconnected</strong><span>${safe(reason)}</span></div>`;
+      screen.innerHTML = '<div class="screen-empty"><strong>Live view disconnected</strong><span></span></div>';
+      screen.querySelector("span").textContent = reason;
     }
     finish();
   }
@@ -400,9 +394,9 @@ async function loadState(options = {}) {
       c.mode === "playlist"
         ? `Playlist · revision ${state.revision}`
         : `Status page · revision ${state.revision}`;
-    $("content-detail").innerHTML =
+    $("content-detail").textContent =
       c.mode === "playlist"
-        ? `${playlistSummary(c)}<br>${(c.urls || []).map((url) => safe(url)).join("<br>")}`
+        ? [playlistSummary(c), ...(c.urls || [])].join("\n")
         : "The built-in local status page is active.";
   } catch (e) {
     if (isCancelled(e) || revision !== stateLoadRevision) return;
@@ -452,23 +446,22 @@ async function loadCECStatus(agentID = selected?.agent_id, options = {}) {
 async function command(path, options = {}) {
   const endpoint = targetPath(path);
   if (!endpoint) return null;
-  const { recordActivity = true, ...requestOptions } = options;
   const operation =
-    operationLabel(path, requestOptions.method) || sentence(path.replaceAll("/", " "));
+    operationLabel(path, options.method) || sentence(path.replaceAll("/", " "));
   const target = broadcast ? "all authorized displays" : selected.agent_id;
   try {
-    const res = await api(endpoint, requestOptions);
+    const res = await api(endpoint, options);
     const data = res.status === 204 ? {} : await res.json();
     notify(
       data.event_id
         ? `${operation} accepted by controller`
         : `${operation} completed`,
     );
-    if (data.event_id && recordActivity)
+    if (data.event_id)
       trackEvent(data.event_id, target, operation).catch((error) => {
         if (!isCancelled(error)) notify(error.message, true);
       });
-    else if (!data.event_id && recordActivity)
+    else
       activity(`${operation} completed for ${target}`);
     return data;
   } catch (e) {
@@ -565,8 +558,7 @@ async function loadSchedule(options = {}) {
 }
 
 // saveSchedule validates and persists the weekly schedule form.
-async function saveSchedule() {
-  if (!selected || broadcast || !scheduleReady || scheduleMutation) return;
+function saveSchedule() {
   const days = [
     ...document.querySelectorAll("#schedule-days input:checked"),
   ].map((input) => input.value);
@@ -578,51 +570,24 @@ async function saveSchedule() {
     reminder_enabled: $("schedule-reminder").checked,
   };
   if (!days.length) return notify("Select at least one day.", true);
-  const path = `/api/v1/agents/${encodeURIComponent(selected.agent_id)}/schedules`;
-  const mutation = {};
-  scheduleMutation = mutation;
-  setTargetControls();
-  try {
-    await api(path, { method: "POST", body: JSON.stringify(body) });
-    notify("Power schedule saved");
-    activity(
-      `Power schedule saved for ${selected.agent_id || selected.hostname}`,
-    );
-    await loadSchedule();
-  } catch (e) {
-    if (isCancelled(e)) return;
-    notify(e.message, true);
-  } finally {
-    if (scheduleMutation === mutation) {
-      scheduleMutation = null;
-      setTargetControls();
-    }
-  }
+  return mutateSchedule({ method: "POST", body: JSON.stringify(body) }, "Power schedule saved");
 }
 
-// deleteSchedule removes the selected display's weekly power schedule.
-async function deleteSchedule() {
-  if (
-    !selected ||
-    !schedule ||
-    broadcast ||
-    !scheduleReady ||
-    scheduleMutation ||
-    !confirm("Remove this weekly power schedule?")
-  )
-    return;
+function deleteSchedule() {
+  if (schedule && confirm("Remove this weekly power schedule?"))
+    return mutateSchedule({ method: "DELETE" }, "Power schedule removed");
+}
+
+async function mutateSchedule(options, message) {
+  if (!selected || broadcast || !scheduleReady || scheduleMutation) return;
   const mutation = {};
   scheduleMutation = mutation;
   setTargetControls();
   try {
-    await api(
-      `/api/v1/agents/${encodeURIComponent(selected.agent_id)}/schedules`,
-      { method: "DELETE" },
-    );
-    notify("Power schedule removed");
-    activity(
-      `Power schedule removed for ${selected.agent_id || selected.hostname}`,
-    );
+    const id = selected.agent_id;
+    await api(`/api/v1/agents/${encodeURIComponent(id)}/schedules`, options);
+    notify(message);
+    activity(`${message} for ${id}`);
     await loadSchedule();
   } catch (e) {
     if (isCancelled(e)) return;
@@ -684,9 +649,7 @@ async function refresh() {
     $("server-note").textContent = system
       ? `Database: ${system.database ? "ready" : "unavailable"} · Transport: ${system.transport ? "connected" : "disconnected"}`
       : "status unavailable";
-    setTargetControls();
     renderMetrics();
-    renderAgents();
     if (selected) {
       const replacement = agents.find((a) => a.agent_id === selected.agent_id);
       if (replacement) {
@@ -697,9 +660,9 @@ async function refresh() {
         selected = null;
         clearSelectedView();
       }
-      setTargetControls();
-      renderAgents();
     }
+    setTargetControls();
+    renderAgents();
     if (selected && !broadcast) {
       const agentID = selected.agent_id;
       await refreshVisibleDetails(agentID, options);
@@ -729,6 +692,7 @@ $("connect").addEventListener("click", async () => {
   $("connect").disabled = true;
   await refresh();
   if ($("connection-label").textContent === "Connected securely") {
+    $("token").value = "";
     $("setup").classList.add("hidden");
     $("dashboard").classList.remove("hidden");
     clearInterval(refreshTimer);
@@ -757,8 +721,8 @@ function logout() {
   clearSelectedView();
   renderAgents();
   renderMetrics();
-  for (const id of ["urls", "interval", "banner-message", "banner-duration"])
-    $(id).value = $(id).defaultValue;
+  for (const input of $("dashboard").querySelectorAll("textarea, input:not([type=checkbox])"))
+    input.value = input.defaultValue;
   $("banner-severity").selectedIndex = 0;
   clearTimeout(toastTimer);
   $("toast").textContent = "";

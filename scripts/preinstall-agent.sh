@@ -6,12 +6,6 @@
 
 set -Eeuo pipefail
 
-# Weston owns the default PAM service. Divert it instead of creating a second
-# package owner for the same path; the original is restored on removal.
-dpkg-divert --package neodse-client --add --rename \
-    --divert /etc/pam.d/weston-remote-access.distrib \
-    /etc/pam.d/weston-remote-access
-
 SYSTEM_UID_MAX="$(awk '$1 == "SYS_UID_MAX" { value=$2 } END { print value == "" ? 999 : value }' /etc/login.defs)"
 SYSTEM_GID_MAX="$(awk '$1 == "SYS_GID_MAX" { value=$2 } END { print value == "" ? 999 : value }' /etc/login.defs)"
 readonly SYSTEM_UID_MAX SYSTEM_GID_MAX
@@ -32,7 +26,7 @@ validate_service_group() {
 validate_service_user() {
     local name=$1 primary_group=$2 expected_home=$3
     shift 3
-    local record user_name uid gid home shell expected_gid group allowed expected_group
+    local record user_name uid gid home shell expected_gid group memberships expected
     local -a current_groups
     record="$(getent passwd "$name")" || fail "required account ${name} is unavailable"
     IFS=: read -r user_name _ uid gid _ home shell <<< "$record"
@@ -42,16 +36,16 @@ validate_service_user() {
     [[ "$gid" == "$expected_gid" ]] || fail "account ${name} has an unexpected primary group"
     [[ "$home" == "$expected_home" ]] || fail "account ${name} has an unexpected home directory"
     [[ "$shell" == /usr/sbin/nologin ]] || fail "account ${name} has an unexpected login shell"
-    read -r -a current_groups <<< "$(id -nG "$name")"
+    memberships=$(id -nG "$name") || fail "cannot read groups for account ${name}"
+    [[ -n "$memberships" ]] || fail "no groups reported for account ${name}"
+    read -r -a current_groups <<< "$memberships"
     for group in "${current_groups[@]}"; do
-        allowed=false
-        for expected_group in "$primary_group" "$@"; do
-            if [[ "$group" == "$expected_group" ]]; then
-                allowed=true
-                break
+        for expected in "$primary_group" "$@"; do
+            if [[ "$group" == "$expected" ]]; then
+                continue 2
             fi
         done
-        [[ "$allowed" == true ]] || fail "account ${name} belongs to unexpected group ${group}"
+        fail "account ${name} belongs to unexpected group ${group}"
     done
 }
 
@@ -80,3 +74,9 @@ for group in video render; do
         usermod -aG "$group" neodse-ui
     fi
 done
+
+# Weston owns the default PAM service. Divert it instead of creating a second
+# package owner for the same path; the original is restored on removal.
+dpkg-divert --package neodse-client --add --rename \
+    --divert /etc/pam.d/weston-remote-access.distrib \
+    /etc/pam.d/weston-remote-access

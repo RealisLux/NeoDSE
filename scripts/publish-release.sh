@@ -11,9 +11,7 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 readonly SCRIPT_DIR
 release_version="${GITHUB_REF_NAME#v}"
 python3 "${SCRIPT_DIR}/check-release-assets.py" release-assets --version "${release_version}" --manifest
-mapfile -t assets < <(find release-assets -maxdepth 1 -type f \( \
-    -name '*.deb' -o -name '*.rpm' -o -name '*.sha256' -o \
-    -name 'SHA256SUMS' \) -printf '%p\n' | sort)
+assets=(release-assets/*.deb release-assets/*.rpm release-assets/*.sha256 release-assets/SHA256SUMS)
 
 prerelease_flag=()
 release_core="${release_version%%+*}"
@@ -37,5 +35,5 @@ gh release upload "${GITHUB_REF_NAME}" --clobber "${assets[@]}"
 # A resumed draft can contain assets from an earlier attempt or manual upload.
 # Verify the complete remote set before making any of it public.
 gh release view "${GITHUB_REF_NAME}" --json assets | \
-    python3 "${SCRIPT_DIR}/check-release-assets.py" --version "${release_version}" --published-assets
+    python3 "${SCRIPT_DIR}/check-release-assets.py" release-assets --version "${release_version}" --published-assets
 gh release edit "${GITHUB_REF_NAME}" --draft=false

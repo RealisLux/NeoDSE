@@ -391,10 +391,8 @@ version=1.27.4 # replace with the reviewed release
 go mod edit -go="${version}"
 ```
 
-Update the version in this guide and every exact `go-version` and `go-version-input` passed to
-`actions/setup-go` and `golang/govulncheck-action` in the CI, quality, CodeQL and release workflows;
-`git grep -n "go-version: '" .github/workflows` lists them. Then run the
-validation gates above. Leave the forward-compatibility job on `stable`: it
+Update the version in this guide and run the validation gates above. Builds and
+security scans take their Go version from `go.mod`. The forward-compatibility job
 tests committed dependencies with current stable Go, without upgrading them or
 qualifying native libraries.
 

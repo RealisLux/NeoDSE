@@ -34,12 +34,16 @@ contents:
     file_info: { mode: 0755 }
   - src: systemd/neodse-server.service
     dst: /usr/lib/systemd/system/neodse-server.service
+    file_info: { mode: 0644, owner: root, group: root }
   - src: systemd/neodse-proxy.service
     dst: /usr/lib/systemd/system/neodse-proxy.service
+    file_info: { mode: 0644, owner: root, group: root }
   - src: systemd/neodse-transport.service
     dst: /usr/lib/systemd/system/neodse-transport.service
+    file_info: { mode: 0644, owner: root, group: root }
   - src: build/selinux/neodse.pp
     dst: /usr/share/selinux/packages/neodse.pp
+    file_info: { mode: 0644, owner: root, group: root }
 scripts:
   preinstall: scripts/preinstall-server.sh
   postinstall: scripts/postinstall-server.sh

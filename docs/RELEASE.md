@@ -141,7 +141,8 @@ personal repositories, the workflow skips this gate and attestations.
    display, proxy and removal smoke tests.
 
 The workflow creates or resumes a draft, verifies and uploads assets, then checks
-that it contains exactly the 21 expected, fully uploaded assets before publishing.
+that it contains exactly the 21 expected, fully uploaded assets. Each digest reported
+by GitHub must match the SHA-256 of the corresponding local file before publication.
 Lookup/API failures stop uploads, and existing published releases are rejected.
 If a release fails, keep the draft and fix it through normal review. After
 publication, use a new version; never replace assets or disable immutability to

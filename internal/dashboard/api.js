@@ -26,9 +26,7 @@ export function createAPI(fetcher = fetch, onUnauthorized = () => {}) {
   // signalFor selects the cancellation lifetime that owns an API path.
   function signalFor(path) {
     const targetScoped = /^\/api\/v1\/(agents\/|events\/)/.test(path);
-    return targetScoped
-      ? AbortSignal.any([session.signal, target.signal])
-      : session.signal;
+    return targetScoped ? target.signal : session.signal;
   }
 
   // request sends one authenticated request and rejects stale response bodies.
@@ -39,6 +37,7 @@ export function createAPI(fetcher = fetch, onUnauthorized = () => {}) {
     signal.throwIfAborted();
     const response = await fetcher(path, {
       ...options,
+      mode: "same-origin",
       signal,
       headers: {
         Authorization: `Bearer ${token}`,
@@ -83,7 +82,7 @@ export function createAPI(fetcher = fetch, onUnauthorized = () => {}) {
 
   // delay waits within the current target and session cancellation scopes.
   function delay(milliseconds) {
-    const signal = AbortSignal.any([session.signal, target.signal]);
+    const signal = target.signal;
     return new Promise((resolve, reject) => {
       signal.throwIfAborted();
       const timer = setTimeout(() => {

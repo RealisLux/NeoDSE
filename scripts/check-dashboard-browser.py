@@ -28,7 +28,11 @@ def exercise(base_url, source, output):
     manager.register_script_message_handler("test_result", None)
 
     def received(_manager, value):
-        results.append(json.loads(value.to_string()))
+        result = json.loads(value.to_string())
+        if "running" in result:
+            print(f"Browser check: {result['running']}", flush=True)
+            return
+        results.append(result)
         loop.quit()
 
     manager.connect("script-message-received::test_result", received)
@@ -37,6 +41,11 @@ def exercise(base_url, source, output):
         WebKit.UserScriptInjectionTime.START, None, None))
     view = WebKit.WebView(user_content_manager=manager,
                          network_session=WebKit.NetworkSession.new_ephemeral())
+    def terminated(_view, reason):
+        results.append({"failures": [f"WebKit process terminated: {reason.value_nick}"]})
+        loop.quit()
+
+    termination_handler = view.connect("web-process-terminated", terminated)
     window = Gtk.Window()
     window.set_default_size(1280, 900)
     window.set_child(view)
@@ -44,6 +53,8 @@ def exercise(base_url, source, output):
     view.load_uri(base_url)
 
     def expired():
+        nonlocal timeout
+        timeout = 0
         results.append({"failures": ["browser test deadline exceeded"]})
         loop.quit()
         return GLib.SOURCE_REMOVE
@@ -52,8 +63,9 @@ def exercise(base_url, source, output):
     try:
         loop.run()
     finally:
-        if results and results[0].get("completed"):
+        if timeout:
             GLib.source_remove(timeout)
+        view.disconnect(termination_handler)
         view.terminate_web_process()
         window.destroy()
     (output / "results.json").write_text(json.dumps(results, indent=2) + "\n")
@@ -67,6 +79,7 @@ def main():
     parser.add_argument("--url", required=True)
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
+    (args.output / "results.json").unlink(missing_ok=True)
     root = Path(__file__).resolve().parent.parent
     source = (root / "internal/dashboard/browser-check.js").read_text()
     with tempfile.TemporaryDirectory(prefix="neodse-dashboard-") as runtime:

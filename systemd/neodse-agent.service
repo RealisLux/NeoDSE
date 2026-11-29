@@ -6,7 +6,7 @@ ConditionPathExists=/etc/neodse/agent.yaml
 [Service]
 User=neodse-agent
 Group=neodse-agent
-SupplementaryGroups=neodse-ipc video
+SupplementaryGroups=neodse-ipc
 
 ExecStart=/usr/bin/neodse-agent --config /etc/neodse/agent.yaml
 Restart=always

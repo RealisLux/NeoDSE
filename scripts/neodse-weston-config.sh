@@ -33,18 +33,19 @@ if [[ -z ${output} || ! ${output} =~ ^[A-Za-z0-9._-]{1,64}$ ]]; then
 fi
 
 umask 0077
-temporary=${config_path}.tmp
-{
-    printf '%s\n' '[vnc]'
-    printf 'refresh-rate=%s\n' '10'
-    printf '%s\n' '[output]'
-    printf 'name=%s\n' "${output}"
-    printf 'force-on=%s\n' 'true'
-    printf 'scale=%s\n' "${scale}"
-    printf 'transform=%s\n' "${transform}"
-    printf '%s\n' '[output]'
-    printf 'name=%s\n' 'vnc'
-    printf 'mirror-of=%s\n' "${output}"
-    printf 'resizeable=%s\n' 'false'
-} >"${temporary}"
-mv -f -- "${temporary}" "${config_path}"
+temporary=$(mktemp "${config_path}.XXXXXX")
+trap 'rm -f -- "${temporary}"' EXIT
+cat >"${temporary}" <<EOF
+[vnc]
+refresh-rate=10
+[output]
+name=${output}
+force-on=true
+scale=${scale}
+transform=${transform}
+[output]
+name=vnc
+mirror-of=${output}
+resizeable=false
+EOF
+mv -fT -- "${temporary}" "${config_path}"

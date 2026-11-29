@@ -18,10 +18,13 @@ def go(*args):
 
 def documents(text):
     decoder = json.JSONDecoder()
-    while text.strip():
-        value, end = decoder.raw_decode(text.lstrip())
+    offset = 0
+    while offset < len(text):
+        if text[offset].isspace():
+            offset += 1
+            continue
+        value, offset = decoder.raw_decode(text, offset)
         yield value
-        text = text.lstrip()[end:]
 
 
 def notices(directory):
@@ -63,7 +66,7 @@ def main():
             raise SystemExit(f"No upstream license found: {name}")
         directories[name] = {directory}
     # Include additional notices in ancestors of compiled dependency packages.
-    for package in documents(go("list", "-deps", "-json", *commands)):
+    for package in documents(go("list", "-deps", "-json=Dir,Module", *commands)):
         name = package.get("Module", {}).get("Path")
         if name not in directories:
             continue

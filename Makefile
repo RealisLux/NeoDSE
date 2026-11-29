@@ -209,7 +209,7 @@ verify-dashboard:
 	$(NODE) --test internal/dashboard/*.test.js
 
 .PHONY: verify-dashboard-browser
-verify-dashboard-browser: verify-native-dependencies
+verify-dashboard-browser:
 	mkdir -p "$(BUILD_DIR)"
 	NEODSE_BROWSER_TEST=1 go test -json -count=1 -timeout=3m ./internal/dashboard -run '^TestDashboardBrowser$$' | \
 		tee "$(BUILD_DIR)/dashboard-browser-tests.jsonl" | python3 scripts/check-test-results.py \

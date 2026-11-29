@@ -6,15 +6,14 @@ PartOf=neodse-weston.service
 [Service]
 User=neodse-ui
 Group=neodse-ipc
-# Keep generated environment data and GTK/WebKit state private from the IPC group.
+# Keep GTK/WebKit state private from the IPC group.
 RuntimeDirectory=neodse-ui
 RuntimeDirectoryMode=0700
 RuntimeDirectoryPreserve=yes
 
 ExecCondition=/usr/bin/systemctl is-active --quiet neodse-weston.service
 # Prepare the session without opening another PAM session on Weston's VT.
-ExecStartPre=/usr/lib/neodse/neodse-session-environment
-ExecStart=/usr/bin/neodse-ui
+ExecStart=/usr/lib/neodse/neodse-session-environment
 Restart=always
 RestartSec=15s
 OOMPolicy=stop
@@ -66,8 +65,6 @@ Environment=XDG_DATA_HOME=/run/neodse-ui/data
 Environment=WAYLAND_DISPLAY=wayland-0
 Environment=XDG_SESSION_TYPE=wayland
 EnvironmentFile=-/etc/neodse/display.env
-# Missing on the first pre-start invocation; generated before ExecStart.
-EnvironmentFile=-/run/neodse-ui/session.env
 
 [Install]
 WantedBy=default.target

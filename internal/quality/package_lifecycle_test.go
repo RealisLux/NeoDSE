@@ -46,7 +46,7 @@ func TestReleasePublicationFailsClosed(t *testing.T) {
 		"mixed package versions", "wrong release version", "wrong sbom source",
 		"swapped scan reports", "wrong scan source", "wrong scan source type", "missing scan source",
 		"remote extra asset", "remote missing asset", "remote duplicate asset", "remote unfinished asset",
-		"remote malformed assets", "remote asset lookup failure",
+		"remote malformed assets", "remote asset lookup failure", "remote missing digest", "remote wrong digest",
 	} {
 		t.Run(scenario, func(t *testing.T) {
 			directory := t.TempDir()
@@ -56,12 +56,25 @@ func TestReleasePublicationFailsClosed(t *testing.T) {
 			}
 			writeReleaseFixture(t, assets, scenario, releaseFixtureVersion)
 			var remoteAssets []map[string]string
+			addAsset := func(name string) {
+				data, err := os.ReadFile(filepath.Join(assets, name))
+				if os.IsNotExist(err) {
+					// Local evidence rejection cases never reach the upload step.
+					return
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				remoteAssets = append(remoteAssets, map[string]string{
+					"name": name, "state": "uploaded", "digest": fmt.Sprintf("sha256:%x", sha256.Sum256(data)),
+				})
+			}
 			for _, name := range releaseFixturePackages {
 				for _, suffix := range []string{"", ".sha256"} {
-					remoteAssets = append(remoteAssets, map[string]string{"name": name + suffix, "state": "uploaded"})
+					addAsset(name + suffix)
 				}
 			}
-			remoteAssets = append(remoteAssets, map[string]string{"name": "SHA256SUMS", "state": "uploaded"})
+			addAsset("SHA256SUMS")
 			switch scenario {
 			case "remote extra asset":
 				remoteAssets = append(remoteAssets, map[string]string{"name": "obsolete-package.deb", "state": "uploaded"})
@@ -69,6 +82,10 @@ func TestReleasePublicationFailsClosed(t *testing.T) {
 				remoteAssets = remoteAssets[:len(remoteAssets)-1]
 			case "remote duplicate asset":
 				remoteAssets = append(remoteAssets[:len(remoteAssets)-1], remoteAssets[0])
+			case "remote missing digest":
+				delete(remoteAssets[0], "digest")
+			case "remote wrong digest":
+				remoteAssets[0]["digest"] = "sha256:" + strings.Repeat("0", 64)
 			case "remote unfinished asset":
 				remoteAssets[0]["state"] = "starter"
 			}
