@@ -12,7 +12,6 @@
 
 typedef struct
 {
-    guint id;
     guint interval;
     guint64 due;
     GSourceFunc callback;
@@ -60,8 +59,7 @@ guint __wrap_g_timeout_add_seconds(guint interval, GSourceFunc callback, gpointe
     g_assert_cmpuint(interval, >, 0);
     g_assert_cmpuint(timer_count, <, G_N_ELEMENTS(timers));
     guint id = ++timer_count;
-    timers[id - 1] = (TestTimer) { .id = id,
-        .interval = interval,
+    timers[id - 1] = (TestTimer) { .interval = interval,
         .due = elapsed_seconds + interval,
         .callback = callback,
         .data = data,
@@ -110,30 +108,18 @@ static void advance_timers(guint seconds)
 }
 
 /* create_web_view supplies an owned stand-in; production code still owns its lifecycle. */
-WebKitWebView* create_web_view(void)
+WebKitWebView* create_web_view(int index)
 {
+    TestView* view = g_new0(TestView, 1);
+    view->index = index;
     created_views++;
-    return (WebKitWebView*)g_new0(TestView, 1);
+    return (WebKitWebView*)view;
 }
 
-/* g_signal_connect_data accepts signal wiring without starting GTK or WebKit. */
-gulong g_signal_connect_data(gpointer instance, const gchar* signal, GCallback handler,
-    gpointer data, GClosureNotify destroy, GConnectFlags flags)
+GtkStackPage* gtk_stack_add_child(GtkStack* stack, GtkWidget* child)
 {
-    (void)instance;
-    (void)signal;
-    (void)handler;
-    (void)data;
-    (void)destroy;
-    (void)flags;
-    return 1;
-}
-
-/* gtk_stack_add_named leaves the stand-in view owned until gtk_stack_remove. */
-GtkStackPage* gtk_stack_add_named(GtkStack* stack, GtkWidget* child, const char* name)
-{
-    (void)stack;
-    ((TestView*)child)->index = (int)g_ascii_strtoll(name + strlen("view-"), NULL, 10);
+    g_assert_true(GTK_WIDGET(stack) == state.stack);
+    g_assert_nonnull(child);
     return NULL;
 }
 
@@ -161,15 +147,8 @@ void gtk_stack_set_visible_child(GtkStack* stack, GtkWidget* child)
 /* gtk_widget_grab_focus accepts the selected view without a display server. */
 gboolean gtk_widget_grab_focus(GtkWidget* widget)
 {
-    (void)widget;
+    g_assert_true(widget == visible_view);
     return TRUE;
-}
-
-/* gtk_widget_set_visible accepts the playlist stack's visibility change. */
-void gtk_widget_set_visible(GtkWidget* widget, gboolean visible)
-{
-    (void)widget;
-    (void)visible;
 }
 
 /* webkit_web_view_load_uri records initial loads so synchronization can preserve them. */
@@ -210,43 +189,6 @@ void show_waiting_screen(void) { visible_view = state.waiting_view; }
 /* update_overlays is outside the scheduling behavior under test. */
 void update_overlays(void) { }
 
-/* These callbacks are connected by production but never emitted by the inert views. */
-void playlist_view_load_changed(WebKitWebView* view, WebKitLoadEvent event, gpointer data)
-{
-    (void)view;
-    (void)event;
-    (void)data;
-}
-
-gboolean playlist_view_decide_policy(WebKitWebView* view, WebKitPolicyDecision* decision,
-    WebKitPolicyDecisionType type, gpointer data)
-{
-    (void)view;
-    (void)decision;
-    (void)type;
-    (void)data;
-    return FALSE;
-}
-
-gboolean playlist_view_load_failed(
-    WebKitWebView* view, WebKitLoadEvent event, const gchar* uri, GError* error, gpointer data)
-{
-    (void)view;
-    (void)event;
-    (void)uri;
-    (void)error;
-    (void)data;
-    return FALSE;
-}
-
-void playlist_view_process_terminated(
-    WebKitWebView* view, WebKitWebProcessTerminationReason reason, gpointer data)
-{
-    (void)view;
-    (void)reason;
-    (void)data;
-}
-
 /* reset_fixture starts each scenario with independent wall and monotonic clocks. */
 static void reset_fixture(void)
 {
@@ -267,6 +209,10 @@ static void apply_playlist(int count, int interval, time_t start)
     char* urls[]
         = { "https://example.test/one", "https://example.test/two", "https://example.test/three" };
     playlist_apply(urls, count, interval, start);
+    for (int i = 0; i < count; i++)
+    {
+        g_assert_cmpstr(((TestView*)state.views[i])->url, ==, urls[i]);
+    }
 }
 
 /* assert_visible checks externally visible content as well as its activation marker. */
@@ -370,7 +316,7 @@ static void test_sync_preserves_views_and_retry(void)
     apply_playlist(3, 10, 900);
     WebKitWebView* views[MAX_VIEWS];
     memcpy(views, state.views, sizeof(views));
-    schedule_playlist_retry(1);
+    playlist_record_view_failure(state.views[1], 1, TRUE);
     guint retry = state.retry_timers[1];
     guint previous_rotation = state.rotation_timer;
     wall_clock = 2000;
@@ -409,8 +355,8 @@ static void test_reload_all_views(void)
         WebKitWebView* views[MAX_VIEWS];
         memcpy(views, state.views, sizeof(views));
         guint rotation = state.rotation_timer;
-        schedule_playlist_retry(0);
-        schedule_playlist_retry(2);
+        playlist_record_view_failure(state.views[0], 0, TRUE);
+        playlist_record_view_failure(state.views[2], 2, TRUE);
         guint retry_first = state.retry_timers[0];
         guint retry_last = state.retry_timers[2];
 
@@ -445,7 +391,7 @@ static void test_replacement_and_cancellation(void)
 {
     reset_fixture();
     apply_playlist(3, 10, 2000);
-    schedule_playlist_retry(1);
+    playlist_record_view_failure(state.views[1], 1, TRUE);
     guint previous_rotation = state.rotation_timer;
     guint previous_retry = state.retry_timers[1];
     apply_playlist(2, 10, 900);

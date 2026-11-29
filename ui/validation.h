@@ -18,14 +18,9 @@
 #define PLAYLIST_INTERVAL_MAX 86400
 #define PLAYLIST_START_MAX ((gint64)4102444800LL)
 #define PLAYLIST_URL_MAX 8192
-#define NEODSE_SCALE_MIN 0.5
-#define NEODSE_SCALE_MAX 3.0
 
-/* Parses a finite scale within inclusive bounds without changing output on failure. */
-gboolean neodse_parse_scale(const char* value, double minimum, double maximum, double* result);
-
-/* Reads a display.env scale, keeping fallback when it is unset or invalid. */
-double neodse_env_scale(const char* name, double fallback);
+/* Reads a finite display scale from 0.5 through 3.0, defaulting to 1.0. */
+double neodse_env_scale(const char* name);
 
 /* Reads a display.env show/hide setting, keeping fallback when it is unset or invalid. */
 gboolean neodse_env_visibility(const char* name, gboolean fallback);

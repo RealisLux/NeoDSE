@@ -17,8 +17,7 @@ static void draw_border(
     (void)user_data;
     RendererState* state = renderer_state();
     double inset = MIN(state->border_width, MIN(width, height) / 2.0);
-    cairo_set_source_rgba(cr, state->border_color.red, state->border_color.green,
-        state->border_color.blue, state->border_color.alpha);
+    gdk_cairo_set_source_rgba(cr, &state->border_color);
     cairo_rectangle(cr, 0, 0, width, height);
     cairo_rectangle(cr, inset, inset, width - 2 * inset, height - 2 * inset);
     cairo_set_fill_rule(cr, CAIRO_FILL_RULE_EVEN_ODD);
@@ -95,17 +94,10 @@ static gboolean expire_border(gpointer user_data)
 /* destroy_border removes both sources before replacement or renderer teardown. */
 void destroy_border(void)
 {
-    if (renderer_state()->border_timer != 0)
-    {
-        g_source_remove(renderer_state()->border_timer);
-        renderer_state()->border_timer = 0;
-    }
-    if (renderer_state()->border_flash_timer != 0)
-    {
-        g_source_remove(renderer_state()->border_flash_timer);
-        renderer_state()->border_flash_timer = 0;
-    }
-    renderer_state()->border_flash_visible = TRUE;
+    RendererState* state = renderer_state();
+    g_clear_handle_id(&state->border_timer, g_source_remove);
+    g_clear_handle_id(&state->border_flash_timer, g_source_remove);
+    state->border_flash_visible = TRUE;
 }
 
 /* webview_show_border replaces both the color and expiry on the GTK owner thread. */

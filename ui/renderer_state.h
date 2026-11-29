@@ -8,7 +8,10 @@
 
 #ifndef NEODSE_RENDERER_STATE_H
 #define NEODSE_RENDERER_STATE_H
+
 #include "webview.h"
+#include <gtk/gtk.h>
+#include <webkit/webkit.h>
 
 #ifndef NEODSE_ASSET_DIR
 #define NEODSE_ASSET_DIR "/usr/share/neodse"
@@ -21,6 +24,14 @@
 #define LOGO_ATLAS_COLUMNS 9
 #define LOGO_ATLAS_CELL_WIDTH 650
 #define LOGO_ATLAS_CELL_HEIGHT 430
+
+typedef struct
+{
+    int count;
+    int interval;
+    time_t start_time;
+    gboolean started;
+} Playlist;
 
 typedef struct
 {
@@ -48,7 +59,6 @@ typedef struct
     GtkWidget* clock;
     GtkWidget* status_logo;
     GtkWidget* banner_label;
-    GtkWidget* banner_icon;
     guint rotation_timer;
     guint retry_timers[MAX_VIEWS];
     guint custom_banner_timer;
@@ -56,7 +66,6 @@ typedef struct
     guint waiting_logo_timer;
     int waiting_logo_width;
     int waiting_logo_height;
-    int waiting_logo_current_frame;
     gint64 waiting_logo_cycle_started;
     gboolean waiting_logo_enabled;
     cairo_surface_t* waiting_logo_wordmark;
@@ -90,43 +99,28 @@ typedef struct
     char* proxy_url;
     char* proxy_agent_id;
     char* proxy_auth_token;
-    char* default_agent_name;
-    char* default_agent_ip;
-    char* default_tunnel_ip;
-    char* default_status_stage;
-    char* default_status_severity;
-    char* default_status_message;
-    char* custom_banner_message;
-    char* custom_banner_severity;
-    GMainLoop* ui_main_loop;
 } RendererState;
 
 RendererState* renderer_state(void);
-void stop_timers(void);
-void clear_views(void);
-void schedule_playlist_retry(int index);
+void playlist_clear(void);
 void playlist_record_view_failure(WebKitWebView* view, int index, gboolean failed);
 void create_overlays(GtkOverlay* overlay);
+void install_overlay_css(const char* css);
 void destroy_overlays(void);
 void create_border(GtkOverlay* overlay);
 void destroy_border(void);
 void update_border(void);
 void update_overlays(void);
 void create_waiting_screen(void);
-void update_waiting_screen(void);
+void update_waiting_screen(const char* agent_name, const char* agent_ip, const char* tunnel_ip,
+    const char* severity, const char* message);
 void destroy_waiting_screen(void);
 GtkWidget* create_status_logo(void);
 void update_status_logo(void);
 void logo_status_color(const char* severity, GdkRGBA* color);
-cairo_surface_t* load_logo_atlas(void);
-WebKitWebView* create_web_view(void);
+cairo_surface_t* load_logo_mask(int frame, int width, int height);
+WebKitWebView* create_web_view(int index);
 void show_waiting_screen(void);
-void playlist_view_load_changed(WebKitWebView*, WebKitLoadEvent, gpointer);
-gboolean playlist_view_decide_policy(
-    WebKitWebView*, WebKitPolicyDecision*, WebKitPolicyDecisionType, gpointer);
-gboolean playlist_view_load_failed(
-    WebKitWebView*, WebKitLoadEvent, const gchar*, GError*, gpointer);
-void playlist_view_process_terminated(WebKitWebView*, WebKitWebProcessTerminationReason, gpointer);
 void browser_configure_view(WebKitWebView* view);
 void browser_configure_session(WebKitNetworkSession* session);
 #endif

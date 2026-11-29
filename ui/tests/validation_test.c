@@ -8,24 +8,26 @@
 
 #include "../validation.h"
 
-#include <glib.h>
-
 /* test_scales rejects NaN, infinity, invalid text, and out-of-range GTK dimensions. */
 static void test_scales(void)
 {
-    const char* invalid[] = { NULL, "", "nan", "NaN", "nan(1)", "inf", "-inf", "1e999", "0.49",
-        "3.01", "1px", "1.0 " };
+    const char* name = "NEODSE_TEST_SCALE";
+    const char* invalid[]
+        = { "", "nan", "NaN", "nan(1)", "inf", "-inf", "1e999", "0.49", "3.01", "1px", "1.0 " };
+    g_unsetenv(name);
+    g_assert_cmpfloat(neodse_env_scale(name), ==, 1.0);
     for (size_t i = 0; i < G_N_ELEMENTS(invalid); i++)
     {
-        double scale = 1.0;
-        g_assert_false(neodse_parse_scale(invalid[i], 0.5, 3.0, &scale));
-        g_assert_cmpfloat(scale, ==, 1.0);
+        g_setenv(name, invalid[i], TRUE);
+        g_assert_cmpfloat(neodse_env_scale(name), ==, 1.0);
     }
-    double scale;
-    g_assert_true(neodse_parse_scale("0.5", 0.5, 3.0, &scale));
-    g_assert_cmpfloat(scale, ==, 0.5);
-    g_assert_true(neodse_parse_scale("3.0", 0.5, 3.0, &scale));
-    g_assert_cmpfloat(scale, ==, 3.0);
+    g_setenv(name, "0.5", TRUE);
+    g_assert_cmpfloat(neodse_env_scale(name), ==, 0.5);
+    g_setenv(name, "2.5", TRUE);
+    g_assert_cmpfloat(neodse_env_scale(name), ==, 2.5);
+    g_setenv(name, "3.0", TRUE);
+    g_assert_cmpfloat(neodse_env_scale(name), ==, 3.0);
+    g_unsetenv(name);
 }
 
 /* test_environment_settings keeps defaults for unset and invalid display.env values. */
@@ -34,16 +36,10 @@ static void test_environment_settings(void)
     const char* name = "NEODSE_TEST_SETTING";
 
     g_unsetenv(name);
-    g_assert_cmpfloat(neodse_env_scale(name, 1.0), ==, 1.0);
     g_assert_true(neodse_env_visibility(name, TRUE));
     g_assert_false(neodse_env_visibility(name, FALSE));
     g_setenv(name, "", TRUE);
-    g_assert_cmpfloat(neodse_env_scale(name, 1.0), ==, 1.0);
     g_assert_false(neodse_env_visibility(name, FALSE));
-    g_setenv(name, "2.5", TRUE);
-    g_assert_cmpfloat(neodse_env_scale(name, 1.0), ==, 2.5);
-    g_setenv(name, "3.5", TRUE);
-    g_assert_cmpfloat(neodse_env_scale(name, 1.0), ==, 1.0);
     g_setenv(name, "show", TRUE);
     g_assert_true(neodse_env_visibility(name, FALSE));
     g_setenv(name, "hide", TRUE);
@@ -71,6 +67,11 @@ static void test_socket_paths(void)
 {
     g_assert_true(neodse_valid_socket_path("/run/neodse/ui.sock", 108));
     g_assert_false(neodse_valid_socket_path("/run/neodse/", 108));
+    g_assert_false(neodse_valid_socket_path("/run/neodse/.", 108));
+    g_assert_false(neodse_valid_socket_path("/run/neodse/..", 108));
+    g_assert_false(
+        neodse_valid_socket_path("/run/neodse/ui.sock", sizeof("/run/neodse/ui.sock") - 1));
+    g_assert_true(neodse_valid_socket_path("/run/neodse/ui.sock", sizeof("/run/neodse/ui.sock")));
     g_assert_false(neodse_valid_socket_path("/run/neodse/../ui.sock", 108));
     g_assert_false(neodse_valid_socket_path("/run/neodse/nested/ui.sock", 108));
     g_assert_false(neodse_valid_socket_path("/tmp/ui.sock", 108));
@@ -85,6 +86,7 @@ static void test_proxy_credentials(void)
     g_assert_false(neodse_valid_proxy_url("https://127.0.0.1:3129"));
     g_assert_false(neodse_valid_proxy_url("http://127.0.0.1"));
     g_assert_false(neodse_valid_proxy_url("http://127.0.0.1:65536"));
+    g_assert_false(neodse_valid_proxy_url("http://user@127.0.0.1:3129"));
     g_assert_true(neodse_valid_agent_id("display_01-a"));
     g_assert_false(neodse_valid_agent_id("../display"));
     g_assert_true(neodse_valid_agent_id("0123456789abcdef0123456789abcdef"));
@@ -93,6 +95,8 @@ static void test_proxy_credentials(void)
         "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"));
     g_assert_false(neodse_valid_proxy_token(
         "0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF"));
+    g_assert_false(neodse_valid_proxy_token(
+        "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef!"));
 }
 
 /* test_playlist_timing checks both edges of supported scheduling bounds. */

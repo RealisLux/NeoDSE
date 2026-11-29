@@ -32,9 +32,8 @@ GOFLAGS ?= -trimpath -buildmode=pie -mod=readonly
 GO_LDFLAGS := -w -X github.com/RealisLux/NeoDSE/internal/cli.Version=$(VERSION)
 UI_WARNING_FLAGS := -Wall -Wextra -Wformat=2 -Wformat-signedness -Werror -Wpedantic
 UI_HARDENING_CFLAGS := -fPIE -fstack-protector-strong -fno-common -D_FORTIFY_SOURCE=3
-UI_CFLAGS := -std=c17 -O2 -pipe $(UI_HARDENING_CFLAGS) $(UI_WARNING_FLAGS) \
-	-DNEODSE_VERSION='"$(VERSION)"'
-UI_TEST_CFLAGS := -std=c17 -O2 -pipe $(UI_HARDENING_CFLAGS) $(UI_WARNING_FLAGS)
+UI_CFLAGS := -std=c17 -O2 -pipe $(UI_HARDENING_CFLAGS) $(UI_WARNING_FLAGS)
+UI_TEST_CFLAGS := $(UI_CFLAGS)
 UI_SANITIZER_CFLAGS := -std=c17 -O1 -g -fno-omit-frame-pointer \
 	-fsanitize=address,undefined $(UI_WARNING_FLAGS)
 UI_LDFLAGS := -pie -Wl,-z,relro,-z,now
@@ -60,94 +59,54 @@ agent server transport proxy vnc-auth:
 
 .PHONY: verify-native-dependencies
 verify-native-dependencies:
-	pkg-config --print-errors --exists gtk4 webkitgtk-6.0 json-glib-1.0
+	pkg-config --print-errors --exists gtk4 webkitgtk-6.0 'json-glib-1.0 >= 1.10'
 
-ui: verify-native-dependencies
+ui-sanitize: UI_CFLAGS := $(UI_SANITIZER_CFLAGS)
+ui-sanitize ui-test-sanitize: UI_SUFFIX := -sanitize
+ui-sanitize ui-test-sanitize: UI_LDFLAGS := -Wl,-z,relro,-z,now
+
+ui ui-sanitize: verify-native-dependencies
 	mkdir -p "$(BUILD_DIR)"
-	$(CC) $(UI_CFLAGS) ui/*.c -o "$(BUILD_DIR)/neodse-ui" \
+	$(CC) $(UI_CFLAGS) -DNEODSE_VERSION='"$(VERSION)"' ui/*.c -o "$(BUILD_DIR)/neodse-ui$(UI_SUFFIX)" \
 		$(call system_cflags,gtk4 webkitgtk-6.0 json-glib-1.0) \
 		$$(pkg-config --libs gtk4 webkitgtk-6.0 json-glib-1.0) \
 		$(UI_LDFLAGS)
 
-ui-test:
+ui-test-sanitize: UI_TEST_CFLAGS := $(UI_SANITIZER_CFLAGS)
+ui-test-sanitize: export ASAN_OPTIONS := $(SANITIZER_OPTIONS)
+ui-test-sanitize: export UBSAN_OPTIONS := $(UNDEFINED_SANITIZER_OPTIONS)
+
+ui-test ui-test-sanitize: verify-native-dependencies
 	mkdir -p "$(BUILD_DIR)"
 	$(CC) $(UI_TEST_CFLAGS) ui/tests/validation_test.c ui/validation.c \
-		-o "$(BUILD_DIR)/neodse-ui-validation-test" \
+		-o "$(BUILD_DIR)/neodse-ui-validation-test$(UI_SUFFIX)" \
 		$(call system_cflags,glib-2.0) $$(pkg-config --libs glib-2.0) \
-		-pie -Wl,-z,relro,-z,now
-	"$(BUILD_DIR)/neodse-ui-validation-test"
+		$(UI_LDFLAGS)
+	"$(BUILD_DIR)/neodse-ui-validation-test$(UI_SUFFIX)"
 	$(CC) $(UI_TEST_CFLAGS) ui/tests/ipc_test.c ui/ipc.c ui/ipc_transport.c ui/validation.c \
-		-o "$(BUILD_DIR)/neodse-ui-ipc-test" \
-		$(call system_cflags,gtk4 webkitgtk-6.0 json-glib-1.0) \
-		$$(pkg-config --libs gtk4 webkitgtk-6.0 json-glib-1.0) \
-		-pthread -Wl,--wrap=calloc,--wrap=strdup -pie -Wl,-z,relro,-z,now
-	"$(BUILD_DIR)/neodse-ui-ipc-test"
+		-o "$(BUILD_DIR)/neodse-ui-ipc-test$(UI_SUFFIX)" \
+		$(call system_cflags,json-glib-1.0) $$(pkg-config --libs json-glib-1.0) \
+		-pthread -Wl,--wrap=calloc,--wrap=strdup $(UI_LDFLAGS)
+	"$(BUILD_DIR)/neodse-ui-ipc-test$(UI_SUFFIX)"
 	$(CC) $(UI_TEST_CFLAGS) ui/tests/ipc_server_test.c ui/ipc_server.c ui/validation.c \
-		-o "$(BUILD_DIR)/neodse-ui-ipc-server-test" \
+		-o "$(BUILD_DIR)/neodse-ui-ipc-server-test$(UI_SUFFIX)" \
 		$(call system_cflags,glib-2.0) $$(pkg-config --libs glib-2.0) \
 		-pthread -Wl,--wrap=accept4,--wrap=bind,--wrap=open,--wrap=openat,--wrap=__open_2,--wrap=__openat_2,--wrap=fstat,--wrap=fchmodat,--wrap=getpwnam \
-		-pie -Wl,-z,relro,-z,now
-	"$(BUILD_DIR)/neodse-ui-ipc-server-test"
+		$(UI_LDFLAGS)
+	"$(BUILD_DIR)/neodse-ui-ipc-server-test$(UI_SUFFIX)"
 	# Inert GTK/WebKit stand-ins need headers only; clocks and timers are wrapped.
 	$(CC) $(UI_TEST_CFLAGS) -DG_DISABLE_CAST_CHECKS ui/tests/playlist_test.c ui/playlist.c \
-		-o "$(BUILD_DIR)/neodse-ui-playlist-test" \
+		-o "$(BUILD_DIR)/neodse-ui-playlist-test$(UI_SUFFIX)" \
 		$(call system_cflags,gtk4 webkitgtk-6.0) $$(pkg-config --libs glib-2.0) \
 		-Wl,--wrap=time,--wrap=g_timeout_add_seconds,--wrap=g_source_remove \
-		-pie -Wl,-z,relro,-z,now
-	"$(BUILD_DIR)/neodse-ui-playlist-test"
+		$(UI_LDFLAGS)
+	"$(BUILD_DIR)/neodse-ui-playlist-test$(UI_SUFFIX)"
 	$(CC) $(UI_TEST_CFLAGS) -DG_DISABLE_CAST_CHECKS ui/tests/border_test.c ui/border.c \
-		-o "$(BUILD_DIR)/neodse-ui-border-test" \
+		-o "$(BUILD_DIR)/neodse-ui-border-test$(UI_SUFFIX)" \
 		$(call system_cflags,gtk4 webkitgtk-6.0) $$(pkg-config --libs gtk4) \
 		-Wl,--wrap=g_timeout_add_seconds,--wrap=g_timeout_add,--wrap=g_source_remove \
-		-pie -Wl,-z,relro,-z,now
-	"$(BUILD_DIR)/neodse-ui-border-test"
-
-ui-test-sanitize:
-	mkdir -p "$(BUILD_DIR)"
-	$(CC) $(UI_SANITIZER_CFLAGS) ui/tests/validation_test.c ui/validation.c \
-		-o "$(BUILD_DIR)/neodse-ui-validation-test-sanitize" \
-		$(call system_cflags,glib-2.0) $$(pkg-config --libs glib-2.0) \
-		-fsanitize=address,undefined -Wl,-z,relro,-z,now
-	ASAN_OPTIONS=$(SANITIZER_OPTIONS) UBSAN_OPTIONS=$(UNDEFINED_SANITIZER_OPTIONS) \
-		"$(BUILD_DIR)/neodse-ui-validation-test-sanitize"
-	$(CC) $(UI_SANITIZER_CFLAGS) ui/tests/ipc_test.c ui/ipc.c ui/ipc_transport.c ui/validation.c \
-		-o "$(BUILD_DIR)/neodse-ui-ipc-test-sanitize" \
-		$(call system_cflags,gtk4 webkitgtk-6.0 json-glib-1.0) \
-		$$(pkg-config --libs gtk4 webkitgtk-6.0 json-glib-1.0) \
-		-pthread -Wl,--wrap=calloc,--wrap=strdup -fsanitize=address,undefined \
-		-Wl,-z,relro,-z,now
-	ASAN_OPTIONS=$(SANITIZER_OPTIONS) UBSAN_OPTIONS=$(UNDEFINED_SANITIZER_OPTIONS) \
-		"$(BUILD_DIR)/neodse-ui-ipc-test-sanitize"
-	$(CC) $(UI_SANITIZER_CFLAGS) ui/tests/ipc_server_test.c ui/ipc_server.c ui/validation.c \
-		-o "$(BUILD_DIR)/neodse-ui-ipc-server-test-sanitize" \
-		$(call system_cflags,glib-2.0) $$(pkg-config --libs glib-2.0) \
-		-pthread -Wl,--wrap=accept4,--wrap=bind,--wrap=open,--wrap=openat,--wrap=__open_2,--wrap=__openat_2,--wrap=fstat,--wrap=fchmodat,--wrap=getpwnam \
-		-fsanitize=address,undefined -Wl,-z,relro,-z,now
-	ASAN_OPTIONS=$(SANITIZER_OPTIONS) UBSAN_OPTIONS=$(UNDEFINED_SANITIZER_OPTIONS) \
-		"$(BUILD_DIR)/neodse-ui-ipc-server-test-sanitize"
-	# Keep the production playlist code under the same deterministic clock fixture.
-	$(CC) $(UI_SANITIZER_CFLAGS) -DG_DISABLE_CAST_CHECKS ui/tests/playlist_test.c ui/playlist.c \
-		-o "$(BUILD_DIR)/neodse-ui-playlist-test-sanitize" \
-		$(call system_cflags,gtk4 webkitgtk-6.0) $$(pkg-config --libs glib-2.0) \
-		-Wl,--wrap=time,--wrap=g_timeout_add_seconds,--wrap=g_source_remove \
-		-fsanitize=address,undefined -Wl,-z,relro,-z,now
-	ASAN_OPTIONS=$(SANITIZER_OPTIONS) UBSAN_OPTIONS=$(UNDEFINED_SANITIZER_OPTIONS) \
-		"$(BUILD_DIR)/neodse-ui-playlist-test-sanitize"
-	$(CC) $(UI_SANITIZER_CFLAGS) -DG_DISABLE_CAST_CHECKS ui/tests/border_test.c ui/border.c \
-		-o "$(BUILD_DIR)/neodse-ui-border-test-sanitize" \
-		$(call system_cflags,gtk4 webkitgtk-6.0) $$(pkg-config --libs gtk4) \
-		-Wl,--wrap=g_timeout_add_seconds,--wrap=g_timeout_add,--wrap=g_source_remove \
-		-fsanitize=address,undefined -Wl,-z,relro,-z,now
-	ASAN_OPTIONS=$(SANITIZER_OPTIONS) UBSAN_OPTIONS=$(UNDEFINED_SANITIZER_OPTIONS) \
-		"$(BUILD_DIR)/neodse-ui-border-test-sanitize"
-
-ui-sanitize: verify-native-dependencies
-	mkdir -p "$(BUILD_DIR)"
-	$(CC) $(UI_SANITIZER_CFLAGS) -DNEODSE_VERSION='"$(VERSION)"' \
-		ui/*.c -o "$(BUILD_DIR)/neodse-ui-sanitize" \
-		$(call system_cflags,gtk4 webkitgtk-6.0 json-glib-1.0) \
-		$$(pkg-config --libs gtk4 webkitgtk-6.0 json-glib-1.0) \
-		-fsanitize=address,undefined -Wl,-z,relro,-z,now
+		$(UI_LDFLAGS)
+	"$(BUILD_DIR)/neodse-ui-border-test$(UI_SUFFIX)"
 
 test:
 	go test ./...

@@ -12,11 +12,10 @@
 static void configure_overlays(void)
 {
     RendererState* state = renderer_state();
-    state->banner_scale = neodse_env_scale("NEODSE_BANNER_SCALE", state->banner_scale);
-    state->friendly_name_scale
-        = neodse_env_scale("NEODSE_FRIENDLY_NAME_SCALE", state->friendly_name_scale);
+    state->banner_scale = neodse_env_scale("NEODSE_BANNER_SCALE");
+    state->friendly_name_scale = neodse_env_scale("NEODSE_FRIENDLY_NAME_SCALE");
     state->show_clock = neodse_env_visibility("NEODSE_UI_CLOCK", TRUE);
-    state->clock_scale = neodse_env_scale("NEODSE_CLOCK_SCALE", state->clock_scale);
+    state->clock_scale = neodse_env_scale("NEODSE_CLOCK_SCALE");
     /* The display name is shown by default when one is configured. */
     state->show_friendly_name = neodse_env_visibility("NEODSE_UI_FRIENDLY_NAME", TRUE);
     /* Banners, borders, display name and clock are hidden on the waiting screen by default. */
@@ -54,97 +53,49 @@ static int scaled_banner_size(int base_size)
     return (int)((double)base_size * renderer_state()->banner_scale + 0.5);
 }
 
-/* set_banner_visibility applies the waiting-screen gate independently to the
- * banner and persistent corner overlays. Their shared layout prevents overlap. */
-static void set_banner_visibility(gboolean visible)
-{
-    RendererState* state = renderer_state();
-    GtkWidget* screen
-        = state->stack != NULL ? gtk_stack_get_visible_child(GTK_STACK(state->stack)) : NULL;
-    gboolean show_overlays = state->show_overlays_on_waiting || screen != state->waiting_view;
-    visible = visible && show_overlays;
-    gtk_widget_set_visible(state->notification_banner, visible);
-    gboolean has_corner_overlay = FALSE;
-    if (state->clock != NULL)
-    {
-        gboolean show_clock = show_overlays && state->show_clock;
-        gtk_widget_set_visible(state->clock, show_clock);
-        has_corner_overlay = show_clock;
-    }
-    if (state->friendly_name != NULL)
-    {
-        const char* friendly_name = gtk_label_get_text(GTK_LABEL(state->friendly_name));
-        gboolean show_name = show_overlays && state->show_friendly_name && friendly_name != NULL
-            && friendly_name[0] != '\0';
-        gtk_widget_set_visible(state->friendly_name, show_name);
-        has_corner_overlay = has_corner_overlay || show_name;
-    }
-    gtk_widget_set_margin_top(
-        state->notification_banner, scaled_banner_size(has_corner_overlay ? 12 : 24));
-}
-
-/* update_overlays refreshes the status N and custom-message overlay visibility. */
 void update_overlays(void)
 {
+    RendererState* state = renderer_state();
     update_border();
-    if (renderer_state()->notification_banner == NULL || renderer_state()->banner_label == NULL)
-    {
-        return;
-    }
-
     update_status_logo();
-    GtkWidget* visible = renderer_state()->stack != NULL
-        ? gtk_stack_get_visible_child(GTK_STACK(renderer_state()->stack))
-        : NULL;
-    if (!renderer_state()->show_overlays_on_waiting && visible == renderer_state()->waiting_view)
-    {
-        set_banner_visibility(FALSE);
-        return;
-    }
 
-    const char* message = renderer_state()->custom_banner_message;
-    const char* severity = renderer_state()->custom_banner_severity;
+    GtkWidget* screen = gtk_stack_get_visible_child(GTK_STACK(state->stack));
+    gboolean show = state->show_overlays_on_waiting || screen != state->waiting_view;
+    gboolean clock = show && state->show_clock;
+    gboolean name = show && state->show_friendly_name
+        && *gtk_label_get_text(GTK_LABEL(state->friendly_name)) != '\0';
+    gtk_widget_set_visible(state->clock, clock);
+    gtk_widget_set_visible(state->friendly_name, name);
+    gtk_widget_set_visible(state->notification_banner, show && state->custom_banner_timer != 0);
+    gtk_widget_set_margin_top(
+        state->notification_banner, scaled_banner_size(clock || name ? 12 : 24));
+}
 
-    if (message == NULL)
-    {
-        set_banner_visibility(FALSE);
-        return;
-    }
-
-    gtk_label_set_text(GTK_LABEL(renderer_state()->banner_label), message);
-    gtk_widget_remove_css_class(renderer_state()->notification_banner, "banner-info");
-    gtk_widget_remove_css_class(renderer_state()->notification_banner, "banner-warning");
-    gtk_widget_remove_css_class(renderer_state()->notification_banner, "banner-critical");
-    if (g_strcmp0(severity, "warning") == 0)
-    {
-        gtk_widget_add_css_class(renderer_state()->notification_banner, "banner-warning");
-    }
-    else if (g_strcmp0(severity, "critical") == 0)
-    {
-        gtk_widget_add_css_class(renderer_state()->notification_banner, "banner-critical");
-    }
-    else
-    {
-        gtk_widget_add_css_class(renderer_state()->notification_banner, "banner-info");
-    }
-    set_banner_visibility(TRUE);
+void install_overlay_css(const char* css)
+{
+    GtkCssProvider* provider = gtk_css_provider_new();
+    gtk_css_provider_load_from_string(provider, css);
+    gtk_style_context_add_provider_for_display(gdk_display_get_default(),
+        GTK_STYLE_PROVIDER(provider), GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+    g_object_unref(provider);
 }
 
 /* create_notification_banner builds the custom-message overlay above WebKit content. */
 static GtkWidget* create_notification_banner(void)
 {
+    RendererState* state = renderer_state();
     GtkWidget* box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, scaled_banner_size(12));
-    renderer_state()->banner_icon = gtk_image_new_from_icon_name("dialog-information-symbolic");
-    renderer_state()->banner_label = gtk_label_new("");
+    GtkWidget* icon = gtk_image_new_from_icon_name("dialog-information-symbolic");
+    state->banner_label = gtk_label_new("");
 
-    gtk_image_set_pixel_size(GTK_IMAGE(renderer_state()->banner_icon), scaled_banner_size(24));
+    gtk_image_set_pixel_size(GTK_IMAGE(icon), scaled_banner_size(24));
     /* Keep messages on one line, truncating them within the screen margins. */
-    gtk_label_set_single_line_mode(GTK_LABEL(renderer_state()->banner_label), TRUE);
-    gtk_label_set_ellipsize(GTK_LABEL(renderer_state()->banner_label), PANGO_ELLIPSIZE_END);
-    gtk_label_set_justify(GTK_LABEL(renderer_state()->banner_label), GTK_JUSTIFY_CENTER);
+    gtk_label_set_single_line_mode(GTK_LABEL(state->banner_label), TRUE);
+    gtk_label_set_ellipsize(GTK_LABEL(state->banner_label), PANGO_ELLIPSIZE_END);
+    gtk_label_set_justify(GTK_LABEL(state->banner_label), GTK_JUSTIFY_CENTER);
     gtk_widget_add_css_class(box, "notification-banner");
-    gtk_box_append(GTK_BOX(box), renderer_state()->banner_icon);
-    gtk_box_append(GTK_BOX(box), renderer_state()->banner_label);
+    gtk_box_append(GTK_BOX(box), icon);
+    gtk_box_append(GTK_BOX(box), state->banner_label);
     gtk_widget_set_halign(box, GTK_ALIGN_CENTER);
     gtk_widget_set_valign(box, GTK_ALIGN_START);
     gtk_widget_set_margin_top(box, scaled_banner_size(24));
@@ -152,7 +103,6 @@ static GtkWidget* create_notification_banner(void)
     gtk_widget_set_margin_end(box, scaled_banner_size(24));
     gtk_widget_set_visible(box, FALSE);
 
-    GtkCssProvider* provider = gtk_css_provider_new();
     char* css = g_strdup_printf(".notification-banner {"
                                 " color: white;"
                                 " border: %dpx solid rgba(255, 255, 255, 0.28);"
@@ -168,11 +118,8 @@ static GtkWidget* create_notification_banner(void)
         scaled_banner_size(1), scaled_banner_size(14), scaled_banner_size(14),
         scaled_banner_size(22), scaled_banner_size(8), scaled_banner_size(28),
         scaled_banner_size(18));
-    gtk_css_provider_load_from_string(provider, css);
+    install_overlay_css(css);
     g_free(css);
-    gtk_style_context_add_provider_for_display(gdk_display_get_default(),
-        GTK_STYLE_PROVIDER(provider), GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
-    g_object_unref(provider);
 
     return box;
 }
@@ -183,8 +130,6 @@ static gboolean expire_custom_banner(gpointer user_data)
 {
     (void)user_data;
     renderer_state()->custom_banner_timer = 0;
-    g_clear_pointer(&renderer_state()->custom_banner_message, g_free);
-    g_clear_pointer(&renderer_state()->custom_banner_severity, g_free);
     update_overlays();
     return G_SOURCE_REMOVE;
 }
@@ -193,22 +138,35 @@ static gboolean expire_custom_banner(gpointer user_data)
  */
 void webview_show_banner(const char* message, const char* severity, guint duration_seconds)
 {
-    if (renderer_state()->custom_banner_timer != 0)
+    RendererState* state = renderer_state();
+    g_clear_handle_id(&state->custom_banner_timer, g_source_remove);
+    if (message != NULL)
     {
-        g_source_remove(renderer_state()->custom_banner_timer);
+        gtk_label_set_text(GTK_LABEL(state->banner_label), message);
+        GtkWidget* banner = state->notification_banner;
+        gtk_widget_remove_css_class(banner, "banner-info");
+        gtk_widget_remove_css_class(banner, "banner-warning");
+        gtk_widget_remove_css_class(banner, "banner-critical");
+        const char* style = "banner-info";
+        if (g_strcmp0(severity, "warning") == 0)
+        {
+            style = "banner-warning";
+        }
+        else if (g_strcmp0(severity, "critical") == 0)
+        {
+            style = "banner-critical";
+        }
+        gtk_widget_add_css_class(banner, style);
+        state->custom_banner_timer
+            = g_timeout_add_seconds(duration_seconds, expire_custom_banner, NULL);
     }
-    g_free(renderer_state()->custom_banner_message);
-    g_free(renderer_state()->custom_banner_severity);
-    renderer_state()->custom_banner_message = g_strdup(message);
-    renderer_state()->custom_banner_severity = g_strdup(severity);
-    renderer_state()->custom_banner_timer
-        = g_timeout_add_seconds(duration_seconds, expire_custom_banner, NULL);
     update_overlays();
 }
 
 /* create_overlays builds the custom banner, display name and clock once. */
 void create_overlays(GtkOverlay* overlay)
 {
+    RendererState* state = renderer_state();
     configure_overlays();
 
     /* GTK measures the corner row at the taller visible label's actual height,
@@ -220,71 +178,56 @@ void create_overlays(GtkOverlay* overlay)
     gtk_widget_set_can_target(top_overlays, FALSE);
     gtk_overlay_add_overlay(overlay, top_overlays);
     gtk_box_append(GTK_BOX(top_overlays), corners);
-    renderer_state()->notification_banner = create_notification_banner();
+    state->notification_banner = create_notification_banner();
     gtk_widget_set_can_target(renderer_state()->notification_banner, FALSE);
-    gtk_box_append(GTK_BOX(top_overlays), renderer_state()->notification_banner);
-    renderer_state()->friendly_name = gtk_label_new("");
+    gtk_box_append(GTK_BOX(top_overlays), state->notification_banner);
+    state->friendly_name = gtk_label_new("");
     gtk_widget_set_can_target(renderer_state()->friendly_name, FALSE);
-    gtk_widget_add_css_class(renderer_state()->friendly_name, "friendly-name");
-    gtk_widget_set_halign(renderer_state()->friendly_name, GTK_ALIGN_START);
-    gtk_widget_set_valign(renderer_state()->friendly_name, GTK_ALIGN_START);
-    int friendly_margin = (int)(24.0 * renderer_state()->friendly_name_scale + 0.5);
-    gtk_widget_set_margin_start(renderer_state()->friendly_name, friendly_margin);
-    gtk_label_set_ellipsize(GTK_LABEL(renderer_state()->friendly_name), PANGO_ELLIPSIZE_END);
-    gtk_label_set_max_width_chars(GTK_LABEL(renderer_state()->friendly_name), 48);
-    gtk_widget_set_visible(renderer_state()->friendly_name, FALSE);
-    gtk_overlay_add_overlay(GTK_OVERLAY(corners), renderer_state()->friendly_name);
-    gtk_overlay_set_measure_overlay(GTK_OVERLAY(corners), renderer_state()->friendly_name, TRUE);
-    renderer_state()->clock = gtk_label_new("");
-    gtk_widget_set_can_target(renderer_state()->clock, FALSE);
-    gtk_widget_add_css_class(renderer_state()->clock, "clock");
-    gtk_widget_set_halign(renderer_state()->clock, GTK_ALIGN_END);
-    gtk_widget_set_valign(renderer_state()->clock, GTK_ALIGN_START);
-    int clock_margin = (int)(24.0 * renderer_state()->clock_scale + 0.5);
-    gtk_widget_set_margin_end(renderer_state()->clock, clock_margin);
-    gtk_widget_set_visible(renderer_state()->clock, renderer_state()->show_clock);
-    gtk_overlay_add_overlay(GTK_OVERLAY(corners), renderer_state()->clock);
-    gtk_overlay_set_measure_overlay(GTK_OVERLAY(corners), renderer_state()->clock, TRUE);
-    if (renderer_state()->show_clock)
+    gtk_widget_add_css_class(state->friendly_name, "friendly-name");
+    gtk_widget_set_halign(state->friendly_name, GTK_ALIGN_START);
+    gtk_widget_set_valign(state->friendly_name, GTK_ALIGN_START);
+    int friendly_margin = (int)(24.0 * state->friendly_name_scale + 0.5);
+    gtk_widget_set_margin_start(state->friendly_name, friendly_margin);
+    gtk_label_set_ellipsize(GTK_LABEL(state->friendly_name), PANGO_ELLIPSIZE_END);
+    gtk_label_set_max_width_chars(GTK_LABEL(state->friendly_name), 48);
+    gtk_widget_set_visible(state->friendly_name, FALSE);
+    gtk_overlay_add_overlay(GTK_OVERLAY(corners), state->friendly_name);
+    gtk_overlay_set_measure_overlay(GTK_OVERLAY(corners), state->friendly_name, TRUE);
+    state->clock = gtk_label_new("");
+    gtk_widget_set_can_target(state->clock, FALSE);
+    gtk_widget_add_css_class(state->clock, "clock");
+    gtk_widget_set_halign(state->clock, GTK_ALIGN_END);
+    gtk_widget_set_valign(state->clock, GTK_ALIGN_START);
+    int clock_margin = (int)(24.0 * state->clock_scale + 0.5);
+    gtk_widget_set_margin_end(state->clock, clock_margin);
+    gtk_widget_set_visible(state->clock, state->show_clock);
+    gtk_overlay_add_overlay(GTK_OVERLAY(corners), state->clock);
+    gtk_overlay_set_measure_overlay(GTK_OVERLAY(corners), state->clock, TRUE);
+    if (state->show_clock)
     {
         update_clock(NULL);
-        renderer_state()->clock_timer = g_timeout_add_seconds(1, update_clock, NULL);
+        state->clock_timer = g_timeout_add_seconds(1, update_clock, NULL);
     }
-    GtkCssProvider* provider = gtk_css_provider_new();
     char* styles = g_strdup_printf(
         ".friendly-name, .clock { color: white; background: #000;"
         " border-radius: 0; font-weight: 700; }"
         " .friendly-name { padding: %dpx %dpx; font-size: %dpx; }"
         " .clock { padding: %dpx %dpx; font-size: %dpx; font-family: monospace; }",
-        (int)(8.0 * renderer_state()->friendly_name_scale + 0.5),
-        (int)(12.0 * renderer_state()->friendly_name_scale + 0.5),
-        (int)(18.0 * renderer_state()->friendly_name_scale + 0.5),
-        (int)(8.0 * renderer_state()->clock_scale + 0.5),
-        (int)(12.0 * renderer_state()->clock_scale + 0.5),
-        (int)(18.0 * renderer_state()->clock_scale + 0.5));
-    gtk_css_provider_load_from_string(provider, styles);
+        (int)(8.0 * state->friendly_name_scale + 0.5),
+        (int)(12.0 * state->friendly_name_scale + 0.5),
+        (int)(18.0 * state->friendly_name_scale + 0.5), (int)(8.0 * state->clock_scale + 0.5),
+        (int)(12.0 * state->clock_scale + 0.5), (int)(18.0 * state->clock_scale + 0.5));
+    install_overlay_css(styles);
     g_free(styles);
-    gtk_style_context_add_provider_for_display(gdk_display_get_default(),
-        GTK_STYLE_PROVIDER(provider), GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
-    g_object_unref(provider);
     g_signal_connect(
-        renderer_state()->stack, "notify::visible-child", G_CALLBACK(visible_screen_changed), NULL);
+        state->stack, "notify::visible-child", G_CALLBACK(visible_screen_changed), NULL);
 }
 
-/* destroy_overlays releases timers and cached custom messages before window teardown. */
+/* Cancel sources before their target widgets are destroyed. */
 void destroy_overlays(void)
 {
     destroy_border();
-    if (renderer_state()->clock_timer != 0)
-    {
-        g_source_remove(renderer_state()->clock_timer);
-        renderer_state()->clock_timer = 0;
-    }
-    if (renderer_state()->custom_banner_timer != 0)
-    {
-        g_source_remove(renderer_state()->custom_banner_timer);
-        renderer_state()->custom_banner_timer = 0;
-    }
-    g_clear_pointer(&renderer_state()->custom_banner_message, g_free);
-    g_clear_pointer(&renderer_state()->custom_banner_severity, g_free);
+    RendererState* state = renderer_state();
+    g_clear_handle_id(&state->clock_timer, g_source_remove);
+    g_clear_handle_id(&state->custom_banner_timer, g_source_remove);
 }

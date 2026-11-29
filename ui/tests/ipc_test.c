@@ -36,42 +36,22 @@ static char* last_value;
 static char* last_stage;
 static char* last_severity;
 static char* last_friendly_name;
-static int allocation_call;
-static int fail_allocation_at = -1;
-static gboolean fail_strdup;
+static int fail_allocation_at;
 
-/* __real_calloc names the allocator behind the link-time failure wrapper. */
 void* __real_calloc(size_t count, size_t size);
-
-/* __real_strdup names the duplicator behind the link-time failure wrapper. */
 char* __real_strdup(const char* value);
 
-/* __wrap_calloc injects a failure at a selected allocation call. */
+static gboolean fail_allocation(void)
+{
+    return fail_allocation_at > 0 && --fail_allocation_at == 0;
+}
+
 void* __wrap_calloc(size_t count, size_t size)
 {
-    allocation_call++;
-    if (allocation_call == fail_allocation_at)
-    {
-        return NULL;
-    }
-    return __real_calloc(count, size);
+    return fail_allocation() ? NULL : __real_calloc(count, size);
 }
 
-/* __wrap_strdup injects URL-copy failures for parser cleanup coverage. */
-char* __wrap_strdup(const char* value)
-{
-    if (fail_strdup)
-    {
-        return NULL;
-    }
-    return __real_strdup(value);
-}
-
-/* webview_init is an inert renderer stub required by the IPC test link. */
-void webview_init(void) { }
-
-/* webview_set_main_loop accepts the loop without changing test state. */
-void webview_set_main_loop(GMainLoop* main_loop) { (void)main_loop; }
+char* __wrap_strdup(const char* value) { return fail_allocation() ? NULL : __real_strdup(value); }
 
 /* webview_set_proxy_config records validated proxy dispatches. */
 void webview_set_proxy_config(const char* url)
@@ -198,6 +178,11 @@ static void test_malformed_messages(void)
 {
     const char* messages[] = { "", "{", "[]", "{}", "{\"cmd\":false}", "{\"cmd\":\"unknown\"}",
         "{\"cmd\":\"default\",\"extra\":true}", "{\"cmd\":\"status\",\"message\":42}",
+        "{\"cmd\":\"status\",\"agent_name\":\"Display\",\"unknown\":true}",
+        "{\"cmd\":\"banner\",\"message\":\" "
+        "\\t\\n\\f\\r\",\"severity\":\"info\",\"duration_seconds\":1}",
+        "{\"cmd\":\"playlist\",\"urls\":[\"https://example.test\"],\"start_at\":null}",
+        "{\"cmd\":\"playback\",\"start_at\":100,\"urls\":[\"https://example.test\"]}",
         "{\"cmd\":\"status\",\"severity\":\"error\"}",
         "{\"cmd\":\"banner\",\"message\":\"\",\"severity\":\"info\",\"duration_seconds\":10}",
         "{\"cmd\":\"banner\",\"message\":\"hello\",\"severity\":\"error\",\"duration_seconds\":10}",
@@ -276,6 +261,18 @@ static void test_valid_messages(void)
     g_assert_cmpint(banner_calls, ==, 1);
     g_assert_cmpuint(banner_duration, ==, 30);
     g_assert_cmpstr(last_value, ==, "warning:Maintenance soon");
+
+    g_assert_true(process("{\"cmd\":\"banner\",\"message\":\"\\u000b\",\"severity\":\"info\","
+                          "\"duration_seconds\":1}"));
+    drain_main_context();
+    g_assert_cmpstr(last_value, ==, "info:\v");
+
+    g_assert_true(process("{\"cmd\":\"status\"}"));
+    drain_main_context();
+    g_assert_cmpstr(last_friendly_name, ==, "");
+    g_assert_cmpstr(last_stage, ==, DEFAULT_STATUS_STAGE);
+    g_assert_cmpstr(last_severity, ==, "info");
+    g_assert_cmpstr(last_value, ==, DEFAULT_STATUS_MESSAGE);
 
     g_assert_true(process("{\"cmd\":\"playlist\",\"urls\":[\"https://example.test\"],"
                           "\"start_at\":0}"));
@@ -358,20 +355,21 @@ static void test_bounds(void)
     g_free(large);
 }
 
-/* test_allocation_failures verifies safe rejection at each owned allocation. */
+static void assert_allocation_failures(const char* message, int allocations)
+{
+    for (int i = 1; i <= allocations; i++)
+    {
+        fail_allocation_at = i;
+        g_assert_false(process(message));
+        g_assert_cmpint(fail_allocation_at, ==, 0);
+    }
+}
+
 static void test_allocation_failures(void)
 {
-    const char* playlist = "{\"cmd\":\"playlist\",\"urls\":[\"https://example.test\"]}";
-    allocation_call = 0;
-    fail_allocation_at = 1;
-    g_assert_false(process(playlist));
-    allocation_call = 0;
-    fail_allocation_at = 2;
-    g_assert_false(process(playlist));
-    fail_allocation_at = -1;
-    fail_strdup = TRUE;
-    g_assert_false(process(playlist));
-    fail_strdup = FALSE;
+    assert_allocation_failures("{\"cmd\":\"playlist\",\"urls\":[\"https://example.test/a\","
+                               "\"https://example.test/b\"],\"interval\":30}",
+        3);
 }
 
 static const char* update_messages[] = {
@@ -466,16 +464,12 @@ static void test_update_shutdown(void)
 /* test_update_allocation_failures rejects incomplete copies before queuing work. */
 static void test_update_allocation_failures(void)
 {
+    const int allocations[] = { 2, 3, 8, 3, 2 }; /* Message plus its string arguments. */
+    G_STATIC_ASSERT(G_N_ELEMENTS(allocations) == G_N_ELEMENTS(update_messages));
     int before = update_calls();
     for (guint i = 0; i < G_N_ELEMENTS(update_messages); i++)
     {
-        allocation_call = 0;
-        fail_allocation_at = 1;
-        g_assert_false(process(update_messages[i]));
-        fail_allocation_at = -1;
-        fail_strdup = TRUE;
-        g_assert_false(process(update_messages[i]));
-        fail_strdup = FALSE;
+        assert_allocation_failures(update_messages[i], allocations[i]);
     }
     drain_main_context();
     g_assert_cmpint(update_calls(), ==, before);

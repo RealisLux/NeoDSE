@@ -19,18 +19,14 @@
 #define NEODSE_VERSION "dev"
 #endif
 
-/* stop_main_loop requests orderly shutdown from a Unix signal. */
 static gboolean stop_main_loop(gpointer data)
 {
     g_main_loop_quit(data);
     return G_SOURCE_CONTINUE;
 }
 
-/* main handles version output and runs the renderer until its window closes. */
 int main(int argc, char** argv)
 {
-    GMainLoop* main_loop;
-
     (void)setvbuf(stdout, NULL, _IOLBF, 0);
     (void)setvbuf(stderr, NULL, _IOLBF, 0);
 
@@ -46,15 +42,14 @@ int main(int argc, char** argv)
     }
 
     gtk_init();
-    webview_init();
+    g_autoptr(GMainLoop) main_loop = g_main_loop_new(NULL, FALSE);
+    webview_init(main_loop);
     if (!ipc_start())
     {
         fprintf(stderr, "neodse-ui: IPC initialization failed\n");
         webview_destroy();
         return 1;
     }
-    main_loop = g_main_loop_new(NULL, FALSE);
-    webview_set_main_loop(main_loop);
     guint term_source = g_unix_signal_add(SIGTERM, stop_main_loop, main_loop);
     guint int_source = g_unix_signal_add(SIGINT, stop_main_loop, main_loop);
     g_main_loop_run(main_loop);
@@ -62,7 +57,5 @@ int main(int argc, char** argv)
     g_source_remove(int_source);
     ipc_stop();
     webview_destroy();
-    g_main_loop_unref(main_loop);
-
     return 0;
 }

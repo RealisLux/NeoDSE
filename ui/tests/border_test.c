@@ -17,9 +17,7 @@ static GtkDrawingAreaDrawFunc draw;
 static GSourceFunc expiry;
 static GSourceFunc flash;
 static guint next_timer;
-static guint removed_timer;
-static guint removed_timers[64];
-static guint removed_count;
+static gboolean removed_timers[64];
 
 RendererState* renderer_state(void) { return &state; }
 GtkWidget* gtk_drawing_area_new(void) { return (GtkWidget*)&widget; }
@@ -69,22 +67,12 @@ guint __wrap_g_timeout_add(guint interval, GSourceFunc function, gpointer data)
 }
 gboolean __wrap_g_source_remove(guint tag)
 {
-    removed_timer = tag;
-    g_assert_cmpuint(removed_count, <, G_N_ELEMENTS(removed_timers));
-    removed_timers[removed_count++] = tag;
+    g_assert_cmpuint(tag, >, 0);
+    g_assert_cmpuint(tag, <=, next_timer);
+    g_assert_cmpuint(tag, <, G_N_ELEMENTS(removed_timers));
+    g_assert_false(removed_timers[tag]);
+    removed_timers[tag] = TRUE;
     return TRUE;
-}
-
-static gboolean was_removed(guint tag)
-{
-    for (guint i = 0; i < removed_count; i++)
-    {
-        if (removed_timers[i] == tag)
-        {
-            return TRUE;
-        }
-    }
-    return FALSE;
 }
 
 /* assert_pixels checks all four edges and the transparent page interior. */
@@ -123,7 +111,7 @@ static void test_border_lifecycle(void)
     assert_pixels(100, 80, 0xff1565c0);
     guint old_timer = state.border_timer;
     webview_show_border("warning", 300);
-    g_assert_cmpuint(removed_timer, ==, old_timer);
+    g_assert_true(removed_timers[old_timer]);
     assert_pixels(120, 90, 0xffef6c00);
     webview_show_border("critical", 30);
     assert_pixels(100, 80, 0xffc62828);
@@ -133,7 +121,7 @@ static void test_border_lifecycle(void)
     webview_show_border("info", 1);
     old_timer = state.border_timer;
     destroy_border();
-    g_assert_cmpuint(removed_timer, ==, old_timer);
+    g_assert_true(removed_timers[old_timer]);
     g_assert_cmpuint(state.border_timer, ==, 0);
 }
 
@@ -196,8 +184,8 @@ static void test_flashing(void)
     webview_show_border("critical", 60);
     g_assert_true(visible);
     assert_pixels(100, 80, 0xffc62828);
-    g_assert_true(was_removed(original_expiry));
-    g_assert_true(was_removed(original_flash));
+    g_assert_true(removed_timers[original_expiry]);
+    g_assert_true(removed_timers[original_flash]);
     g_assert_cmpuint(state.border_timer, !=, original_expiry);
     g_assert_cmpuint(state.border_flash_timer, !=, original_flash);
     original_flash = state.border_flash_timer;
@@ -205,15 +193,15 @@ static void test_flashing(void)
     g_assert_false(visible);
     g_assert_cmpuint(state.border_timer, ==, 0);
     g_assert_cmpuint(state.border_flash_timer, ==, 0);
-    g_assert_true(was_removed(original_flash));
+    g_assert_true(removed_timers[original_flash]);
     webview_show_border("info", 30);
     original_expiry = state.border_timer;
     original_flash = state.border_flash_timer;
     destroy_border();
     g_assert_cmpuint(state.border_timer, ==, 0);
     g_assert_cmpuint(state.border_flash_timer, ==, 0);
-    g_assert_true(was_removed(original_expiry));
-    g_assert_true(was_removed(original_flash));
+    g_assert_true(removed_timers[original_expiry]);
+    g_assert_true(removed_timers[original_flash]);
 }
 
 static void test_flash_setting(void)

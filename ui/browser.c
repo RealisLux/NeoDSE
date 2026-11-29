@@ -8,7 +8,6 @@
 #include "renderer_state.h"
 #include "validation.h"
 
-/* deny_permission prevents websites from acquiring host or user capabilities. */
 static gboolean deny_permission(
     WebKitWebView* view, WebKitPermissionRequest* request, gpointer data)
 {
@@ -18,7 +17,6 @@ static gboolean deny_permission(
     return TRUE;
 }
 
-/* dismiss_script_dialog keeps remote content from waiting for kiosk interaction. */
 static gboolean dismiss_script_dialog(
     WebKitWebView* view, WebKitScriptDialog* dialog, gpointer data)
 {
@@ -37,7 +35,6 @@ static gboolean dismiss_script_dialog(
     return TRUE;
 }
 
-/* deny_print prevents remote scripts from opening an unattended print dialog. */
 static gboolean deny_print(WebKitWebView* view, WebKitPrintOperation* operation, gpointer data)
 {
     (void)view;
@@ -46,7 +43,6 @@ static gboolean deny_print(WebKitWebView* view, WebKitPrintOperation* operation,
     return TRUE;
 }
 
-/* cancel_file_chooser prevents remote pages from opening a host-file upload surface. */
 static gboolean cancel_file_chooser(
     WebKitWebView* view, WebKitFileChooserRequest* request, gpointer data)
 {
@@ -56,7 +52,6 @@ static gboolean cancel_file_chooser(
     return TRUE;
 }
 
-/* cancel_download prevents persistent writes and unmanaged download surfaces. */
 static void cancel_download(WebKitNetworkSession* session, WebKitDownload* download, gpointer data)
 {
     (void)session;
@@ -64,32 +59,27 @@ static void cancel_download(WebKitNetworkSession* session, WebKitDownload* downl
     webkit_download_cancel(download);
 }
 
-/* restrict_navigation allows only validated remote display URLs. */
 static gboolean restrict_navigation(WebKitWebView* view, WebKitPolicyDecision* decision,
     WebKitPolicyDecisionType type, gpointer data)
 {
     (void)view;
     (void)data;
-    if (type == WEBKIT_POLICY_DECISION_TYPE_NEW_WINDOW_ACTION)
+    if (type == WEBKIT_POLICY_DECISION_TYPE_NAVIGATION_ACTION)
     {
-        webkit_policy_decision_ignore(decision);
-        return TRUE;
+        WebKitNavigationAction* action = webkit_navigation_policy_decision_get_navigation_action(
+            WEBKIT_NAVIGATION_POLICY_DECISION(decision));
+        const char* uri = webkit_uri_request_get_uri(webkit_navigation_action_get_request(action));
+        if (g_strcmp0(uri, "about:blank") == 0 || neodse_valid_remote_url(uri))
+        {
+            return FALSE;
+        }
     }
-    if (type != WEBKIT_POLICY_DECISION_TYPE_NAVIGATION_ACTION)
+    else if (type != WEBKIT_POLICY_DECISION_TYPE_NEW_WINDOW_ACTION)
     {
         return FALSE;
     }
-    WebKitNavigationAction* action = webkit_navigation_policy_decision_get_navigation_action(
-        WEBKIT_NAVIGATION_POLICY_DECISION(decision));
-    const char* uri = webkit_uri_request_get_uri(webkit_navigation_action_get_request(action));
-    gboolean allowed
-        = uri != NULL && (g_str_equal(uri, "about:blank") || neodse_valid_remote_url(uri));
-    if (!allowed)
-    {
-        webkit_policy_decision_ignore(decision);
-        return TRUE;
-    }
-    return FALSE;
+    webkit_policy_decision_ignore(decision);
+    return TRUE;
 }
 
 /* browser_configure_view installs policy before the first navigation. */

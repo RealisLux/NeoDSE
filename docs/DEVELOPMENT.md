@@ -15,9 +15,9 @@ switching: a plain `go version` can report a downloaded toolchain even when the
 executable on `PATH` is older. Distribution Go packages may also be older.
 
 Go programs use `CGO_ENABLED=0`. The C17 renderer uses distribution packages for
-GTK 4, the `webkitgtk-6.0` API and JSON-GLib. Enable security/updates repositories
-before installing development packages; `make verify-native-dependencies` checks
-the required libraries through `pkg-config`.
+GTK 4, the `webkitgtk-6.0` API and JSON-GLib 1.10 or newer for strict parsing.
+Enable security/updates repositories before installing development packages.
+`make verify-native-dependencies` checks these libraries through `pkg-config`.
 
 On Debian 13 or Ubuntu 26.04:
 

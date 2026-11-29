@@ -9,30 +9,16 @@
 #ifndef NEODSE_WEBVIEW_H
 #define NEODSE_WEBVIEW_H
 
-#include <gtk/gtk.h>
+#include <glib.h>
 #include <time.h>
-#include <webkit/webkit.h>
 
 #define MAX_VIEWS 6
 #define DEFAULT_STATUS_STAGE "waiting_for_playlist"
 #define DEFAULT_STATUS_MESSAGE "Waiting for configuration…"
 
-typedef struct
-{
-    char* urls[MAX_VIEWS];
-    int count;
-    int interval;
-    int active;
-    int started;
-    time_t start_time;
-} Playlist;
-
-/* Initializes the renderer window and its isolated WebKit network session. */
-void webview_init(void);
+/* Renderer operations run on the GTK main thread. Closing the window quits main_loop. */
+void webview_init(GMainLoop* main_loop);
 void webview_destroy(void);
-
-/* Records the application loop that must stop when the window closes. */
-void webview_set_main_loop(GMainLoop* main_loop);
 
 /* Applies a loopback proxy endpoint on the GTK main thread. */
 void webview_set_proxy_config(const char* url);
@@ -40,7 +26,7 @@ void webview_set_proxy_config(const char* url);
 /* Reports whether both proxy routing and credentials are ready. */
 gboolean webview_is_ready_for_remote_content(void);
 
-/* Caches status fields and updates the built-in page on the GTK main thread. */
+/* Updates device information, connection status and waiting-screen text. */
 void webview_set_default_status(const char* agent_name, const char* friendly_name,
     const char* agent_ip, const char* tunnel_ip, const char* stage, const char* severity,
     const char* message);

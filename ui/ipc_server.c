@@ -13,6 +13,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <glib/gstdio.h>
 #include <pthread.h>
 #include <pwd.h>
 #include <string.h>
@@ -32,7 +33,6 @@ static struct
     int directory;
     char* socket_name;
     gint stopping;
-    gboolean started;
 } ipc_server
     = { .mutex = PTHREAD_MUTEX_INITIALIZER, .listener = -1, .client = -1, .directory = -1 };
 
@@ -51,25 +51,19 @@ static const char* socket_path(void)
 /* send_response writes one bounded semantic JSON result to the connected agent. */
 static void send_response(int client, gboolean accepted, const char* error_message)
 {
-    char* allocated_response = NULL;
-    const char* response = NULL;
-
-    if (accepted)
+    g_autofree char* rejection = NULL;
+    const char* response = "{\"status\":\"accepted\"}\n";
+    if (!accepted)
     {
-        response = "{\"status\":\"accepted\"}\n";
-    }
-    else
-    {
-        char* escaped_error
+        g_autofree char* escaped
             = g_strescape(error_message != NULL ? error_message : "invalid command", NULL);
-        allocated_response = g_strdup_printf("{\"status\":\"rejected\",\"error\":\"%s\"}\n",
-            escaped_error != NULL ? escaped_error : "invalid command");
-        g_free(escaped_error);
-        response = allocated_response;
-    }
-    if (response == NULL)
-    {
-        return;
+        rejection = g_strdup_printf("{\"status\":\"rejected\",\"error\":\"%s\"}\n",
+            escaped != NULL ? escaped : "invalid command");
+        if (rejection == NULL)
+        {
+            return;
+        }
+        response = rejection;
     }
     size_t total = 0;
     size_t length = strlen(response);
@@ -79,16 +73,11 @@ static void send_response(int client, gboolean accepted, const char* error_messa
         ssize_t written = send(client, response + total, length - total, MSG_NOSIGNAL);
         if (written <= 0)
         {
-            g_free(allocated_response);
             return;
         }
         total += (size_t)written;
     }
-
-    g_free(allocated_response);
 }
-
-/* ---------- socket loop ---------- */
 
 /* remove_socket_path cleans up the captured name in the verified runtime directory. */
 static void remove_socket_path(void)
@@ -106,8 +95,7 @@ static void remove_socket_path(void)
 static int open_ipc_socket(void)
 {
     const char* path = socket_path();
-    struct sockaddr_un addr = { 0 };
-    addr.sun_family = AF_UNIX;
+    struct sockaddr_un addr = { .sun_family = AF_UNIX };
     if (!neodse_valid_socket_path(path, sizeof(addr.sun_path)))
     {
         g_printerr("[IPC] ! Socket path must be a bounded path under /run/neodse\n");
@@ -116,7 +104,8 @@ static int open_ipc_socket(void)
     /* /run is root-managed. Reject symlinked or externally writable IPC directories
      * before examining entries: only our UID (and root) may replace their names.
      * Keep this descriptor for all subsequent permission changes and cleanup. */
-    int directory = open(SOCKET_DIRECTORY, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    g_autofd int directory
+        = open(SOCKET_DIRECTORY, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
     if (directory < 0)
     {
         g_printerr("[IPC] ! Runtime directory open failed: %s\n", g_strerror(errno));
@@ -128,7 +117,6 @@ static int open_ipc_socket(void)
     {
         g_printerr(
             "[IPC] ! Runtime directory must be owned by the UI UID and writable only by it\n");
-        close(directory);
         return -1;
     }
 
@@ -144,22 +132,19 @@ static int open_ipc_socket(void)
         if (!is_socket || unlinkat(directory, name, 0) < 0)
         {
             g_printerr("[IPC] ! Refusing to replace socket path: %s\n", path);
-            close(directory);
             return -1;
         }
     }
     else if (errno != ENOENT)
     {
         g_printerr("[IPC] ! Socket path lookup failed: %s\n", g_strerror(errno));
-        close(directory);
         return -1;
     }
 
-    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    g_autofd int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
     if (fd < 0)
     {
         g_printerr("[IPC] ! Socket creation failed: %s\n", g_strerror(errno));
-        close(directory);
         return -1;
     }
 
@@ -168,33 +153,27 @@ static int open_ipc_socket(void)
     if (bind(fd, (struct sockaddr*)&addr, sizeof(addr)) < 0)
     {
         g_printerr("[IPC] ! Socket bind failed: %s\n", g_strerror(errno));
-        close(fd);
-        close(directory);
         return -1;
     }
 
     if (listen(fd, 5) < 0)
     {
         g_printerr("[IPC] ! Socket listen failed: %s\n", g_strerror(errno));
-        close(fd);
         (void)unlinkat(directory, name, 0);
-        close(directory);
         return -1;
     }
 
     if (fchmodat(directory, name, S_IRUSR | S_IWUSR | S_IRGRP | S_IWGRP, 0) < 0)
     {
         g_printerr("[IPC] ! Socket permission change failed: %s\n", g_strerror(errno));
-        close(fd);
         (void)unlinkat(directory, name, 0);
-        close(directory);
         return -1;
     }
 
-    ipc_server.directory = directory;
+    ipc_server.directory = g_steal_fd(&directory);
     ipc_server.socket_name = g_strdup(name);
     g_print("[IPC] Listening on %s\n", path);
-    return fd;
+    return g_steal_fd(&fd);
 }
 
 /* ipc_thread authenticates peers and serves one bounded request per connection. */
@@ -204,7 +183,7 @@ static void* ipc_thread(void* arg)
 
     while (!g_atomic_int_get(&ipc_server.stopping))
     {
-        struct sockaddr_un peer_address = { 0 };
+        struct sockaddr_un peer_address;
         socklen_t peer_address_length = sizeof(peer_address);
         int client
             = accept4(fd, (struct sockaddr*)&peer_address, &peer_address_length, SOCK_CLOEXEC);
@@ -221,7 +200,7 @@ static void* ipc_thread(void* arg)
             }
             continue;
         }
-        struct timeval timeout = { .tv_sec = 10, .tv_usec = 0 };
+        struct timeval timeout = { .tv_sec = 10 };
         (void)setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
         (void)setsockopt(client, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
 
@@ -283,7 +262,6 @@ static void* ipc_thread(void* arg)
         pthread_mutex_unlock(&ipc_server.mutex);
     }
 
-    close(fd);
     return NULL;
 }
 
@@ -296,24 +274,22 @@ gboolean ipc_start(void)
         return FALSE;
     }
 
-    ipc_server.listener = fd;
     g_atomic_int_set(&ipc_server.stopping, FALSE);
     int result = pthread_create(&ipc_server.thread, NULL, ipc_thread, GINT_TO_POINTER(fd));
     if (result != 0)
     {
         close(fd);
-        ipc_server.listener = -1;
         remove_socket_path();
         return FALSE;
     }
-    ipc_server.started = TRUE;
+    ipc_server.listener = fd;
     return TRUE;
 }
 
 /* ipc_stop interrupts sockets, cancels application waits, and joins the thread. */
 void ipc_stop(void)
 {
-    if (!ipc_server.started)
+    if (ipc_server.listener < 0)
     {
         return;
     }
@@ -327,7 +303,7 @@ void ipc_stop(void)
     }
     pthread_mutex_unlock(&ipc_server.mutex);
     (void)pthread_join(ipc_server.thread, NULL);
-    ipc_server.started = FALSE;
+    close(ipc_server.listener);
     ipc_server.listener = -1;
     remove_socket_path();
     while (g_main_context_pending(NULL))
