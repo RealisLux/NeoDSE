@@ -45,7 +45,7 @@ typedef struct
     GtkWidget* notification_banner;
     GtkWidget* border;
     guint border_timer;
-    guint border_flash_timer;
+    gint64 border_flash_deadline;
     gboolean border_flash_enabled;
     gboolean border_flash_visible;
     int border_width;

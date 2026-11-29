@@ -16,6 +16,8 @@ static gboolean visible;
 static GtkDrawingAreaDrawFunc draw;
 static GSourceFunc expiry;
 static GSourceFunc flash;
+static gint64 monotonic_time;
+static gint64 flash_due;
 static guint next_timer;
 static gboolean removed_timers[64];
 
@@ -53,6 +55,7 @@ void gtk_overlay_add_overlay(GtkOverlay* overlay, GtkWidget* target)
 guint __wrap_g_timeout_add_seconds(guint interval, GSourceFunc function, gpointer data)
 {
     (void)data;
+    g_assert_false(state.border_flash_enabled);
     g_assert_cmpuint(interval, >=, 1);
     g_assert_cmpuint(interval, <=, 300);
     expiry = function;
@@ -63,8 +66,10 @@ guint __wrap_g_timeout_add(guint interval, GSourceFunc function, gpointer data)
     (void)data;
     g_assert_cmpuint(interval, ==, 500);
     flash = function;
+    flash_due = monotonic_time + interval * G_TIME_SPAN_MILLISECOND;
     return ++next_timer;
 }
+gint64 __wrap_g_get_monotonic_time(void) { return monotonic_time; }
 gboolean __wrap_g_source_remove(guint tag)
 {
     g_assert_cmpuint(tag, >, 0);
@@ -107,7 +112,6 @@ static void test_border_lifecycle(void)
     g_assert_false(state.border_flash_enabled);
     webview_show_border("info", 1);
     g_assert_true(visible);
-    g_assert_cmpuint(state.border_flash_timer, ==, 0);
     assert_pixels(100, 80, 0xff1565c0);
     guint old_timer = state.border_timer;
     webview_show_border("warning", 300);
@@ -154,6 +158,17 @@ static void test_waiting_visibility(void)
     g_assert_cmpuint(state.border_timer, ==, 0);
 }
 
+/* Dispatch a due one-shot timeout. Its callback may arm the next phase. */
+static void dispatch_flash_after(guint elapsed_ms)
+{
+    monotonic_time += elapsed_ms * G_TIME_SPAN_MILLISECOND;
+    g_assert_cmpint(monotonic_time, >=, flash_due);
+    GSourceFunc callback = flash;
+    flash = NULL;
+    g_assert_nonnull(callback);
+    g_assert_cmpint(callback(NULL), ==, G_SOURCE_REMOVE);
+}
+
 /* test_flashing checks phase, replacement, waiting visibility, expiry and teardown. */
 static void test_flashing(void)
 {
@@ -163,45 +178,59 @@ static void test_flashing(void)
     g_assert_true(state.border_flash_enabled);
     webview_show_border("warning", 30);
     g_assert_true(visible);
-    guint original_expiry = state.border_timer;
-    guint original_flash = state.border_flash_timer;
-    g_assert_cmpuint(original_flash, !=, 0);
-    g_assert_cmpint(flash(NULL), ==, G_SOURCE_CONTINUE);
+    g_assert_cmpuint(state.border_timer, !=, 0);
+    dispatch_flash_after(500);
     g_assert_false(visible);
     update_border();
     g_assert_false(visible);
-    g_assert_cmpuint(state.border_timer, ==, original_expiry);
     visible_screen = state.waiting_view;
-    g_assert_cmpint(flash(NULL), ==, G_SOURCE_CONTINUE);
+    dispatch_flash_after(500);
     g_assert_false(visible);
     state.show_overlays_on_waiting = TRUE;
     update_border();
     g_assert_true(visible);
-    g_assert_cmpint(flash(NULL), ==, G_SOURCE_CONTINUE);
+    dispatch_flash_after(500);
     g_assert_false(visible);
     state.show_overlays_on_waiting = FALSE;
     visible_screen = (GtkWidget*)&playlist_marker;
-    webview_show_border("critical", 60);
+    guint original_timer = state.border_timer;
+    webview_show_border("critical", 1);
     g_assert_true(visible);
     assert_pixels(100, 80, 0xffc62828);
-    g_assert_true(removed_timers[original_expiry]);
-    g_assert_true(removed_timers[original_flash]);
-    g_assert_cmpuint(state.border_timer, !=, original_expiry);
-    g_assert_cmpuint(state.border_flash_timer, !=, original_flash);
-    original_flash = state.border_flash_timer;
-    g_assert_cmpint(expiry(NULL), ==, G_SOURCE_REMOVE);
+    g_assert_true(removed_timers[original_timer]);
+    g_assert_cmpuint(state.border_timer, !=, original_timer);
+    dispatch_flash_after(500);
     g_assert_false(visible);
+    dispatch_flash_after(500);
+    g_assert_false(visible);
+    g_assert_null(flash);
     g_assert_cmpuint(state.border_timer, ==, 0);
-    g_assert_cmpuint(state.border_flash_timer, ==, 0);
-    g_assert_true(removed_timers[original_flash]);
     webview_show_border("info", 30);
-    original_expiry = state.border_timer;
-    original_flash = state.border_flash_timer;
+    original_timer = state.border_timer;
     destroy_border();
     g_assert_cmpuint(state.border_timer, ==, 0);
-    g_assert_cmpuint(state.border_flash_timer, ==, 0);
-    g_assert_true(removed_timers[original_expiry]);
-    g_assert_true(removed_timers[original_flash]);
+    g_assert_true(removed_timers[original_timer]);
+}
+
+static void test_flashing_finishes_visible_phase(void)
+{
+    g_setenv("NEODSE_BORDER_FLASH", "on", TRUE);
+    create_border(NULL);
+    g_unsetenv("NEODSE_BORDER_FLASH");
+    webview_show_border("warning", 2);
+    g_assert_true(visible);
+    dispatch_flash_after(500);
+    g_assert_false(visible);
+
+    /* A busy main loop delays the next visible phase until 1600 ms. */
+    dispatch_flash_after(1100);
+    g_assert_true(visible);
+    g_assert_nonnull(flash);
+    g_assert_cmpint(flash_due, ==, monotonic_time + 500 * G_TIME_SPAN_MILLISECOND);
+    dispatch_flash_after(500);
+    g_assert_false(visible);
+    g_assert_null(flash);
+    g_assert_cmpuint(state.border_timer, ==, 0);
 }
 
 static void test_flash_setting(void)
@@ -221,7 +250,6 @@ static void test_flash_setting(void)
     g_assert_false(state.border_flash_enabled);
     webview_show_border("info", 1);
     g_assert_true(visible);
-    g_assert_cmpuint(state.border_flash_timer, ==, 0);
     destroy_border();
     g_unsetenv("NEODSE_BORDER_FLASH");
 }
@@ -253,6 +281,8 @@ int main(int argc, char** argv)
     g_test_add_func("/border/lifecycle", test_border_lifecycle);
     g_test_add_func("/border/waiting-visibility", test_waiting_visibility);
     g_test_add_func("/border/flashing", test_flashing);
+    g_test_add_func(
+        "/border/flashing-finishes-visible-phase", test_flashing_finishes_visible_phase);
     g_test_add_func("/border/flash-setting", test_flash_setting);
     g_test_add_func("/border/width", test_border_width);
     return g_test_run();

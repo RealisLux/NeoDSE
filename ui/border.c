@@ -72,31 +72,35 @@ void update_border(void)
     gtk_widget_set_visible(state->border, state->border_timer != 0 && show_overlays && lit);
 }
 
-/* flash_border toggles visibility without changing the request's expiry. */
-static gboolean flash_border(gpointer user_data)
-{
-    (void)user_data;
-    renderer_state()->border_flash_visible = !renderer_state()->border_flash_visible;
-    update_border();
-    return G_SOURCE_CONTINUE;
-}
-
 /* expire_border hides the highlight without disturbing other overlays. */
 static gboolean expire_border(gpointer user_data)
 {
     (void)user_data;
     renderer_state()->border_timer = 0;
-    destroy_border();
     update_border();
     return G_SOURCE_REMOVE;
 }
 
-/* destroy_border removes both sources before replacement or renderer teardown. */
+/* Check expiry at phase boundaries so a visible flash can finish. */
+static gboolean flash_border(gpointer user_data)
+{
+    RendererState* state = renderer_state();
+    if (g_get_monotonic_time() >= state->border_flash_deadline)
+    {
+        return expire_border(user_data);
+    }
+    state->border_flash_visible = !state->border_flash_visible;
+    update_border();
+    /* A repeating timeout can reuse the main loop's pre-dispatch timestamp. */
+    state->border_timer = g_timeout_add(BORDER_FLASH_INTERVAL_MS, flash_border, NULL);
+    return G_SOURCE_REMOVE;
+}
+
+/* destroy_border removes the active timer before replacement or renderer teardown. */
 void destroy_border(void)
 {
     RendererState* state = renderer_state();
     g_clear_handle_id(&state->border_timer, g_source_remove);
-    g_clear_handle_id(&state->border_flash_timer, g_source_remove);
     state->border_flash_visible = TRUE;
 }
 
@@ -117,10 +121,15 @@ void webview_show_border(const char* severity, guint duration_seconds)
     }
     gdk_rgba_parse(&state->border_color, color);
     gtk_widget_queue_draw(state->border);
-    state->border_timer = g_timeout_add_seconds(duration_seconds, expire_border, NULL);
     if (state->border_flash_enabled)
     {
-        state->border_flash_timer = g_timeout_add(BORDER_FLASH_INTERVAL_MS, flash_border, NULL);
+        state->border_flash_deadline
+            = g_get_monotonic_time() + duration_seconds * G_TIME_SPAN_SECOND;
+        state->border_timer = g_timeout_add(BORDER_FLASH_INTERVAL_MS, flash_border, NULL);
+    }
+    else
+    {
+        state->border_timer = g_timeout_add_seconds(duration_seconds, expire_border, NULL);
     }
     update_border();
 }
