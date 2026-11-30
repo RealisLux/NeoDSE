@@ -140,7 +140,7 @@ func TestOpenRejectsInvalidMigrationHistory(t *testing.T) {
 			if err := createEmptyFile(path); err != nil {
 				t.Fatal(err)
 			}
-			database, err := openDatabase(context.Background(), path, testKey)
+			database, err := openDatabase(context.Background(), path, databaseVFS, testKey, false)
 			if err != nil {
 				t.Fatal(err)
 			}

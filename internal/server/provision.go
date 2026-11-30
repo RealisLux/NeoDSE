@@ -35,8 +35,8 @@ var wgWhitespace = strings.NewReplacer(" ", "", "\t", "", "\r", "", "\v", "", "\
 
 // maintenanceCommands lists the root commands of neodse-server in the order --help shows them.
 var maintenanceCommands = []struct{ name, summary string }{
-	{"bootstrap", "Create the controller configuration, keys and encrypted database"},
-	{"unlock", "Unlock the controller database after every start"},
+	{"bootstrap", "Create the controller configuration, keys and database"},
+	{"unlock", "Unlock an encrypted controller database after startup"},
 	{"change-passphrase", "Replace the database passphrase"},
 	{"provision-agent", "Enroll a display from its provisioning request"},
 	{"remove-agent", "Remove a display and its WireGuard peer"},

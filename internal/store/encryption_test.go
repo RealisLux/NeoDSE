@@ -360,3 +360,37 @@ func fileDigest(t *testing.T, path string) [sha256.Size]byte {
 	}
 	return sha256.Sum256(contents)
 }
+
+// TestPlaintextOpenPreservesEncryptedFiles checks the live WAL as well as the
+// main database, even when no controller keyslot is available to identify it.
+func TestPlaintextOpenPreservesEncryptedFiles(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "encrypted.db")
+	database, err := Create(ctx, path, testKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+	if err := database.PutAgent(ctx, "display", strings.Repeat("ab", 32), "10.99.0.2", false, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	before := map[string][sha256.Size]byte{}
+	for _, suffix := range []string{"", "-wal", "-shm"} {
+		before[suffix] = fileDigest(t, path+suffix)
+	}
+	if opened, err := OpenPlaintext(ctx, path); err == nil {
+		_ = opened.Close()
+		t.Fatal("encrypted database opened in plaintext mode")
+	} else if !strings.Contains(err.Error(), "expected a plaintext SQLite database") {
+		t.Fatalf("unexpected plaintext open error: %v", err)
+	}
+	if created, err := CreatePlaintext(ctx, path); !errors.Is(err, os.ErrExist) {
+		_ = created.Close()
+		t.Fatalf("plaintext create over encrypted database: %v", err)
+	}
+	for suffix, digest := range before {
+		if fileDigest(t, path+suffix) != digest {
+			t.Fatalf("plaintext access changed %s", path+suffix)
+		}
+	}
+}

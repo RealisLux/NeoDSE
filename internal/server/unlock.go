@@ -88,6 +88,9 @@ func unsealDatabaseKey(ctx context.Context, databasePath string, input *os.File,
 // openMaintenanceDatabase opens the database for a one-shot root command after
 // the administrator enters its passphrase.
 func (s *Server) openMaintenanceDatabase(ctx context.Context, input *os.File, output io.Writer) error {
+	if s.config.Server.PlaintextDatabase {
+		return s.openDatabase(nil)
+	}
 	key, err := unsealDatabaseKey(ctx, s.config.Server.Database, input, output)
 	if err != nil {
 		return err
@@ -96,10 +99,13 @@ func (s *Server) openMaintenanceDatabase(ctx context.Context, input *os.File, ou
 	return s.openDatabase(key)
 }
 
-// waitForUnlock keeps the controller locked until root sends the database
-// passphrase over the unlock socket, then opens and prepares the database.
+// openStartupDatabase recovers the store before serving. Encrypted controllers
+// first wait for root to supply the passphrase over the unlock socket.
 // It returns the context error when the service stops while still locked.
-func (s *Server) waitForUnlock(ctx context.Context, socketPath string, allowedUID uint32) error {
+func (s *Server) openStartupDatabase(ctx context.Context, socketPath string, allowedUID uint32) error {
+	if s.config.Server.PlaintextDatabase {
+		return s.openUnlockedDatabase(nil)
+	}
 	if _, err := readKeyslot(s.config.Server.Database); err != nil {
 		return err
 	}
@@ -307,6 +313,9 @@ func changeDatabasePassphrase(ctx context.Context, args []string) error {
 	loaded, err := config.LoadServer(configPath)
 	if err != nil {
 		return err
+	}
+	if loaded.Server.PlaintextDatabase {
+		return errors.New("a plaintext database has no passphrase")
 	}
 	if err := rewrapKeyslot(ctx, loaded.Server.Database, os.Stdin, os.Stderr, writeKeyslotFile); err != nil {
 		return err

@@ -53,7 +53,7 @@ func Run(ctx context.Context, args []string, buildVersion string) error {
 		return err
 	}
 	controller := newConfiguredServer(loaded, buildVersion, options)
-	if err := controller.waitForUnlock(ctx, unlockSocketPath, 0); err != nil {
+	if err := controller.openStartupDatabase(ctx, unlockSocketPath, 0); err != nil {
 		if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
 			return nil
 		}

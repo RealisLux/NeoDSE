@@ -198,8 +198,14 @@ func TestBootstrapInitializationPreservesExistingAuthority(t *testing.T) {
 			} else if err := os.WriteFile(keyslotPath, []byte("existing keyslot"), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			if err := initializeBootstrapAuthority(context.Background(), options, Config{}, testDatabaseKey, []byte("replacement keyslot")); !errors.Is(err, os.ErrExist) {
-				t.Fatalf("initialize error = %v, want already exists", err)
+			for _, plaintext := range []bool{false, true} {
+				var cfg Config
+				cfg.Server.Database = options.databasePath
+				cfg.Server.PlaintextDatabase = plaintext
+				options.force = true
+				if err := initializeBootstrapAuthority(context.Background(), options, cfg, testDatabaseKey, []byte("replacement keyslot")); !errors.Is(err, os.ErrExist) {
+					t.Fatalf("initialize (plaintext=%t) error = %v, want already exists", plaintext, err)
+				}
 			}
 			if target == "dangling-keyslot" {
 				if link, err := os.Readlink(keyslotPath); err != nil || link != "recoverable-keyslot" {

@@ -81,12 +81,12 @@ func passphraseInput(t *testing.T, text string) *os.File {
 	return reader
 }
 
-// startLocked runs waitForUnlock in the background and waits for its socket.
+// startLocked runs openStartupDatabase in the background and waits for its socket.
 func startLocked(t *testing.T, controller *Server, socketPath string, uid uint32) (context.CancelFunc, <-chan error) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	result := make(chan error, 1)
-	go func() { result <- controller.waitForUnlock(ctx, socketPath, uid) }()
+	go func() { result <- controller.openStartupDatabase(ctx, socketPath, uid) }()
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		if info, err := os.Lstat(socketPath); err == nil && info.Mode()&os.ModeSocket != 0 {
@@ -216,7 +216,7 @@ func TestLockedControllerRequiresKeyslotAndDatabase(t *testing.T) {
 			if err := os.Remove(remove(controller.config.Server.Database)); err != nil {
 				t.Fatal(err)
 			}
-			err := controller.waitForUnlock(context.Background(), socketPath, uint32(os.Getuid()))
+			err := controller.openStartupDatabase(context.Background(), socketPath, uint32(os.Getuid()))
 			if err == nil {
 				t.Fatal("locked controller started without its " + name)
 			}
@@ -233,7 +233,7 @@ func TestUnlockSocketReplacesOnlyStaleSockets(t *testing.T) {
 	if err := os.WriteFile(socketPath, []byte("not a socket"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := controller.waitForUnlock(context.Background(), socketPath, uint32(os.Getuid())); err == nil {
+	if err := controller.openStartupDatabase(context.Background(), socketPath, uint32(os.Getuid())); err == nil {
 		t.Fatal("regular file at the socket path was accepted")
 	}
 	if contents, err := os.ReadFile(socketPath); err != nil || string(contents) != "not a socket" {
@@ -352,5 +352,69 @@ func TestOpenMaintenanceDatabaseRequiresPassphrase(t *testing.T) {
 	remaining, err := io.ReadAll(input)
 	if err != nil || string(remaining) != "NEODSE_PROVISIONING_VERSION=1\n" {
 		t.Fatalf("input after the passphrase = %q, %v", remaining, err)
+	}
+}
+
+// TestPlaintextControllerLifecycle exercises bootstrap, unattended startup and
+// root maintenance with the same database and no unlock socket or passphrase.
+func TestPlaintextControllerLifecycle(t *testing.T) {
+	ctx := context.Background()
+	var cfg Config
+	cfg.Server.Database = filepath.Join(t.TempDir(), "state", "controller.db")
+	cfg.Server.PlaintextDatabase = true
+	created, err := createBootstrapDatabase(ctx, cfg.Server, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	psk := strings.Repeat("ab", 32)
+	if err := created.PutAgent(ctx, "display", psk, "10.99.0.2", false, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := created.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(storekey.Path(cfg.Server.Database)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("unexpected keyslot: %v", err)
+	}
+	onDisk, err := os.ReadFile(cfg.Server.Database)
+	if err != nil || !bytes.HasPrefix(onDisk, []byte("SQLite format 3\x00")) {
+		t.Fatalf("expected a plaintext SQLite header: %v", err)
+	}
+	controller := newServer(cfg, "test")
+	socket := filepath.Join(t.TempDir(), "unlock.sock")
+	if err := controller.openStartupDatabase(ctx, socket, 0); err != nil {
+		t.Fatal(err)
+	}
+	defer controller.store.Close()
+	if _, err := os.Lstat(socket); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("unexpected unlock socket: %v", err)
+	}
+	maintenance := newServer(cfg, "test")
+	input := passphraseInput(t, "provisioning request\n")
+	var output bytes.Buffer
+	if err := maintenance.openMaintenanceDatabase(ctx, input, &output); err != nil {
+		t.Fatal(err)
+	}
+	defer maintenance.store.Close()
+	if got, err := maintenance.store.AgentPSK(ctx, "display"); err != nil || got != psk {
+		t.Fatalf("read back agent credential: %v", err)
+	}
+	if remaining, err := io.ReadAll(input); err != nil || string(remaining) != "provisioning request\n" || output.Len() != 0 {
+		t.Fatalf("unexpected maintenance prompt or input consumption: %v", err)
+	}
+}
+
+// TestPlaintextModeRejectsKeyslot verifies both entry points fail before reading input.
+func TestPlaintextModeRejectsKeyslot(t *testing.T) {
+	controller, socket := lockedTestController(t)
+	controller.config.Server.PlaintextDatabase = true
+	ctx := context.Background()
+	for _, open := range []func() error{
+		func() error { return controller.openStartupDatabase(ctx, socket, 0) },
+		func() error { return controller.openMaintenanceDatabase(ctx, nil, io.Discard) },
+	} {
+		if err := open(); err == nil || !strings.Contains(err.Error(), "conflicts with an existing encryption keyslot") {
+			t.Fatalf("plaintext mode with keyslot: %v", err)
+		}
 	}
 }

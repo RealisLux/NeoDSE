@@ -1,4 +1,4 @@
-// File purpose: Bootstraps controller, transport, proxy, WireGuard, TLS and the encrypted database with durable configuration writes.
+// File purpose: Bootstraps controller, transport, proxy, WireGuard, TLS and the controller database with durable configuration writes.
 // Copyright (c) 2026 RealisLux
 // SPDX-License-Identifier: MIT
 // Project: https://github.com/RealisLux/NeoDSE
@@ -38,19 +38,13 @@ func bootstrapServer(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	// Ask for the passphrase before any file changes, so an abort leaves nothing behind.
-	fmt.Fprintln(os.Stderr, "> Choose the passphrase that unlocks the controller database after every restart.")
-	fmt.Fprintln(os.Stderr, "> Store it safely: without it the database cannot be recovered.")
-	passphrase, err := readNewDatabasePassphrase(ctx, os.Stdin, os.Stderr)
-	if err != nil {
-		return err
-	}
-	key := storekey.GenerateKey()
-	defer clear(key)
-	keyslot, err := storekey.Seal(key, passphrase)
-	clear(passphrase)
-	if err != nil {
-		return err
+	var key, keyslot []byte
+	if !options.plaintextDatabase {
+		key, keyslot, err = newDatabaseKeyslot(ctx)
+		if err != nil {
+			return err
+		}
+		defer clear(key)
 	}
 	// Another administrator may have completed bootstrap while this command
 	// waited for its passphrase. Serialize and recheck before changing files.
@@ -75,20 +69,39 @@ func bootstrapServer(ctx context.Context, args []string) error {
 	return initializeBootstrapAuthority(ctx, options, plan.serverConfig, key, keyslot)
 }
 
+// newDatabaseKeyslot prompts before bootstrap makes any file changes.
+func newDatabaseKeyslot(ctx context.Context) (key, keyslot []byte, err error) {
+	fmt.Fprintln(os.Stderr, "> Choose the passphrase that unlocks the controller database after every restart.")
+	fmt.Fprintln(os.Stderr, "> Store it safely: without it the database cannot be recovered.")
+	passphrase, err := readNewDatabasePassphrase(ctx, os.Stdin, os.Stderr)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer clear(passphrase)
+	key = storekey.GenerateKey()
+	keyslot, err = storekey.Seal(key, passphrase)
+	if err != nil {
+		clear(key)
+		return nil, nil, err
+	}
+	return key, keyslot, nil
+}
+
 type bootstrapOptions struct {
-	configPath    string
-	proxyPath     string
-	transportPath string
-	instance      string
-	addressCIDR   string
-	endpoint      string
-	adminName     string
-	listenPort    int
-	force         bool
-	databasePath  string
-	certPath      string
-	keyPath       string
-	wireGuardPath string
+	plaintextDatabase bool
+	configPath        string
+	proxyPath         string
+	transportPath     string
+	instance          string
+	addressCIDR       string
+	endpoint          string
+	adminName         string
+	listenPort        int
+	force             bool
+	databasePath      string
+	certPath          string
+	keyPath           string
+	wireGuardPath     string
 }
 
 type bootstrapPlan struct {
@@ -110,6 +123,7 @@ func parseBootstrapOptions(args []string) (bootstrapOptions, net.IP, error) {
 	flags.StringVar(&options.endpoint, "server-endpoint", "", "public WireGuard endpoint host:port")
 	flags.StringVar(&options.adminName, "admin-name", options.adminName, "initial administrator service-account name")
 	flags.IntVar(&options.listenPort, "listen-port", options.listenPort, "WireGuard UDP port")
+	flags.BoolVar(&options.plaintextDatabase, "plaintext-database", false, "create a new controller database without encryption at rest")
 	flags.BoolVar(&options.force, "force", false, "replace generated configuration")
 	if err := flags.Parse(args); err != nil {
 		return options, nil, err
@@ -278,6 +292,7 @@ func buildBootstrapPlan(options bootstrapOptions, serverIP net.IP, lock *os.File
 	serverConfig.Server.ProxyInternalPSK = proxyPSK
 	serverConfig.Server.LogLevel = "info"
 	serverConfig.Server.Database = options.databasePath
+	serverConfig.Server.PlaintextDatabase = options.plaintextDatabase
 	serverConfig.Server.TransportURL = "ws://" + net.JoinHostPort(serverIP.String(), "8081")
 	serverConfig.Server.TransportPSK = transportPSK
 	serverConfig.Server.EventRetentionDays = 30
@@ -325,35 +340,51 @@ func writeBootstrapPlan(options bootstrapOptions, plan bootstrapPlan) error {
 	return nil
 }
 
-// initializeBootstrapAuthority writes the keyslot, creates the encrypted
-// database with the first account, and enables services. The controller
-// starts locked until an administrator runs neodse-server unlock.
-func initializeBootstrapAuthority(ctx context.Context, options bootstrapOptions, serverConfig config.Server, key, keyslot []byte) error {
-	if err := checkBootstrapAuthorityPath(options.databasePath); err != nil {
-		return err
+// createBootstrapDatabase exclusively creates the configured database and any keyslot.
+func createBootstrapDatabase(ctx context.Context, settings config.ServerSettings, key, keyslot []byte) (*store.Store, error) {
+	if err := checkBootstrapAuthorityPath(settings.Database); err != nil {
+		return nil, err
 	}
-	keyslotPath := storekey.Path(options.databasePath)
+	if settings.PlaintextDatabase {
+		if err := os.MkdirAll(filepath.Dir(settings.Database), 0o700); err != nil {
+			return nil, err
+		}
+		return store.CreatePlaintext(ctx, settings.Database)
+	}
+	keyslotPath := storekey.Path(settings.Database)
 	if err := provisioning.CreateServiceFile(keyslotPath, keyslot, 0o600, "neodse-server", "neodse-server"); err != nil {
-		return fmt.Errorf("write database keyslot: %w", err)
+		return nil, fmt.Errorf("write database keyslot: %w", err)
 	}
-	controller := newServer(serverConfig, "bootstrap")
-	database, err := store.Create(ctx, options.databasePath, key)
+	database, err := store.Create(ctx, settings.Database, key)
 	if err != nil {
 		_ = os.Remove(keyslotPath)
+	}
+	return database, err
+}
+
+// initializeBootstrapAuthority creates the first account and enables services.
+func initializeBootstrapAuthority(ctx context.Context, options bootstrapOptions, serverConfig config.Server, key, keyslot []byte) error {
+	databasePath := serverConfig.Server.Database
+	database, err := createBootstrapDatabase(ctx, serverConfig.Server, key, keyslot)
+	if err != nil {
 		return fmt.Errorf("create controller database: %w", err)
 	}
+	controller := newServer(serverConfig, "bootstrap")
 	controller.store = database
 	_, token, err := controller.createServiceAccount(ctx, serviceAccountInput{Name: options.adminName, Roles: []Role{RoleAdministrator}, AllAgents: true}, true)
 	closeProvisioningDatabase(controller)
 	if err != nil {
-		for _, path := range []string{options.databasePath, options.databasePath + "-wal", options.databasePath + "-shm", options.databasePath + "-journal", keyslotPath} {
+		for _, path := range []string{databasePath, databasePath + "-wal", databasePath + "-shm", databasePath + "-journal"} {
 			_ = os.Remove(path)
+		}
+		if !serverConfig.Server.PlaintextDatabase {
+			_ = os.Remove(storekey.Path(databasePath))
 		}
 		return err
 	}
 	fmt.Fprintln(os.Stderr, "> Store this administrator token now; it will not be shown again.")
 	fmt.Fprintln(os.Stdout, token)
-	if _, err := provisioning.Run("", "chown", "-h", "neodse-server:neodse-server", options.databasePath); err != nil {
+	if _, err := provisioning.Run("", "chown", "-h", "neodse-server:neodse-server", databasePath); err != nil {
 		return err
 	}
 	_, err = provisioning.Run("", "systemctl", "enable", "--now", "wg-quick@"+options.instance+".service")
@@ -363,7 +394,9 @@ func initializeBootstrapAuthority(ctx context.Context, options bootstrapOptions,
 	if _, err = provisioning.Run("", "systemctl", "enable", "--now", "neodse-transport.service", "neodse-server.service", "neodse-proxy.service"); err != nil {
 		return err
 	}
-	fmt.Fprintln(os.Stderr, "> The controller starts locked. Run sudo neodse-server unlock now and after every restart.")
+	if !serverConfig.Server.PlaintextDatabase {
+		fmt.Fprintln(os.Stderr, "> The controller starts locked. Run sudo neodse-server unlock now and after every restart.")
+	}
 	return nil
 }
 

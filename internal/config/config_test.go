@@ -247,8 +247,8 @@ proxy:
 	}
 }
 
-// TestLoadServerLogLevel verifies load server log level.
-func TestLoadServerLogLevel(t *testing.T) {
+// TestLoadServerDefaults verifies default logging and the plaintext storage opt-in.
+func TestLoadServerDefaults(t *testing.T) {
 	base := `
 server:
   listen: "127.0.0.1:8443"
@@ -262,6 +262,13 @@ server:
 	cfg, err := LoadServer(writeConfig(t, base))
 	if err != nil {
 		t.Fatal(err)
+	}
+	if cfg.Server.PlaintextDatabase {
+		t.Fatal("legacy server configuration selected plaintext storage")
+	}
+	plaintext, err := LoadServer(writeConfig(t, base+"  plaintext_database: true\n"))
+	if err != nil || !plaintext.Server.PlaintextDatabase {
+		t.Fatalf("explicit plaintext setting: %v", err)
 	}
 	if cfg.Server.LogLevel != "info" {
 		t.Fatalf("default server log level = %q, want info", cfg.Server.LogLevel)

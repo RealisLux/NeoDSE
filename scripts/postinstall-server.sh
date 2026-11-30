@@ -16,7 +16,7 @@ if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
     if [[ -f /etc/neodse/server.yaml ]]; then
         systemctl enable neodse-transport.service neodse-server.service neodse-proxy.service
         systemctl restart neodse-transport.service neodse-server.service neodse-proxy.service
-        printf '%s\n' 'The controller restarted with its database locked. Run sudo neodse-server unlock to start it.'
+        printf '%s\n' 'For an encrypted controller database, run sudo neodse-server unlock after this restart.'
     else
         printf '%s\n' 'Run neodse-server bootstrap before enabling NeoDSE services.'
     fi

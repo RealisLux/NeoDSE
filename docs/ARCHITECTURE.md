@@ -69,11 +69,13 @@ input.
 ## State and delivery
 
 SQLite stores agents, credentials, accounts, desired content, schedules, events,
-receipts and proxy policy. The database, its WAL and its journal are encrypted
-with AES-256-XTS. The controller starts locked and opens the database only after
-root supplies the passphrase that unseals its key; see
-[unlocking the controller](OPERATIONS.md#unlocking-the-controller). The transport
-routes bounded frames without agent pre-shared keys (PSKs) or durable state.
+receipts and proxy policy. By default, AES-256-XTS encrypts the database, its WAL
+and its journal. The controller opens an encrypted database after root supplies
+the passphrase that unseals its key. See
+[unlocking the controller](OPERATIONS.md#unlocking-the-controller).
+New installations can select plaintext storage at bootstrap.
+
+The transport routes bounded frames without agent pre-shared keys (PSKs) or durable state.
 Agents manage sessions, hardware and the UI relay. The renderer keeps temporary
 GTK/WebKit state under private `/run/neodse-ui`. Weston and the renderer share
 the PAM-managed `/run/user/<uid>` runtime directory and user bus; `/run/neodse`
@@ -311,7 +313,7 @@ For individual files, including nested assets and vendored files, run
 | `internal/server`, `internal/transport`, `internal/proxy`, `internal/agent` | Controller, routing, content proxy and display services |
 | `internal/config`, `internal/identity`, `internal/instruction` | Configuration, agent identity and command validation |
 | `internal/protocol`, `internal/keyderivation`, `internal/replay` | Authenticated sessions, key separation and replay protection |
-| `internal/store` | Encrypted SQLite storage, schema, migrations, transactions and retention |
+| `internal/store` | SQLite storage, database encryption, schema, migrations, transactions and retention |
 | `internal/storekey` | Database key generation and passphrase-sealed keyslots |
 | `internal/provisioning` | Atomic configuration and enrollment |
 | `internal/destination`, `internal/proxyauth` | Destination policy and the proxy's controller credential |

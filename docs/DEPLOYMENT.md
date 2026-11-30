@@ -213,7 +213,7 @@ sudo neodse-server bootstrap \
   --listen-port 51820
 ```
 
-Bootstrap first asks twice for a new database passphrase of at least 16 bytes.
+By default, bootstrap asks twice for a new database passphrase of at least 16 bytes.
 It encrypts `/var/lib/neodse/controller.db` with a random key and stores that key
 only in wrapped form, sealed with the passphrase, in
 `/var/lib/neodse/controller.db.keyslot`. The passphrase itself is never stored.
@@ -221,12 +221,18 @@ Keep it in a password manager or another secure place: without it, nobody can
 recover the database. When standard input is not a terminal, bootstrap reads the
 passphrase from its first line and asks only once.
 
+For a new plaintext database, add `--plaintext-database` to the bootstrap
+command above. Bootstrap records this choice in `server.yaml`, skips the
+passphrase prompt and creates no keyslot. The controller starts unattended.
+Anyone who can read the database, its journals or a backup can read stored
+agent credentials. Existing encrypted databases cannot be converted to plaintext.
+
 Bootstrap generates server/transport/proxy YAML and TLS files under `/etc/neodse`,
-`/etc/wireguard/neodse.conf`, the encrypted database and its keyslot. It starts
+`/etc/wireguard/neodse.conf`, the database and, for encrypted installations, its keyslot. It starts
 WireGuard, transport, server and proxy. Store the administrator token immediately;
 it is printed once and only its hash is retained. Never copy it to a display.
 
-The controller starts locked. Unlock it now and after every restart, as described
+With encryption enabled, the controller starts locked. Unlock it now and after every restart, as described
 in [unlocking the controller](OPERATIONS.md#unlocking-the-controller):
 
 ```bash
@@ -335,9 +341,9 @@ In the controller terminal, run:
 sudo neodse-server provision-agent --instance neodse
 ```
 
-Enter the database passphrase, then paste the generated agent request and finish
-with an empty line. When piping input instead, put the passphrase on the first
-line, followed by the request block. The controller allocates a tunnel address,
+If the database is encrypted, enter its passphrase first. Paste the generated
+agent request and finish with an empty line. When piping input, prepend a
+passphrase line only for encrypted databases. The controller allocates a tunnel address,
 creates independent WireGuard/application PSKs, updates the live peer and SQLite
 credential, and prints a secret response. The response points the display at
 the ports of `server.transport_url` and `proxy.listen`; pass `--proxy-config` if
@@ -438,7 +444,7 @@ Complete both sides together: new credentials take effect immediately. Bootstrap
 the agent again only when also replacing its private key.
 
 To decommission a display, first remove its agent and proxy policy on the
-controller. The command asks for the database passphrase.
+controller. For an encrypted database, the command asks for the passphrase.
 
 ```bash
 sudo neodse-server remove-agent --instance neodse display-001

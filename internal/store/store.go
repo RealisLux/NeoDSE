@@ -1,4 +1,4 @@
-// File purpose: Opens the encrypted authoritative SQLite database and defines the concrete store shared by controller services.
+// File purpose: Opens the authoritative SQLite database and defines the concrete store shared by controller services.
 // Copyright (c) 2026 RealisLux
 // SPDX-License-Identifier: MIT
 // Project: https://github.com/RealisLux/NeoDSE
@@ -55,17 +55,27 @@ type Store struct {
 
 // Open decrypts, migrates, and verifies an existing authoritative database.
 func Open(ctx context.Context, path string, key []byte) (*Store, error) {
-	return open(ctx, path, key, false)
+	return open(ctx, path, databaseVFS, key, false)
 }
 
 // Create initializes a new encrypted database and refuses to replace any file.
 func Create(ctx context.Context, path string, key []byte) (*Store, error) {
-	return open(ctx, path, key, true)
+	return open(ctx, path, databaseVFS, key, true)
+}
+
+// OpenPlaintext opens an existing plaintext database.
+func OpenPlaintext(ctx context.Context, path string) (*Store, error) {
+	return open(ctx, path, plaintextVFS, nil, false)
+}
+
+// CreatePlaintext initializes a new plaintext database at an unused path.
+func CreatePlaintext(ctx context.Context, path string) (*Store, error) {
+	return open(ctx, path, plaintextVFS, nil, true)
 }
 
 // open prepares the connection pool, then migrates and prepares statements.
-func open(ctx context.Context, path string, key []byte, create bool) (store *Store, err error) {
-	if len(key) != KeySize {
+func open(ctx context.Context, path, filesystem string, key []byte, create bool) (store *Store, err error) {
+	if filesystem == databaseVFS && len(key) != KeySize {
 		return nil, fmt.Errorf("database key must be %d bytes", KeySize)
 	}
 	absolute, err := filepath.Abs(path)
@@ -86,7 +96,7 @@ func open(ctx context.Context, path string, key []byte, create bool) (store *Sto
 			return nil, fmt.Errorf("synchronize new database directory: %w", err)
 		}
 	}
-	db, err := openDatabase(ctx, absolute, key)
+	db, err := openDatabase(ctx, absolute, filesystem, key, create)
 	if err != nil {
 		return nil, err
 	}
@@ -143,21 +153,23 @@ func removeDatabaseFiles(path string) {
 	}
 }
 
-// openDatabase opens one existing AES-256-XTS encrypted SQLite file at an
-// absolute path. The XTS VFS also encrypts the WAL and rollback journal with
-// the same key; temporary tables stay in memory. The key is set before any page
-// is read on each connection and is never part of the file name. The
-// unencrypted -shm file holds only the WAL index, never row data.
-func openDatabase(ctx context.Context, absolute string, key []byte) (*sql.DB, error) {
-	uri := url.URL{
-		Scheme:   "file",
-		Path:     absolute,
-		RawQuery: url.Values{"vfs": {databaseVFS}, "mode": {"rw"}, "_txlock": {"immediate"}}.Encode(),
+// openDatabase sets up each connection before migrations or application queries.
+// Encrypted connections receive their key before reading pages, outside the URI.
+func openDatabase(ctx context.Context, absolute, filesystem string, key []byte, create bool) (*sql.DB, error) {
+	params := url.Values{"vfs": {filesystem}, "mode": {"rw"}, "_txlock": {"immediate"}}
+	if filesystem == plaintextVFS && !create {
+		params.Set(requirePlaintextHeader, "1")
 	}
-	keyPragma := "PRAGMA hexkey='" + hex.EncodeToString(key) + "'"
+	uri := url.URL{Scheme: "file", Path: absolute, RawQuery: params.Encode()}
+	var keyPragma string
+	if filesystem == databaseVFS {
+		keyPragma = "PRAGMA hexkey='" + hex.EncodeToString(key) + "'"
+	}
 	db, err := driver.Open(uri.String(), func(connection *sqlite3.Conn) error {
-		if err := connection.Exec(keyPragma); err != nil {
-			return err
+		if keyPragma != "" {
+			if err := connection.Exec(keyPragma); err != nil {
+				return err
+			}
 		}
 		if err := connection.CreateFunction("store_timestamp", 1, sqlite3.DETERMINISTIC|sqlite3.DIRECTONLY, normalizeTimestamp); err != nil {
 			return err
@@ -172,6 +184,9 @@ func openDatabase(ctx context.Context, absolute string, key []byte) (*sql.DB, er
 	if _, err = db.ExecContext(ctx, "PRAGMA journal_mode=WAL"); err != nil {
 		_ = db.Close()
 		if errors.Is(err, sqlite3.NOTADB) {
+			if filesystem == plaintextVFS {
+				return nil, errors.New("expected a plaintext SQLite database")
+			}
 			return nil, ErrKeyMismatch
 		}
 		return nil, err

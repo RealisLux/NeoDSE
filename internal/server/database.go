@@ -10,11 +10,13 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"os"
 	"sort"
 	"time"
 
 	"github.com/RealisLux/NeoDSE/internal/instruction"
 	"github.com/RealisLux/NeoDSE/internal/store"
+	"github.com/RealisLux/NeoDSE/internal/storekey"
 )
 
 const scheduledWarningLead = 5 * time.Minute
@@ -31,9 +33,21 @@ func scheduledWarningCommand(minutes int) instruction.Command {
 	})
 }
 
-// openDatabase opens the sole durable authority configured for the controller with its decrypted key.
+// openDatabase opens the sole durable authority configured for the controller.
 func (s *Server) openDatabase(key []byte) error {
-	database, err := store.Open(context.Background(), s.config.Server.Database, key)
+	settings := s.config.Server
+	var database *store.Store
+	var err error
+	if settings.PlaintextDatabase {
+		if _, err := os.Lstat(storekey.Path(settings.Database)); err == nil {
+			return errors.New("plaintext database mode conflicts with an existing encryption keyslot")
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("inspect database keyslot: %w", err)
+		}
+		database, err = store.OpenPlaintext(context.Background(), settings.Database)
+	} else {
+		database, err = store.Open(context.Background(), settings.Database, key)
+	}
 	if err != nil {
 		return err
 	}

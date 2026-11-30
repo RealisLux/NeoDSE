@@ -19,7 +19,7 @@ files, unexpected ownership and excessive permissions.
 | `/etc/neodse/transport.yaml` | `root:neodse-transport` `0640` |
 | `/etc/neodse/server.crt` | `root:root` `0644` |
 | `/etc/neodse/server.key` | `root:neodse-server` `0640` |
-| `/var/lib/neodse/controller.db`, its `.keyslot` and SQLite sidecars | `neodse-server:neodse-server` `0600` |
+| `/var/lib/neodse/controller.db`, its `.keyslot` (when encrypted) and SQLite sidecars | `neodse-server:neodse-server` `0600` |
 | `/etc/neodse/agent.yaml` | `neodse-agent:neodse-agent` `0600` |
 | `/etc/neodse/display.env` | `root:root` `0600` |
 | WireGuard configuration | `root:root` `0600` |
@@ -294,7 +294,8 @@ a few seconds and systemd restarts it on the new interface.
 | `server.wireguard_interface` | WireGuard interface for the controller's plaintext transport link. |
 | `server.listen` | Required HTTPS API listener. Bootstrap uses `127.0.0.1:8443`. A non-loopback address also retains a listener on `127.0.0.1` at the same port. |
 | `server.tls_cert`, `server.tls_key` | Required absolute normalized certificate and private-key paths. |
-| `server.database` | Absolute normalized path; defaults to `/var/lib/neodse/controller.db`. The file is always encrypted, and its keyslot is the same path with `.keyslot` appended. |
+| `server.database` | Absolute normalized path, defaults to `/var/lib/neodse/controller.db`. An encrypted database has a keyslot at the same path with `.keyslot` appended. |
+| `server.plaintext_database` | Defaults to `false` (encrypted). Bootstrap sets this to `true` only with `--plaintext-database`. It selects the on-disk format for opening the database. Editing it cannot convert an existing database. |
 | `server.transport_url` | Required private or loopback `ws://` URL with an explicit port. Agent provisioning gives displays this port at the controller's tunnel address. |
 | `server.transport_psk` | Required 64-character hexadecimal key, matching `transport.controller_psk`. |
 | `server.proxy_internal_psk` | Required 64-character hexadecimal key, matching `proxy.internal_psk`. |
@@ -320,8 +321,8 @@ with limits and a suppressed count, without client addresses or credentials.
 
 Keep the proxy backend on loopback unless the port or deployment layout changes.
 
-The encrypted database holds agent PSKs and service-account token hashes. The
-controller opens it only after [unlocking](OPERATIONS.md#unlocking-the-controller).
+The database holds agent PSKs and service-account token hashes. With encryption
+enabled, the controller opens it only after [unlocking](OPERATIONS.md#unlocking-the-controller).
 Database paths must not contain symbolic links. Keep the state directory's
 ancestors root-owned and not writable by service accounts or other users, as
 with the packaged `/var/lib/neodse` directory under `/var/lib`.
@@ -368,7 +369,7 @@ LAN interface.
    for the proxy and any user-facing DNS names; `proxy.tls_ca` or system trust
    must validate it. The renewal command adds an IP, not a DNS name.
 
-   The controller starts locked after either procedure. Run
+   With encryption enabled, the controller starts locked after either procedure. Run
    `sudo neodse-server unlock` before verifying access; see
    [unlocking the controller](OPERATIONS.md#unlocking-the-controller).
 
@@ -401,7 +402,7 @@ The server retains its loopback listener on the same port. Leave
 If you change the port, update the proxy's loopback port, firewall rules and API URLs.
 
 To remove LAN access, restore `server.listen: 127.0.0.1:8443`, restart the server,
-run `sudo neodse-server unlock`, and follow
+run `sudo neodse-server unlock` if the database is encrypted, and follow
 [Remove LAN API access](FIREWALL.md#remove-lan-api-access) to remove the
 associated firewall rule.
 

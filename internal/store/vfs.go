@@ -1,4 +1,4 @@
-// File purpose: Preserves no-follow encrypted database opens and durable publication of SQLite journals.
+// File purpose: Preserves no-follow database opens and durable publication of SQLite journals.
 // Copyright (c) 2026 RealisLux
 // SPDX-License-Identifier: MIT
 // Project: https://github.com/RealisLux/NeoDSE
@@ -6,6 +6,8 @@
 package store
 
 import (
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 
@@ -15,11 +17,15 @@ import (
 	_ "github.com/ncruces/go-sqlite3/vfs/xts"
 )
 
-const databaseVFS = "neodse-xts"
+const (
+	databaseVFS            = "neodse-xts"
+	plaintextVFS           = "neodse-plaintext"
+	requirePlaintextHeader = "neodse_require_plaintext_header"
+)
 
-// init keeps the driver's encrypted file implementation and its no-follow
-// opens, but prevents path canonicalization from first resolving a symlink.
+// init applies the same path and journal protections to both storage modes.
 func init() {
+	vfs.Register(plaintextVFS, noSymlinkVFS{VFS: vfs.Find("os")})
 	vfs.Register(databaseVFS, noSymlinkVFS{VFS: vfs.Find("xts")})
 }
 
@@ -39,12 +45,28 @@ func (filesystem noSymlinkVFS) FullPathname(name string) (string, error) {
 	return full, err
 }
 
-// OpenFilename preserves encryption and makes new journal names durable before
+// OpenFilename validates existing plaintext files and makes journal names durable before
 // SQLite can acknowledge a transaction. The pinned driver's file Sync opens
 // the parent directory but mistakenly synchronizes the file again instead.
 func (filesystem noSymlinkVFS) OpenFilename(name *vfs.Filename, flags vfs.OpenFlag) (vfs.File, vfs.OpenFlag, error) {
 	file, flags, err := vfsutil.WrapOpenFilename(filesystem.VFS, name, flags)
-	if err == nil && name != nil && flags&vfs.OPEN_CREATE != 0 &&
+	if err != nil {
+		return nil, flags, err
+	}
+	// Check the opened file before SQLite can recover or remove any journals.
+	if flags&vfs.OPEN_MAIN_DB != 0 && name.URIParameter(requirePlaintextHeader) == "1" {
+		const signature = "SQLite format 3\x00"
+		var header [len(signature)]byte
+		_, err := file.ReadAt(header[:], 0)
+		if err != nil || string(header[:]) != signature {
+			_ = file.Close()
+			if err != nil && !errors.Is(err, io.EOF) {
+				return nil, flags, err
+			}
+			return nil, flags, sqlite3.NOTADB
+		}
+	}
+	if name != nil && flags&vfs.OPEN_CREATE != 0 &&
 		flags&(vfs.OPEN_WAL|vfs.OPEN_MAIN_JOURNAL|vfs.OPEN_SUPER_JOURNAL) != 0 {
 		synchronize := filesystem.syncDirectory
 		if synchronize == nil {

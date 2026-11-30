@@ -23,7 +23,7 @@ func legacyDatabase(t *testing.T, version int) (string, *sql.DB) {
 	if err := createEmptyFile(path); err != nil {
 		t.Fatal(err)
 	}
-	db, err := openDatabase(t.Context(), path, testKey)
+	db, err := openDatabase(t.Context(), path, databaseVFS, testKey, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,7 +107,7 @@ func TestTimestampMigration(t *testing.T) {
 		_ = opened.Close()
 		t.Fatal("upgraded a database with a malformed timestamp")
 	}
-	repair, err := openDatabase(ctx, path, testKey)
+	repair, err := openDatabase(ctx, path, databaseVFS, testKey, false)
 	if err != nil {
 		t.Fatal(err)
 	}

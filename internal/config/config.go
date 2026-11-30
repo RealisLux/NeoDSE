@@ -104,6 +104,7 @@ type ServerSettings struct {
 	ProxyInternalPSK   string `yaml:"proxy_internal_psk"`
 	LogLevel           string `yaml:"log_level"`
 	Database           string `yaml:"database"`
+	PlaintextDatabase  bool   `yaml:"plaintext_database,omitempty"`
 	TransportURL       string `yaml:"transport_url"`
 	TransportPSK       string `yaml:"transport_psk"`
 	EventRetentionDays int    `yaml:"event_retention_days"`
