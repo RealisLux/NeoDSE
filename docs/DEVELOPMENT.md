@@ -1,5 +1,7 @@
 # Development
 
+[All documentation](README.md)
+
 For an overview, read the [README](../README.md).
 
 [Prerequisites](#prerequisites) · [Build and test](#build-and-test) ·

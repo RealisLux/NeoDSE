@@ -1,5 +1,7 @@
 # Security analyzer exceptions
 
+[All documentation](README.md)
+
 This register is the authority for source-level security analyzer suppressions. A
 suppression is accepted only when its identifier appears exactly once in production Go
 or C source and once in this file. The quality test rejects missing, duplicated, or

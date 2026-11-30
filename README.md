@@ -8,7 +8,7 @@ banners or sounds from your monitoring tools. It runs on your infrastructure,
 including isolated networks with locally hosted content, without external cloud
 services.
 
-[Get started](#get-started) · [Documentation](#documentation) · [Releases](https://github.com/RealisLux/NeoDSE/releases)
+[Get started](#get-started) · [Documentation](docs/README.md) · [Troubleshooting](docs/DEPLOYMENT.md#troubleshooting) · [Releases](https://github.com/RealisLux/NeoDSE/releases)
 
 ![Display-management example: three displays start independently with blue then green connection logos and begin their playlists at one shared time, rotate pages in step, show individual banners and severity-colored screen borders with sound cues and an optional external rotating beacon beside the screens, receive broadcast banners, keep playing while one display's status N turns red during a network loss, and follow a screen-power schedule with a reminder banner.](neodse-display-management.gif)
 
@@ -17,60 +17,67 @@ context. An administrator-provided script or webhook maps monitoring alerts to
 NeoDSE API requests. Sound is shown visually; the optional external beacon needs
 a compatible serial controller.* See the [example request flow](neodse-overview.svg).
 
-## Why choose NeoDSE?
+## Get started
 
-NeoDSE brings web dashboards, display control and incident alerts together
-on your own network.
+Use one controller and one Linux client per display. Start with clean, dedicated
+hosts and allow each client to reach the controller's WireGuard UDP endpoint.
+A physical server, VM, Raspberry Pi or cloud host can serve as the controller.
+Raspberry Pi 5 is recommended for clients. Check HDMI-CEC support if you need
+screen power control, and review the [limitations](#limitations) when choosing
+pages to display.
 
-- **Use existing dashboards.** Display web pages and internal tools without
-  rebuilding their content in a signage editor.
-- **Manage screens together.** Coordinate playlists, check live output and
-  control display power from one place.
-- **Make incidents visible and audible.** Connect monitoring alerts to banners,
-  notification sounds and supported warning lights through the API.
-- **Keep control of the platform.** Run it without external cloud services.
+| Host | Server package | Client package |
+| --- | --- | --- |
+| Debian 13 or Ubuntu 26.04 | `amd64`, `arm64` | `amd64`, `arm64` |
+| Enterprise Linux 9 or 10 | `amd64` | — |
 
-NeoDSE is a good fit for teams that manage Linux displays and their network.
-Your team handles deployment and maintenance; displayed pages must work
-without signing in. See the [limitations](#limitations) before deploying.
+Only the WireGuard UDP endpoint may face a wider network. Keep the API on
+loopback or a restricted management LAN, and keep transport and proxy traffic
+inside WireGuard. Review [network isolation](docs/FIREWALL.md#network-isolation)
+and the [security model](SECURITY.md#security-model) before deployment,
+especially for an Internet-facing controller.
+
+- **First installation.** Follow the [deployment guide](docs/DEPLOYMENT.md) to
+  install the packages and enroll a display.
+- **First playlist.** [Create a scoped operator account](docs/OPERATIONS.md#accounts-and-roles),
+  [sign in to the dashboard](docs/OPERATIONS.md#dashboard) and
+  [publish content](docs/OPERATIONS.md#content-and-schedules).
+- **Existing installation.** Follow [upgrades and restoration](docs/OPERATIONS.md#upgrades).
+
+## Documentation
+
+**[Browse the NeoDSE documentation](docs/README.md)** for setup, daily operation,
+display and network settings, troubleshooting, maintenance and development.
+The [API reference](docs/README.md#api-reference) includes the route map and OpenAPI specification.
+
+<a name="why-choose-neodse"></a>
 
 ## Features
 
-- **Existing web content.** Display up to six HTTP(S) pages per playlist, with
-  rotation intervals and synchronized playback. Saved content returns when an
-  agent reconnects.
-- **Fleet management.** Manage one display or broadcast to a fleet, check device
-  status and track command results through the dashboard or API.
-- **Live viewing.** See a display's actual output in a read-only dashboard view.
-- **Displays and peripherals.** Schedule screen power, control HDMI-CEC and
-  audio, show banners, play sounds and operate supported serial devices.
+- **Existing web content.** Rotate up to six HTTP(S) pages per playlist and
+  synchronize playback across screens. Saved content returns when a display
+  reconnects.
+- **Fleet management.** Manage one display or broadcast to a fleet, check live
+  output and track command results through the dashboard or API.
+- **Displays and alerts.** Schedule screen power, control HDMI-CEC and audio,
+  show banners, play sounds and operate supported serial devices.
 - **Access control.** Authenticate devices and give operators roles and display
-  scopes.
-- **Proxy isolation.** The browser uses the agent's loopback relay. An
-  authenticated proxy checks web destinations against per-display permissions and
-  permitted content networks, keeping content access separate from the
-  management API. [HTTPS tunnel limits](SECURITY.md#residual-risks) apply.
-- **Your infrastructure.** Connect hosts over WireGuard and keep browser state
-  temporary.
+  scopes. The browser uses the agent's loopback relay and an authenticated proxy
+  that checks per-display permissions and permitted content networks.
+  [HTTPS tunnel limits](SECURITY.md#residual-risks) apply.
 
 ## Limitations
 
-- **Pages must work without login or SSO.** NeoDSE authenticates operators and
-  devices, but does not manage website credentials or restore website sessions
-  after renderer restarts.
-- **Live viewing is read-only, with one viewer per display.** It cannot send
-  keyboard or mouse input to a page.
-- **Weston can affect live-view images.** With affected versions (observed with
-  14.0.2), scaling or rotation, particularly portrait, can produce cropped or
-  incorrectly rotated live views even when the physical display is correct.
-  Check the Weston version supplied by your distribution.
-- **IPv4 is required** for addresses inside WireGuard and for proxied web
-  content. WireGuard itself can connect hosts over IPv4 or IPv6; see the
-  [endpoint requirements](docs/DEPLOYMENT.md#controller).
-- **Not a safety system.** NeoDSE has not been qualified as a safety-critical
-  alarm or protective-control system. An accepted API request does not confirm
-  execution: check [command results](docs/OPERATIONS.md#monitoring) and physical
-  behavior, and validate connected equipment before relying on it.
+- **Pages must work without login or SSO.** NeoDSE does not manage website
+  credentials or restore website sessions after renderer restarts.
+- **Live viewing is read-only, with one viewer per display.** On affected Weston
+  versions (observed with 14.0.2), scaling or rotation can crop or rotate the
+  live image incorrectly even when the physical display is correct.
+- **IPv4 is required** inside WireGuard and for proxied web content. WireGuard
+  can connect hosts over IPv4 or IPv6. See the [endpoint requirements](docs/DEPLOYMENT.md#controller).
+- **Safety-critical use.** NeoDSE has not been qualified as a safety-critical
+  alarm or protective-control system. Check [command results](docs/OPERATIONS.md#monitoring)
+  and physical behavior, and validate connected equipment before relying on it.
 
 ## How it works
 
@@ -92,62 +99,6 @@ WireGuard protects host traffic; per-agent keys authenticate application
 messages. Browser state stays under `/run/neodse-ui` and content is restored after
 reconnection. See [architecture](docs/ARCHITECTURE.md) for the protocol, storage
 and [API route map](docs/ARCHITECTURE.md#api-routes).
-
-## Get started
-
-You need a controller, one Linux client per display, and UDP connectivity from
-each client to the controller's WireGuard port. The controller can be a physical
-server, VM, Raspberry Pi or cloud host. Raspberry Pi 5 is recommended for
-clients; check HDMI-CEC support on your hardware.
-
-Install only on clean hosts, as the [installation requirements](docs/DEPLOYMENT.md#install)
-describe, and isolate controllers and displays from unrelated systems; see
-[network isolation](docs/FIREWALL.md#network-isolation).
-
-| Host | Server package | Client package |
-| --- | --- | --- |
-| Debian 13 or Ubuntu 26.04 | `amd64`, `arm64` | `amd64`, `arm64` |
-| Enterprise Linux 9 or 10 | `amd64` | — |
-
-The [deployment guide](docs/DEPLOYMENT.md) walks through installation:
-
-1. [Download and verify packages](docs/DEPLOYMENT.md#packages) for your exact
-   distribution and architecture, or [build locally](docs/DEVELOPMENT.md#build-packages).
-2. [Install](docs/DEPLOYMENT.md#install) the server on the controller and the
-   client on each display.
-3. [Bootstrap](docs/DEPLOYMENT.md#bootstrap) each host, store the database
-   passphrase and the administrator token, unlock the controller, configure TLS
-   and the firewall, and [authorize content networks](docs/DEPLOYMENT.md#authorize-content-networks).
-4. [Provision displays](docs/DEPLOYMENT.md#provision-displays) by exchanging
-   enrollment blocks, then [verify enrollment](docs/DEPLOYMENT.md#verify-enrollment).
-5. Open `https://127.0.0.1:8443/` on the controller and sign in with a scoped
-   service-account token. For remote access, use an
-   [SSH tunnel](docs/OPERATIONS.md#api-access) or [restricted LAN access](docs/CONFIGURATION.md#lan-api-access).
-
-Only the WireGuard UDP endpoint may face a wider network: transport and proxy
-run inside WireGuard, and the API stays on loopback or a restricted management
-LAN. Exposing WireGuard to the Internet adds risk that needs its own protection.
-Read the [firewall guide](docs/FIREWALL.md) and [security model](SECURITY.md)
-before deployment.
-
-## Documentation
-
-Administrators deploy, configure and maintain NeoDSE. Operators use the dashboard
-or API within their assigned roles and display scopes. One person can do both.
-
-| Guide | Covers |
-| --- | --- |
-| [Deployment](docs/DEPLOYMENT.md) | Hardware, packages, installation and enrollment |
-| [Firewall](docs/FIREWALL.md) | Required access, client isolation and firewalld examples |
-| [Operations](docs/OPERATIONS.md) | Daily use, monitoring, upgrades and restoration |
-| [Configuration](docs/CONFIGURATION.md) | YAML fields, LAN API access, permissions and display settings |
-| [Security](SECURITY.md) | Security model, secret rotation, residual risks and vulnerability reporting |
-| [Architecture](docs/ARCHITECTURE.md) | Components, protocol, content flow and source layout |
-| [Development](docs/DEVELOPMENT.md) | Builds, tests, dependencies and maintenance |
-| [Release checklist](docs/RELEASE.md) | Validation, signing and GitHub publication |
-
-The API reference is at `https://127.0.0.1:8443/docs/` after deployment.
-Its source is [openapi.yaml](internal/swagger/openapi.yaml).
 
 ## AI
 

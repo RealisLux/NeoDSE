@@ -1,5 +1,7 @@
 # Operations
 
+[All documentation](README.md)
+
 After [deployment](DEPLOYMENT.md), use this guide for daily operation, monitoring
 and upgrades. Configuration fields and display settings are in the
 [configuration reference](CONFIGURATION.md).
@@ -85,9 +87,12 @@ daily work. Add `expires_at` in RFC 3339 format and adjust roles and assignments
 for the operator. Reserve the bootstrap administrator token for administration.
 
 An administrator cannot disable, expire, demote or delete its own account;
-another administrator makes those changes. If no administrator token works
-anymore, because tokens were lost, expired or disabled, restore access on the
-controller host:
+another administrator makes those changes.
+
+<details>
+<summary>Recover access if all administrator tokens are lost, expired or disabled</summary>
+
+Run this on the controller host.
 
 ```bash
 sudo neodse-server recover-admin --name recovery-admin
@@ -98,6 +103,8 @@ administrator account and creates the account if it does not exist. Earlier
 tokens of the account stop working; other accounts and running services are
 unaffected. Store the token without recording the session, then restore the
 regular administrators and delete the recovery account.
+
+</details>
 
 ## Content and schedules
 
@@ -120,6 +127,9 @@ from 10 to 86400 seconds. A single page stays displayed and takes no `interval`.
 until then; omit it or use `0` to start immediately. Displays rotate by
 wall-clock time, so playlists with the same timing stay in step. Offline
 displays receive saved changes when they reconnect.
+
+<details>
+<summary>Reload pages, restore the waiting screen or revoke web access</summary>
 
 Use **Reload web content** to refresh every page in the active playlist, including
 hidden pages, without using cached data. This preserves the loaded views,
@@ -148,6 +158,10 @@ Revocation blocks new authorizations as soon as it is saved and closes existing
 streams and tunnels within 60 seconds. It survives synchronization, reload and
 reconnection. Publishing a playlist authorizes its destinations again.
 
+</details>
+
+### Power schedules
+
 Power schedules and playlist synchronization times use the controller's local
 timezone. A delayed controller still runs power changes due in the previous two
 minutes, once each, including across midnight. At daylight-saving changes, a
@@ -166,7 +180,7 @@ neodse_api --request POST -H 'Content-Type: application/json' \
 
 This switches a compatible screen through HDMI-CEC and shows warning banners
 before power-off. Keep the Linux host and agent running; the schedule does not
-control host power. See the [API reference](../README.md#documentation) for
+control host power. See the [API reference](README.md#api-reference) for
 synchronization, broadcasts and other operations.
 
 ## Automated alerts and peripherals
@@ -286,13 +300,16 @@ actions need an authenticated online agent and are never replayed after an outag
 A single offline target returns `409 agent_offline`; broadcasts record a rejection
 for each offline target.
 
-Inspect services and journals on the corresponding host:
+Inspect the tunnel and service journals on the controller.
 
 ```bash
-# Controller
 sudo systemctl status wg-quick@neodse neodse-transport neodse-server neodse-proxy
 sudo journalctl -b -u neodse-transport -u neodse-server -u neodse-proxy
-# Display
+```
+
+On the display, check the agent, compositor and renderer.
+
+```bash
 sudo systemctl status wg-quick@neodse neodse-agent neodse-weston neodse-ui
 sudo journalctl -b -u neodse-agent -u neodse-weston -u neodse-ui
 ```

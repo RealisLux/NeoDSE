@@ -1,5 +1,7 @@
 # Release checklist
 
+[All documentation](README.md)
+
 Use this checklist for stable and prerelease tags. See
 [DEVELOPMENT.md](DEVELOPMENT.md) for build/test commands,
 [DEPLOYMENT.md](DEPLOYMENT.md) for installation, and

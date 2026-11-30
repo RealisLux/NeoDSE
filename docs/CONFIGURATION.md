@@ -1,5 +1,7 @@
 # NeoDSE configuration
 
+[All documentation](README.md)
+
 Start with the files generated during [deployment](DEPLOYMENT.md). This reference
 matches the current source version; update all components together when configuration
 changes. YAML loaders reject unknown fields, multiple documents, symlinks, non-regular
@@ -132,6 +134,9 @@ loopback encryption. The package configures Weston's PAM service to use
 `/usr/lib/neodse/neodse-vnc-auth` through `pam_exec.so` and restores the distribution
 PAM file on removal.
 
+<details>
+<summary>Manage the local VNC certificate on a display</summary>
+
 Installation creates a device-local TLS identity in `/var/lib/neodse-vnc`.
 Both files are root-owned: `server.key` uses mode `0600`, `server.crt` mode `0644`.
 The directory must be root-owned and not group/world writable. Systemd passes
@@ -149,6 +154,8 @@ The certificate lasts ten years. Manage its lifecycle as follows:
 - **Back up or remove:** encrypt private-key backups and never share identities
   between displays. Package removal keeps the identity; delete its directory
   when decommissioning the host.
+
+</details>
 
 The UI waits for Weston's `systemd-notify.so` / `Type=notify` readiness signal
 and checks compositor activity, so a stale Wayland socket is insufficient.
@@ -182,6 +189,9 @@ the working set can cause progressive slowdown and apparent freezes without an
 OOM kill or service restart. Raising only `MemoryMax` leaves that throttling in
 place. See [systemd resource control](https://www.freedesktop.org/software/systemd/man/latest/systemd.resource-control.html).
 
+<details>
+<summary>Measure memory pressure and adjust the service limits</summary>
+
 Check both services during a representative full-playlist run, including live
 view, at the deployed resolution:
 
@@ -202,6 +212,8 @@ RAM for the rest of the host. After changing units, apply them with:
 sudo systemctl daemon-reload
 sudo systemctl restart neodse-weston.service neodse-ui.service
 ```
+
+</details>
 
 ### Display configuration file
 

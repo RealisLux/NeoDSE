@@ -1,5 +1,7 @@
 # Architecture
 
+[All documentation](README.md)
+
 The controller runs the API server, transport and content proxy. Each display
 runs an agent and a GTK/WebKit renderer under Weston. The controller stores the
 desired state; agents apply it and execute commands. The

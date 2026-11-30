@@ -1,5 +1,7 @@
 # Deployment
 
+[All documentation](README.md)
+
 Install the server package on the controller and a client package on each display.
 For an existing installation, follow [upgrades and restoration](OPERATIONS.md#upgrades).
 
@@ -138,18 +140,31 @@ On the controller, disable swap or ensure it is encrypted before bootstrap and
 maintenance commands. Those commands handle database secrets outside the server
 service's swap limit. Keep that host setting in place after reboot.
 
-On Debian 13 or Ubuntu 26.04:
+Choose the instructions for your distribution and substitute the verified package filenames.
+
+<details>
+<summary>Debian 13 or Ubuntu 26.04 controller and displays</summary>
+
+On the controller, install the server package.
 
 ```bash
-# Controller; substitute the verified package filename
 sudo apt update
 sudo apt install ./NeoDSE-server_1.0.0_debian13_amd64.deb
-# Each display
+```
+
+On each display, install the client package.
+
+```bash
 sudo apt update
 sudo apt install ./NeoDSE-client_1.0.0_debian13_amd64.deb
 ```
 
-On an amd64 EL9/EL10 controller, use its matching server RPM:
+</details>
+
+<details>
+<summary>Enterprise Linux 9 or 10 controller (amd64)</summary>
+
+Install the matching server RPM, then check the package and SELinux policy.
 
 ```bash
 sudo dnf install ./NeoDSE-server_1.0.0_el9_amd64.rpm
@@ -157,6 +172,8 @@ rpm -q neodse-server
 sudo semodule -l | grep '^neodse'
 getenforce
 ```
+
+</details>
 
 Installation creates service accounts and systemd units; RPMs also install the
 SELinux policy, which erasing the RPM removes again. Server services stay
@@ -346,12 +363,17 @@ clipboard and temporary copies of the secret response afterward. See the
 
 ## Verify enrollment
 
+On the controller, check the tunnel, services and API listener.
+
 ```bash
-# Controller
 sudo wg show neodse
 sudo systemctl status wg-quick@neodse neodse-transport neodse-server neodse-proxy
 curl --fail --cacert /etc/neodse/server.crt https://127.0.0.1:8443/healthz
-# Display
+```
+
+On the display, check the tunnel, display services and agent journal.
+
+```bash
 sudo wg show neodse
 sudo systemctl status wg-quick@neodse neodse-agent neodse-weston neodse-ui
 sudo journalctl -u neodse-agent --since '-10 minutes'
@@ -360,6 +382,9 @@ sudo journalctl -u neodse-agent --since '-10 minutes'
 With the [authenticated API helper](OPERATIONS.md#api-access), request
 `/api/v1/agents/display-001`. Confirm recent state and `is_authenticated: true`;
 a WireGuard handshake alone does not establish readiness.
+
+Once the display is authenticated, [create a scoped operator account](OPERATIONS.md#accounts-and-roles)
+and [publish the first playlist](OPERATIONS.md#content-and-schedules).
 
 ## Troubleshooting
 
@@ -385,10 +410,15 @@ contain secrets; never share their contents.
 
 See [result tracking](OPERATIONS.md#monitoring) and
 [content compatibility](CONFIGURATION.md#content-compatibility) for details.
-Inspect controller and display journals:
+Inspect the service journals on the controller.
 
 ```bash
 sudo journalctl -b -u neodse-transport -u neodse-server -u neodse-proxy
+```
+
+On the display, inspect the journals, unit definitions and Wayland socket.
+
+```bash
 sudo journalctl -b -u neodse-agent -u neodse-weston -u neodse-ui
 systemctl cat neodse-weston.service neodse-ui.service
 ui_uid=$(id -u neodse-ui)
@@ -407,12 +437,15 @@ To rotate credentials, repeat [provisioning](#provision-displays). Leave
 Complete both sides together: new credentials take effect immediately. Bootstrap
 the agent again only when also replacing its private key.
 
-To decommission it, run these commands. Removing the agent also deletes its proxy
-policy. The controller command asks for the database passphrase:
+To decommission a display, first remove its agent and proxy policy on the
+controller. The command asks for the database passphrase.
 
 ```bash
-# Controller
 sudo neodse-server remove-agent --instance neodse display-001
-# Display
+```
+
+Then remove the local enrollment configuration on the display.
+
+```bash
 sudo neodse-agent remove-config --instance neodse
 ```
