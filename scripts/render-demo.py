@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# File purpose: Rebuilds the illustrated README demo from SVG scenes and project logo assets.
+# File purpose: Rebuilds the illustrated README demo from a room backdrop, SVG overlays and project logos.
 # Copyright (c) 2026 RealisLux
 # SPDX-License-Identifier: MIT
 # Project: https://github.com/RealisLux/NeoDSE
@@ -21,12 +21,13 @@ import shutil
 import subprocess
 import tempfile
 
-WIDTH, HEIGHT, DURATION = 1280, 720, 58.0
+WIDTH, HEIGHT = 1280, 720
+INTRO, DURATION = 3.0, 61.0
 FPS, LOGO_LOOP = 10, 3.6
-SCREEN_WIDTH = 288
-SCREEN_HEIGHT = SCREEN_WIDTH * 9 // 16
-CORNER_OVERLAY_HEIGHT = 20
-BANNER_GAP = 6
+# Visible glass bounds in docs/images/monitoring-room.jpg, measured before
+# placing the photograph beneath the 84 px masthead.
+PHOTO_TOP = 84
+PANELS = ((58, 62, 386, 223), (457, 62, 392, 223), (863, 62, 399, 224))
 
 # Illustrative timings. Each display starts on its own (renderer start, then
 # authenticated); only the playlist start time is shared, as in the renderer.
@@ -41,7 +42,7 @@ ALERTS = (
     {"start": 23.0, "end": 28.0, "severity": "info", "message": "Deployment in progress",
      "border": (23.1, 29.1), "sound": (23.4, 23.95)},
 )
-BEACON = {"display": 1, "active": (19.7, 27.0)}
+BEACON_ACTIVE = (19.7, 27.0)
 BROADCAST = {"start": 30.5, "end": 35.5, "severity": "info",
              "message": "Maintenance tonight at 22:00", "sound": (30.7, 31.25)}
 # The loaded pages keep rotating; the status N turns red once the loss is detected.
@@ -59,17 +60,17 @@ PLAYLISTS = (("Infrastructure",), ("Network", "Database", "Throughput"),
              ("Service health", "Storage"))
 PAGES = {
     "Infrastructure": ("Hosts and service capacity", "HOSTS ONLINE", "24 / 24",
-                       "CPU AVERAGE", "42%", "Cluster activity", "#5bb9f6", 0.0),
+                       "CPU AVERAGE", "42%", "CPU by host", "#84b9df", 0.0),
     "Network": ("Core links and edge traffic", "UPLINK", "840 Mb/s",
-                "PACKET LOSS", "0.02%", "Traffic over time", "#5bb9f6", 1.2),
+                "PACKET LOSS", "0.02%", "Traffic over time", "#84b9df", 1.2),
     "Database": ("Queries and storage response", "QUERIES / SEC", "1,280",
-                 "P95 LATENCY", "18 ms", "Query latency", "#b493ed", 2.1),
+                 "P95 LATENCY", "18 ms", "Query latency", "#bfade3", 2.1),
     "Throughput": ("Requests across the application", "REQUESTS / SEC", "3,420",
-                   "SUCCESS RATE", "99.98%", "Application throughput", "#41c78f", 3.0),
+                   "SUCCESS RATE", "99.98%", "Application throughput", "#76c7ad", 3.0),
     "Service health": ("Customer-facing application status", "AVAILABLE", "99.99%",
-                       "SERVICES", "12 / 12", "Response time", "#41c78f", 0.7),
+                       "SERVICES", "12 / 12", "Availability history", "#76c7ad", 0.7),
     "Storage": ("Capacity and backup status", "USED CAPACITY", "61%",
-                "LAST BACKUP", "02:00", "Daily growth", "#5bb9f6", 2.6),
+                "LAST BACKUP", "02:00", "Write throughput", "#84b9df", 2.6),
 }
 
 
@@ -86,7 +87,7 @@ def _rect(x, y, width, height, fill, radius=0, stroke="none", extra=""):
 
 
 def _image(x, y, width, height, uri):
-    """Embed a supplied PNG data URI without adding external dependencies."""
+    """Place an embedded raster asset without adding external dependencies."""
     if not uri:
         return ""
     return (f'<image x="{x:g}" y="{y:g}" width="{width:g}" height="{height:g}" '
@@ -110,158 +111,101 @@ def _link_lost(display, t):
             and _during(t, (LINK_LOSS["detected"], LINK_LOSS["restored"])))
 
 
-def _clock(t):
-    """Show morning playback, then jump to the evening power-off and next morning."""
+def _local_seconds(t):
+    """Skip ahead between schedule events while keeping each shot in real time."""
     if t < REMINDER["start"]:
         seconds = 9 * 3600 + t
+    elif t < POWER_OFF:
+        seconds = 18 * 3600 - 60 + t - REMINDER["start"]
     elif t < POWER_ON:
-        seconds = 18 * 3600 - (POWER_OFF - t)
+        seconds = 18 * 3600 + t - POWER_OFF
     else:
         seconds = 8 * 3600 + t - POWER_ON
-    seconds = int(seconds)
+    return int(seconds)
+
+
+def _clock(t):
+    seconds = _local_seconds(t)
     return f"{seconds // 3600:02}:{seconds // 60 % 60:02}:{seconds % 60:02}"
 
 
-def _header(logos):
-    """Draw the product header and identify the illustration."""
+def _header(brand):
+    """Identify the product and setting above the room view."""
     return "".join((
-        _rect(0, 0, WIDTH, 86, "#0e1b2b"),
-        _image(20, 8, 235, 70, logos.get("brand", "")),
-        '<path d="M270 22v42" stroke="#35485e"/>',
-        _text(294, 39, "Display management example", 25, "#f1f5fc", 700),
-        _text(294, 65, "Web dashboards · Display actions · Self-hosted", 13, "#9bb4ce"),
-        _text(1240, 35, "ILLUSTRATIVE DEMO", 10, "#8fa7c2", 700, "end"),
-        _text(1240, 57, "Three Linux display clients", 11, "#8fa7c2", 400, "end"),
+        _rect(0, 0, WIDTH, PHOTO_TOP, "#faf9f6"),
+        _image(23, 10, 184, 62, brand),
+        '<path d="M229 25v34" stroke="#c4c9ca"/>',
+        _text(254, 51, "Display management", 27, "#192729", 600),
+        _text(1240, 47, "Monitoring room   /   Integration demo", 15, "#465658", 500, "end"),
     ))
 
 
-def _room():
-    """Build the wall, floor, chair and desk behind the three displays."""
-    out = [_rect(0, 86, 1280, 538, "#17283c"), _rect(0, 86, 266, 538, "#122035"),
-           _rect(270, 86, 974, 422, "#20344c")]
-    for x in (278, 600, 922, 1236):
-        out.append(f'<path d="M{x} 86v422" stroke="#2d425a"/>')
-    out.append('<path d="M266 86v422M1260 86v496" stroke="#354b64" stroke-width="2"/>')
-    out.append('<path d="M270 508 0 624h1280l-36-116Z" fill="#17273a"/>')
-    for x in (370, 620, 870, 1120):
-        end = 640 + (x - 745) * 1.7
-        out.append(f'<path d="M{x} 508 {end:g} 624" stroke="#294056"/>')
-    out.append(_rect(626, 493, 150, 110, "#0a1523", 20, "#43566c"))
-    out.append(_rect(636, 503, 130, 91, "#17283b", 14))
-    for x in range(649, 760, 12):
-        out.append(f'<path d="M{x} 513v62" stroke="#263c52"/>')
-    out += ['<path d="M48 556h1182l50 43H0Z" fill="#40536b"/>',
-            _rect(0, 600, 1280, 16, "#24374e"),
-            '<path d="M0 599h1280" stroke="#6b8096"/>',
-            _rect(44, 615, 14, 9, "#071322"), _rect(1220, 615, 14, 9, "#071322")]
-    return "".join(out)
-
-
-def _integration(t):
-    """Show the administrator-supplied monitoring-to-API adapter."""
-    active = _during(t, (ALERTS[0]["start"], ALERTS[-1]["border"][1])) or _during(
-        t, (BROADCAST["start"], BROADCAST["end"]))
-    accent = "#ab92eb" if active else "#8da7c4"
-    out = [_text(30, 124, "MONITORING → API", 12, "#b9cee4", 700)]
-    boxes = ((146, "Monitoring system", "Your existing alerting", "Notifications or webhooks"),
-             (267, "Script / webhook", "Administrator-provided", "Maps incidents to API calls"),
-             (399, "NeoDSE HTTPS API", "Authenticated requests", "Scoped service-account token"))
-    for y, title, line1, line2 in boxes:
-        out += [_rect(30, y, 210, 88, "#1a2d44", 9, "#3e536d"),
-                f'<circle cx="46" cy="{y + 23}" r="3.5" fill="{accent}"/>',
-                _text(58, y + 28, title, 14, "#edf4fe", 700),
-                _text(44, y + 51, line1, 11, "#a4bdd6"),
-                _text(44, y + 70, line2, 10.5, "#8fa8c3")]
-    for start, end in ((234, 259), (355, 391)):
-        out.append(f'<path d="M135 {start}v{end-start}" stroke="{accent}" '
-                   'stroke-width="1.5" marker-end="url(#flow-arrow)"/>')
-    out.append('<path d="M242 440h32" stroke="#8da7c4" stroke-width="1.5" '
-               'marker-end="url(#flow-arrow)"/>')
-    if _during(t, (BROADCAST["start"], BROADCAST["end"])):
-        lines = ("One broadcast request", "Same banner and sound everywhere")
-    else:
-        lines = ("Separate requests per display", "Banner · Border · Sound · Serial")
-    out += [_text(135, 516, lines[0], 11, "#c3d4e8", 500, "middle"),
-            _text(135, 538, lines[1], 11, "#8fa8c3", 400, "middle")]
-    return "".join(out)
-
-
-def _chart(x, y, width, height, color, phase, t):
-    """Draw a deterministic compact line chart with a translucent area."""
+def _chart(color, phase, t):
+    """Plot a rolling series with new samples at two-second intervals."""
     out = []
-    for offset in (0, height / 2, height):
-        out.append(f'<path d="M{x:g} {y+offset:g}h{width:g}" stroke="#26384c"/>')
+    for y in (151, 169, 187):
+        out.append(f'<path d="M18 {y}H380" stroke="#344247" stroke-width="0.8"/>')
     points = []
-    for i in range(23):
-        value = (0.49 + 0.17 * math.sin(i * 0.52 + phase + t * 0.14)
-                 + 0.09 * math.cos(i * 1.41 + phase))
-        points.append((x + width * i / 22, y + height * (1 - value)))
-    path = " ".join(("M" if i == 0 else "L") + f"{px:.1f},{py:.1f}"
-                    for i, (px, py) in enumerate(points))
-    out += [f'<path d="{path} L{x+width:g},{y+height:g} L{x:g},{y+height:g}Z" '
-            f'fill="{color}" fill-opacity=".10"/>',
-            f'<path d="{path}" fill="none" stroke="{color}" stroke-width="2.2" '
-            'stroke-linejoin="round"/>']
+    for i in range(61):
+        sample = i + int(t // 2)
+        value = (0.46 + 0.15 * math.sin(sample * .19 + phase)
+                 + 0.12 * math.sin(sample * .53 + phase)
+                 + 0.08 * math.sin(sample * 2.63 + phase)
+                 + 0.28 * (sample % 23 in (13, 14)))
+        points.append(f"{18 + 362 * i / 60:.1f},{187 - 38 * value:.1f}")
+    line = "M" + " L".join(points)
+    out.extend((f'<path d="{line} V188 H18Z" fill="{color}" fill-opacity=".12"/>',
+                f'<path d="{line}" fill="none" stroke="{color}" stroke-width="1.8"/>'))
     return "".join(out)
 
 
-def _dashboard(x, y, width, height, page, display, t, logos, banner):
-    """Render an illustrative web page and its independent native overlays."""
-    # Live page data stops updating while the display's network link is down.
+def _dashboard(page, display, t, logos):
+    """Illustrative monitoring pages with native-style corner and status overlays."""
     data_t = LINK_LOSS["start"] if _link_down(display, t) else t
     subtitle, key1, val1, key2, val2, chart, color, phase = PAGES[page]
-    out = [_rect(x, y, width, height, "#0b1522")]
-    out += [_rect(x + 8, y, 96, CORNER_OVERLAY_HEIGHT, "#000", 0),
-            _text(x + 14, y + 14, f"Display {display + 1:02}", 11, "#f1f5fc", 700),
-            _rect(x + width - 78, y, 70, CORNER_OVERLAY_HEIGHT, "#000", 0),
-            _text(x + width - 14, y + 14, _clock(t), 11,
-                  "#f1f5fc", 700, "end")]
-    out += [_text(x + 14, y + 49, page, 14, "#eaf3ff", 700),
-            _text(x + 14, y + 62, subtitle, 9.5, "#8fa8c3")]
-    card_width = (width - 38) / 2
-    for position, key, value in ((x + 14, key1, val1), (x + 24 + card_width, key2, val2)):
-        out += [_rect(position, y + 69, card_width, 36, "#15263a", 5),
-                _text(position + 9, y + 80, key, 8, "#98b3cd", 600),
-                _text(position + 9, y + 98, value, 17, color, 700)]
-    out += [_text(x + 14, y + 118, chart, 9, "#a6bed6", 600),
-            _chart(x + 14, y + 125, width - 28, 19, color, phase, data_t),
-            _text(x + 14, y + height - 7, "LIVE · Last 15 minutes", 8, "#7896b3"),
-            _image(x + width - 26, y + height - 17, 16, 11,
-                   logos["lost" if _link_lost(display, t) else "health"])]
+    out = [_rect(0, 0, 400, 224, "#172125"),
+           _text(18, 48, page, 22, "#eef2f1", 700),
+           _text(18, 63, subtitle, 10, "#aab8b9"),
+           '<path d="M18 72h362M18 123h362M201 80v35" stroke="#39464a"/>']
+    for x, key, val in ((18, key1, val1), (216, key2, val2)):
+        out += [_text(x, 87, key, 9, "#bdc9c9", 700), _text(x, 114, val, 24, color, 600)]
+    out.append(_text(18, 141, chart, 11, "#d5dfdd", 600))
+    left_label, right_label = "−15 min", "Now"
+    if page == "Infrastructure":
+        left_label, right_label = "Node 01", "Node 24"
+        for i in range(24):
+            load = 0.42 + 0.18 * math.cos(i * .71) + 0.12 * math.sin(i + int(t // 2) * .27)
+            height = 45 * load
+            out.append(_rect(18 + i * 15.2, 188 - height, 11.8, height, color))
+    elif page == "Service health":
+        for i in range(30):
+            out.append(_rect(18 + i * 12.1, 152, 9.8, 34, color))
+    else:
+        out.append(_chart(color, phase, data_t))
+    out += [_text(18, 201, left_label, 9, "#aab8b9"),
+            _text(380, 201, right_label, 9, "#aab8b9", anchor="end"),
+            _rect(6, 0, 73, 17, "#070909"),
+            _text(12, 12, f"Display {display + 1:02}", 10, "#f4f7f6", 700),
+            _rect(331, 0, 63, 17, "#070909"),
+            _text(362, 12, _clock(t), 10, "#f4f7f6", 700, "middle"),
+            _image(377, 207, 19, 13, logos["lost" if _link_lost(display, t) else "health"])]
+    banner = _active_banner(display, t)
     if banner:
-        out.append(_banner(x, y, width, banner))
+        out.append(_banner(banner))
     return "".join(out)
 
 
-def _banner(x, y, width, alert):
-    """Add a floating banner below the persistent display name and clock."""
-    left, top, banner_width = x + 12, y + CORNER_OVERLAY_HEIGHT + BANNER_GAP, width - 24
+def _banner(alert):
+    width = 43 + len(alert["message"]) * 7.5
+    left = (400 - width) / 2
     return "".join((
-        _rect(left + 1, top + 4, banner_width, 28, "#000", 8,
-              extra='fill-opacity=".3"'),
-        _rect(left, top, banner_width, 28, BANNER_COLORS[alert["severity"]], 8,
-              "#ffffff", 'stroke-opacity=".28"'),
-        f'<circle cx="{left+16:g}" cy="{top+14:g}" r="6" fill="none" '
-        'stroke="white" stroke-width="1.5"/>',
-        _text(left + 16, top + 18, "i", 11, "#fff", 700, "middle"),
-        _text(left + banner_width / 2 + 7, top + 18, alert["message"], 11,
-              "#fff", 700, "middle"),
+        _rect(left + 1, 26, width, 27, "#000", 6, extra='opacity=".25"'),
+        _rect(left, 23, width, 27, BANNER_COLORS[alert["severity"]], 6,
+              "#fff", 'stroke-opacity=".28"'),
+        f'<circle cx="{left+14}" cy="36.5" r="5.5" fill="none" stroke="white"/>',
+        _text(left + 14, 40, "i", 9, "#fff", 700, "middle"),
+        _text(208, 41, alert["message"], 12, "#fff", 700, "middle"),
     ))
-
-
-def _speaker(x, y, active, t):
-    """Draw a monitor's own lower-bezel speaker and optional local sound waves."""
-    out = [_rect(x - 18, y - 4, 36, 8, "#040c16", 3, "#3f5268")]
-    for offset in range(-12, 15, 4):
-        out.append(f'<path d="M{x+offset:g} {y-1:g}v2" stroke="#71849a"/>')
-    if active:
-        opacity = 0.75 + 0.25 * math.sin(t * 24) ** 2
-        for offset in (0, 7, 14):
-            out.append(f'<path d="M{x+24+offset:g} {y-6-offset/2:g}q{8+offset/3:g} '
-                       f'{6+offset/2:g} 0 {12+offset:g}M{x-24-offset:g} '
-                       f'{y-6-offset/2:g}q{-8-offset/3:g} {6+offset/2:g} 0 {12+offset:g}" '
-                       f'fill="none" stroke="#c4b5ff" stroke-width="2" opacity="{opacity:.3f}"/>')
-    return "".join(out)
 
 
 def _active_banner(display, t):
@@ -283,152 +227,133 @@ def _waiting_logo(display, t, logos):
 
 
 def _monitor(display, t, logos):
-    """Compose a monitor with an on-screen border and its own speaker."""
-    bezel = 6
-    x, y = 284 + display * 322, 205
-    screen_x, screen_y, width, height = x + bezel, y + bezel, SCREEN_WIDTH, SCREEN_HEIGHT
-    outer_width, outer_height = width + 2 * bezel, height + 2 * bezel
+    """Fit output to the glass, leaving the real bezel, shadows and desk visible."""
+    x, y, width, height = PANELS[display]
+    if t < STARTUP[display][0] or POWER_OFF <= t < POWER_ON:
+        return ""
+    out = [f'<g transform="translate({x} {PHOTO_TOP+y}) scale({width/400} {height/224})" '
+           'opacity=".96">']
+    if t < PLAYLIST_START:
+        out += [_rect(0, 0, 400, 224, "#0a0c0d"),
+                _image(65, 67, 270, 90, _waiting_logo(display, t, logos))]
+    else:
+        pages = PLAYLISTS[display]
+        elapsed = _local_seconds(t) - _local_seconds(PLAYLIST_START)
+        page = pages[int(elapsed // ROTATION) % len(pages)]
+        out.append(_dashboard(page, display, t, logos))
     alert = ALERTS[display]
-    banner = _active_banner(display, t)
-    power_off = POWER_OFF <= t < POWER_ON
-    out = [_rect(x - 3, y + 3, outer_width + 6, outer_height, "#091322", 5),
-           _rect(x, y, outer_width, outer_height, "#111e2d", 5, "#64788f"),
-           _rect(screen_x - 1, screen_y - 1, width + 2, height + 2, "#000", 2)]
-    if not power_off:
-        if t < PLAYLIST_START:
-            out += [_rect(screen_x, screen_y, width, height, "#000"),
-                    _image(screen_x + 25, screen_y + (height - 82) / 2, width - 50, 82,
-                           _waiting_logo(display, t, logos))]
-        else:
-            pages = PLAYLISTS[display]
-            page = pages[int((t - PLAYLIST_START) / ROTATION) % len(pages)]
-            out.append(_dashboard(screen_x, screen_y, width, height, page,
-                                  display, t, logos, banner))
-        if _during(t, alert["border"]):
-            # Draw inside all four screen edges, above the page and overlays.
-            out.append(_rect(screen_x + 1.5, screen_y + 1.5, width - 3, height - 3,
-                             "none", stroke=BANNER_COLORS[alert["severity"]],
-                             extra='stroke-width="3"'))
-    sound = _during(t, alert["sound"]) or _during(t, BROADCAST["sound"])
-    out.append(_speaker(x + outer_width / 2, y + outer_height + 5, sound, t))
-    labels = ("SINGLE PAGE", "THREE-PAGE ROTATION", "TWO-PAGE ROTATION")
-    label, color = labels[display], "#a7bfd7"
-    if _link_down(display, t):
-        label, color = "NETWORK LINK LOST", "#ed6464"
-    out.append(_text(x + outer_width / 2, y + outer_height + 33,
-                     f"DISPLAY {display + 1:02} · {label}", 10.5, color, 700, "middle"))
+    if _during(t, alert["border"]):
+        out.append(_rect(1, 1, 398, 222, "none", stroke=BANNER_COLORS[alert["severity"]],
+                         extra='stroke-width="2"'))
+    out.append('</g>')
     return "".join(out)
 
 
-def _external_beacon(t):
-    """Illustrate one optional rotating beacon through a compatible serial adapter."""
-    active = _during(t, BEACON["active"])
-    x, y = 866, 531
-    color = "#ffb347" if active else "#76522c"
-    # The external hardware is separate from the monitor and its screen border.
-    source = 282 + BEACON["display"] * 322 + SCREEN_WIDTH + 4
-    out = [f'<path d="M{source:g} 379V481H812v32M839 531h8" fill="none" '
-           'stroke="#64788f" stroke-width="1.25" stroke-dasharray="4 5" '
-           'stroke-opacity=".65"/>',
-           _rect(785, 513, 54, 35, "#1a2d44", 5, "#64788f"),
-           _text(812, 527, "SERIAL", 8, "#c3d4e8", 700, "middle"),
-           _text(812, 539, "ADAPTER", 8, "#a4bdd6", 500, "middle"),
-           f'<path d="M{x-19} {y+16}v-25a19 19 0 0 1 38 0v25Z" '
-           f'fill="{color}" fill-opacity=".65" stroke="{color}" stroke-width="2"/>',
-           _rect(x - 24, y + 16, 48, 9, "#26384c", 3, "#8093aa")]
-    if active:
-        sweep = math.sin((t - BEACON["active"][0]) * math.tau) * 14
-        out += [_rect(x + sweep - 3, y - 19, 6, 34, "#fff0b3", 3),
-                f'<path d="M{x-31} {y-10}l-14-6M{x+31} {y-10}l14-6'
-                f'M{x} {y-36}v-9" stroke="#ffc66e" stroke-width="3" '
-                f'opacity="{0.45 + 0.5 * abs(sweep) / 14:.3f}"/>']
-    out += [_text(910, 506, "OPTIONAL EXTERNAL BEACON", 12, "#d5e3f3", 700),
-            _text(910, 526, "Rotating light · Compatible serial controller", 11, "#9fb6d0"),
-            _text(910, 546, "Separate on / off requests", 11, "#ffc66e" if active else "#9fb6d0")]
-    return "".join(out)
+def _beacon(t):
+    """Move the reflector hotspot inside the amber lens and light the nearby wall."""
+    if not _during(t, BEACON_ACTIVE):
+        return ""
+    angle = (t - BEACON_ACTIVE[0]) * math.tau
+    strength = (1 + math.cos(angle)) / 2
+    x = 816 + 13 * math.sin(angle)
+    return (f'<g transform="translate(0 {PHOTO_TOP})">'
+            f'<ellipse cx="{x}" cy="355" rx="59" ry="39" fill="url(#spill)" '
+            f'opacity="{.22 + .30 * strength}"/>'
+            '<g clip-path="url(#lens)">'
+            f'<ellipse cx="{x}" cy="355" rx="25" ry="27" fill="url(#lamp)"/>'
+            f'<ellipse cx="{x}" cy="355" rx="3.2" ry="15" fill="#fff5b7" '
+            f'opacity="{.35 + .6 * strength}"/></g></g>')
 
 
 def _caption(t):
     """Explain the current action without inventing any product screen."""
+    if t < 0:
+        return ("One controller, three displays",
+                "An administrator’s webhook sends alerts from the monitoring system to the NeoDSE API.")
     if t < 4:
-        return ("Each display starts on its own schedule.",
-                "Blue: connecting to the controller · Green: authenticated, waiting for content")
+        return ("The displays connect one at a time",
+                "The logo is blue while connecting and turns green once the controller authenticates the display.")
     if t < PLAYLIST_START:
-        return ("Playlists share one start time: 09:00:08.",
-                "Displays that connect early hold the green waiting screen")
+        return ("All playlists are scheduled for 09:00:08",
+                "Each display preloads its pages and holds the waiting screen until the scheduled start.")
     if t < 12:
-        return ("All three dashboards appear in the same second.",
-                "Existing web pages preload behind the waiting screen until the start time")
+        return ("Three dashboards start together",
+                "Display 01 stays on infrastructure. The other two each have several pages in their playlist.")
     if t < 16:
-        return ("Rotations stay in step across displays.",
-                "Displays 02 and 03 change page together every 4 seconds")
+        return ("Two playlists rotate in sync",
+                "Every four seconds, displays 02 and 03 advance to the next page.")
     if t < 19.5:
-        return ("Display 01 receives its own warning.",
-                "Separate requests show a banner, a screen border and a sound cue")
+        return ("A link warning on display 01",
+                "The webhook sends separate commands for the orange banner, screen border and sound.")
     if t < 23:
-        return ("Display 02 receives a critical database alert.",
-                "Screen border and banner · An optional external beacon rotates nearby")
+        return ("A database alert on display 02",
+                "A separate serial command activates the optional amber beacon below the middle screen.")
     if t < 26:
-        return ("Display 03 receives an information notice.",
-                "Independent banners, screen borders and audio per display")
-    if t < 30:
-        return ("Banners and screen borders expire on their own timers.",
-                "The external beacon is separate hardware · Switching it off needs its own request")
+        return ("A deployment notice on display 03",
+                "The blue banner and border appear while the other displays finish their own alerts.")
+    if t < BROADCAST["start"]:
+        return ("The alerts clear independently",
+                "Each banner and border has its own timer. A serial command switches off the beacon.")
     if t < 36:
-        return ("One broadcast request reaches every display.",
-                "Same banner and sound on all three · Each display reports its own result")
+        return ("A maintenance notice reaches all three displays",
+                "The controller broadcasts the banner and sound separately. Each display reports its own result.")
     if t < LINK_LOSS["restored"]:
-        return ("Display 02 loses its network link: its status N turns red.",
-                "Loaded pages keep rotating on the local clock, in step with Display 03")
+        return ("Display 02 loses its network connection",
+                "The status logo turns red. Loaded pages keep rotating in step with Display 03.")
     if t < REMINDER["start"]:
-        return ("The link returns and the status N turns green again.",
-                "Reconnection is automatic · Playback never stopped")
+        return ("Display 02 reconnects",
+                "The status logo returns to green. The playlist has kept its place.")
     if t < POWER_OFF:
-        return ("A reminder banner precedes the scheduled power-off.",
-                "Weekly screen-power schedule · Optional reminder before 18:00")
+        return ("One minute until power-off",
+                "The weekly schedule sends an on-screen reminder ahead of the 18:00 shutdown.")
     if t < POWER_ON:
-        return ("18:00: scheduled power-off, the screens go black.",
-                "HDMI-CEC controls the screens · Linux clients stay running")
-    return ("08:00: scheduled power-on restores the dashboards.",
-            "The clients kept running · Playlists continue at their wall-clock position")
+        return ("The displays switch off at 18:00",
+                "HDMI-CEC puts the displays in standby. Their Linux clients stay running.")
+    return ("The displays switch on at 08:00",
+            "The next morning, each screen shows the page scheduled for that time.")
 
 
 def _footer(t):
-    """Draw concise explanatory captions and the six-stage progress strip."""
+    """Typeset the narration and chapter index outside the physical installation."""
     main, detail = _caption(t)
-    out = [_rect(0, 624, 1280, 96, "#0b1727"),
-           '<path d="M0 624h1280" stroke="#30465e"/>',
-           _text(640, 649, main, 20, "#eef4ff", 700, "middle"),
-           _text(640, 673, detail, 12, "#9db8d2", 400, "middle")]
+    out = [_rect(0, 554, WIDTH, 166, "#faf9f6"),
+           _text(39, 601, main, 29, "#182728", 600),
+           _text(40, 631, detail, 15, "#465658")]
+    # The silent GIF transcribes each actual sound at its trigger time.
+    sounding = [f"{i + 1:02}" for i, alert in enumerate(ALERTS) if _during(t, alert["sound"])]
+    if _during(t, BROADCAST["sound"]):
+        sounding = ["01", "02", "03"]
+    if sounding:
+        out.append(_text(1239, 630, "♪  Audio  /  " + " · ".join(sounding), 13,
+                         "#385a70", 600, "end"))
     for i, (start, end, title) in enumerate(PHASES):
-        left, width = 30 + i * 207, 178
+        left, width = 40 + i * 202, 190
         active = start <= t < end
-        color = "#80baff" if active else "#768fa9"
-        out += [_text(left + width / 2, 700, title, 10, color, 700, "middle"),
-                _rect(left, 712, width, 3, "#293e55", 1)]
-        fraction = 1 if t >= end else max(0, (t - start) / (end - start))
+        out += [_rect(left, 663, width, 2, "#d8ddda"),
+                _text(left, 694, title, 12, "#1d5581" if active else "#5b686a",
+                      700 if active else 500)]
+        fraction = min(1, max(0, (t - start) / (end - start)))
         if fraction:
-            out.append(_rect(left, 712, width * fraction, 3,
-                             "#80baff" if active else "#456685", 1))
+            out.append(_rect(left, 663, width * fraction, 2, "#3d779e"))
     return "".join(out)
 
 
-def scene_svg(t: float, logos: dict) -> str:
-    """Return the complete 1280×720 scene for a time in the 58-second loop."""
-    t = float(t) % DURATION
-    out = ['<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720" '
-           'viewBox="0 0 1280 720" role="img">',
-           '<title>NeoDSE display-management example</title>',
-           '<defs><marker id="flow-arrow" viewBox="0 0 10 10" refX="8" refY="5" '
-           'markerWidth="5" markerHeight="5" orient="auto">'
-           '<path d="M0 0 10 5 0 10Z" fill="#8da7c4"/></marker></defs>',
-           '<g font-family="DejaVu Sans, Arial, sans-serif">', _room(), _header(logos),
-           _integration(t)]
-    out.extend(_monitor(i, t, logos) for i in range(3))
-    out += ['<path d="M282 440h954" stroke="#71869b" stroke-width="3"/>',
-            _external_beacon(t),
-            _text(766, 613, "Sound shown visually · External beacon is optional", 11,
-                  "#9fb6d0", 500, "middle"), _footer(t), '</g></svg>']
+def scene_svg(t, logos, room):
+    """Composite the editorial frame, physical installation and timed display output."""
+    t = round(t - INTRO, 1)
+    display_time = PLAYLIST_START if t < 0 else t
+    out = ['<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720">',
+           '<title>NeoDSE display management in a monitoring room</title>',
+           '<defs><radialGradient id="spill"><stop stop-color="#ffd06d"/>'
+           '<stop offset="1" stop-color="#ffa126" stop-opacity="0"/></radialGradient>'
+           '<radialGradient id="lamp"><stop stop-color="#fff3b1"/>'
+           '<stop offset=".4" stop-color="#ffc153" stop-opacity=".85"/>'
+           '<stop offset="1" stop-color="#ff941f" stop-opacity="0"/></radialGradient>'
+           '<clipPath id="lens"><rect x="796" y="332" width="41" height="47" rx="5"/>'
+           '</clipPath></defs><g font-family="DejaVu Sans, sans-serif">',
+           _header(logos["brand"]), _image(0, PHOTO_TOP, WIDTH, 470, room)]
+    out.extend(_monitor(i, display_time, logos) for i in range(len(PANELS)))
+    out.extend((_beacon(t), _footer(t), '</g></svg>'))
     return "".join(out)
 
 
@@ -441,9 +366,9 @@ def run_ffmpeg(*arguments):
     )
 
 
-def image_uri(path):
-    """Embed an unmodified generated logo frame in the scene SVG."""
-    return 'data:image/png;base64,' + base64.b64encode(path.read_bytes()).decode('ascii')
+def image_uri(path, mime="image/png"):
+    """Embed a raster asset so each preview SVG is self-contained."""
+    return f'data:{mime};base64,' + base64.b64encode(path.read_bytes()).decode('ascii')
 
 
 def prepare_logos(root, work):
@@ -492,18 +417,19 @@ def render_demo(root, output, preview):
                    350, 370, 400, 440, 470, 520, 560}
         logos = {**animations, 'brand': brand,
                  'health': health['success'], 'lost': health['critical']}
+        room = image_uri(root / 'docs/images/monitoring-room.jpg', 'image/jpeg')
         for number in range(int(DURATION * FPS)):
             t = number / FPS
-            source = scene_svg(t, logos)
+            source = scene_svg(t, logos, room)
             frame = frames / f'{number:04d}.svg'
             frame.write_text(source)
-            if preview and number in samples:
+            if preview and (number == 0 or number - int(INTRO * FPS) in samples):
                 saved = preview / f'{number:04d}.svg'
                 saved.write_text(source)
                 run_ffmpeg('-i', saved, '-frames:v', '1', saved.with_suffix('.png'))
         palette = work / 'palette.png'
         run_ffmpeg('-framerate', str(FPS), '-i', frames / '%04d.svg',
-                   '-vf', 'palettegen=max_colors=256:stats_mode=diff',
+                   '-vf', 'fps=1,palettegen=stats_mode=full',
                    '-frames:v', '1', palette)
         result = work / 'demo.gif'
         run_ffmpeg('-framerate', str(FPS), '-i', frames / '%04d.svg', '-i', palette,

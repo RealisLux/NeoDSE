@@ -12,10 +12,10 @@ services.
 
 ![Display-management example: three displays start independently with blue then green connection logos and begin their playlists at one shared time, rotate pages in step, show individual banners and severity-colored screen borders with sound cues and an optional external rotating beacon beside the screens, receive broadcast banners, keep playing while one display's status N turns red during a network loss, and follow a screen-power schedule with a reminder banner.](neodse-display-management.gif)
 
-*The animation shows an example of a possible integration in a monitoring/supervision
-context. An administrator-provided script or webhook maps monitoring alerts to
-NeoDSE API requests. Sound is shown visually; the optional external beacon needs
-a compatible serial controller.* See the [example request flow](neodse-overview.svg).
+*This simulated monitoring room uses sample dashboards. An administrator-provided
+script or webhook maps monitoring alerts to NeoDSE API requests. Captions indicate
+when a sound plays. The optional external beacon needs a compatible serial
+controller.* See the [example request flow](neodse-overview.svg).
 
 ## Get started
 

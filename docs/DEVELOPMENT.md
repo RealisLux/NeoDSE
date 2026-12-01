@@ -228,9 +228,10 @@ and checks that every registered operation appears exactly once. Update its
 presentation groups when adding or removing routes, and keep the descriptions
 aligned with `internal/swagger/openapi.yaml`.
 
-The README GIF is a silent illustration built from the shipped logo animations
-and the SVG scene in [render-demo.py](../scripts/render-demo.py). To regenerate
-it, install FFmpeg with its `librsvg` decoder, then run:
+The README GIF combines a [generated monitoring-room backdrop](images/monitoring-room.jpg)
+with the shipped logo animations. The [renderer](../scripts/render-demo.py)
+fits sample monitoring pages and timed overlays to the three displays.
+To regenerate it, install FFmpeg with its `librsvg` decoder, then run:
 
 ```bash
 python3 scripts/render-demo.py --preview-dir build/demo
