@@ -21,13 +21,11 @@ func bootstrapTestPaths(t *testing.T) bootstrapOptions {
 	t.Helper()
 	directory := t.TempDir()
 	return bootstrapOptions{
-		databasePath:  filepath.Join(directory, "controller.db"),
-		configPath:    filepath.Join(directory, "server.yaml"),
-		proxyPath:     filepath.Join(directory, "proxy.yaml"),
-		transportPath: filepath.Join(directory, "transport.yaml"),
-		certPath:      filepath.Join(directory, "server.crt"),
-		keyPath:       filepath.Join(directory, "server.key"),
-		wireGuardPath: filepath.Join(directory, "wireguard.conf"),
+		databasePath: filepath.Join(directory, "controller.db"),
+		configPath:   filepath.Join(directory, "server.yaml"),
+		proxyPath:    filepath.Join(directory, "proxy.yaml"),
+		certPath:     filepath.Join(directory, "server.crt"),
+		keyPath:      filepath.Join(directory, "server.key"),
 	}
 }
 
@@ -36,7 +34,7 @@ func bootstrapTestPaths(t *testing.T) bootstrapOptions {
 func TestBootstrapRejectsAliasedTargets(t *testing.T) {
 	for name, alias := range map[string]func(*testing.T, *bootstrapOptions){
 		"service configuration": func(t *testing.T, options *bootstrapOptions) { options.proxyPath = options.configPath },
-		"certificate":           func(t *testing.T, options *bootstrapOptions) { options.transportPath = options.certPath },
+		"certificate":           func(t *testing.T, options *bootstrapOptions) { options.proxyPath = options.certPath },
 		"private key":           func(t *testing.T, options *bootstrapOptions) { options.configPath = options.keyPath },
 		"database":              func(t *testing.T, options *bootstrapOptions) { options.configPath = options.databasePath },
 		"keyslot": func(t *testing.T, options *bootstrapOptions) {
@@ -64,11 +62,8 @@ func TestBootstrapRejectsAliasedTargets(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			options := bootstrapTestPaths(t)
 			alias(t, &options)
-			for _, force := range []bool{false, true} {
-				options.force = force
-				if err := checkBootstrapTargets(options); err == nil || !strings.Contains(err.Error(), "different paths") {
-					t.Fatalf("force=%t accepted overlapping outputs: %v", force, err)
-				}
+			if err := checkBootstrapTargets(options); err == nil || !strings.Contains(err.Error(), "different paths") {
+				t.Fatalf("accepted overlapping outputs: %v", err)
 			}
 		})
 	}
@@ -84,14 +79,14 @@ func TestBootstrapNormalizesInput(t *testing.T) {
 			t.Fatalf("invalid administrator name accepted: %v", err)
 		}
 	}
-	options := bootstrapOptions{adminName: " initial-admin ", configPath: "server.yaml", proxyPath: "proxy.yaml", transportPath: "transport.yaml"}
+	options := bootstrapOptions{adminName: " initial-admin ", configPath: "server.yaml", proxyPath: "proxy.yaml"}
 	if err := normalizeBootstrapOptions(&options); err != nil {
 		t.Fatal(err)
 	}
 	if options.adminName != "initial-admin" {
 		t.Fatalf("administrator name = %q", options.adminName)
 	}
-	for _, path := range []string{options.configPath, options.proxyPath, options.transportPath} {
+	for _, path := range []string{options.configPath, options.proxyPath} {
 		if !filepath.IsAbs(path) {
 			t.Fatalf("generated configuration references a relative path: %q", path)
 		}
@@ -102,9 +97,8 @@ func TestBootstrapNormalizesInput(t *testing.T) {
 	}
 }
 
-// TestBootstrapForceRefusesNonregularTargets catches unsafe targets before an
-// earlier generated file can be replaced, even when --force was requested.
-func TestBootstrapForceRefusesNonregularTargets(t *testing.T) {
+// TestBootstrapRefusesNonregularTargets catches unsafe targets before publication.
+func TestBootstrapRefusesNonregularTargets(t *testing.T) {
 	for _, symlink := range []bool{false, true} {
 		name := "directory"
 		if symlink {
@@ -112,7 +106,7 @@ func TestBootstrapForceRefusesNonregularTargets(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			options := bootstrapTestPaths(t)
-			options.force = true
+
 			if symlink {
 				if err := os.Symlink("missing-target", options.proxyPath); err != nil {
 					t.Fatal(err)
@@ -121,7 +115,7 @@ func TestBootstrapForceRefusesNonregularTargets(t *testing.T) {
 				t.Fatal(err)
 			}
 			if err := checkBootstrapTargets(options); err == nil || !strings.Contains(err.Error(), "not a regular file") {
-				t.Fatalf("force accepted an unsafe target: %v", err)
+				t.Fatalf("accepted an unsafe target: %v", err)
 			}
 		})
 	}
@@ -137,10 +131,9 @@ func TestBootstrapForceRefusesNonregularTargets(t *testing.T) {
 }
 
 // TestBootstrapRechecksTargets models another command completing while the
-// first command is still waiting for its passphrase. Force never permits
-// replacing an existing authority or its recoverable files.
+// first command is still waiting for its passphrase.
 func TestBootstrapRechecksTargets(t *testing.T) {
-	for _, target := range []string{"database", "keyslot", "wal", "shm", "journal", "config", "proxy", "transport", "certificate", "private-key", "wireguard"} {
+	for _, target := range []string{"database", "keyslot", "wal", "shm", "journal", "config", "proxy", "certificate", "private-key"} {
 		t.Run(target, func(t *testing.T) {
 			options := bootstrapTestPaths(t)
 			if err := checkBootstrapTargets(options); err != nil {
@@ -149,8 +142,8 @@ func TestBootstrapRechecksTargets(t *testing.T) {
 			paths := map[string]string{
 				"database": options.databasePath, "keyslot": storekey.Path(options.databasePath),
 				"wal": options.databasePath + "-wal", "shm": options.databasePath + "-shm", "journal": options.databasePath + "-journal",
-				"config": options.configPath, "proxy": options.proxyPath, "transport": options.transportPath,
-				"certificate": options.certPath, "private-key": options.keyPath, "wireguard": options.wireGuardPath,
+				"config": options.configPath, "proxy": options.proxyPath,
+				"certificate": options.certPath, "private-key": options.keyPath,
 			}
 			path := paths[target]
 			if err := os.WriteFile(path, []byte("completed by another command"), 0o600); err != nil {
@@ -159,14 +152,14 @@ func TestBootstrapRechecksTargets(t *testing.T) {
 			if err := checkBootstrapTargets(options); err == nil {
 				t.Fatal("stale preflight permitted replacing a newly created target")
 			}
-			options.force = true
+
 			err := checkBootstrapTargets(options)
 			authority := target == "database" || target == "keyslot" || target == "wal" || target == "shm" || target == "journal"
 			if authority && !errors.Is(err, os.ErrExist) {
-				t.Fatalf("force permitted replacing authority: %v", err)
+				t.Fatalf("permitted replacing authority: %v", err)
 			}
-			if !authority && err != nil {
-				t.Fatalf("force refused generated configuration: %v", err)
+			if !authority && err == nil {
+				t.Fatalf("permitted replacing generated configuration: %v", err)
 			}
 			contents, err := os.ReadFile(path)
 			if err != nil || string(contents) != "completed by another command" {
@@ -202,7 +195,7 @@ func TestBootstrapInitializationPreservesExistingAuthority(t *testing.T) {
 				var cfg Config
 				cfg.Server.Database = options.databasePath
 				cfg.Server.PlaintextDatabase = plaintext
-				options.force = true
+
 				if err := initializeBootstrapAuthority(context.Background(), options, cfg, testDatabaseKey, []byte("replacement keyslot")); !errors.Is(err, os.ErrExist) {
 					t.Fatalf("initialize (plaintext=%t) error = %v, want already exists", plaintext, err)
 				}

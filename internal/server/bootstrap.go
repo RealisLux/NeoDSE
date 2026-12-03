@@ -1,4 +1,4 @@
-// File purpose: Bootstraps controller, transport, proxy, WireGuard, TLS and the controller database with durable configuration writes.
+// File purpose: Bootstraps controller, proxy, TLS and the controller database with durable configuration writes.
 // Copyright (c) 2026 RealisLux
 // SPDX-License-Identifier: MIT
 // Project: https://github.com/RealisLux/NeoDSE
@@ -12,13 +12,13 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
-	"encoding/binary"
 	"encoding/pem"
 	"errors"
 	"flag"
 	"fmt"
 	"math/big"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -33,8 +33,8 @@ import (
 )
 
 // bootstrapServer validates paths, generates secrets, and atomically writes initial service configuration.
-func bootstrapServer(ctx context.Context, args []string) error {
-	options, serverIP, err := parseBootstrapOptions(args)
+func bootstrapServer(ctx context.Context, args []string) (err error) {
+	options, err := parseBootstrapOptions(args)
 	if err != nil {
 		return err
 	}
@@ -48,10 +48,10 @@ func bootstrapServer(ctx context.Context, args []string) error {
 	}
 	// Another administrator may have completed bootstrap while this command
 	// waited for its passphrase. Serialize and recheck before changing files.
-	if err := os.MkdirAll(filepath.Dir(options.wireGuardPath), 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Dir(options.configPath), 0o711); err != nil { // #nosec G301 -- EXC-SHARED-CONFIG-DIRECTORY: both service accounts need traversal.
 		return err
 	}
-	lock, err := provisioning.LockDirectory(filepath.Dir(options.wireGuardPath))
+	lock, err := provisioning.LockDirectory(filepath.Dir(options.configPath))
 	if err != nil {
 		return err
 	}
@@ -59,11 +59,28 @@ func bootstrapServer(ctx context.Context, args []string) error {
 	if err := checkBootstrapTargets(options); err != nil {
 		return err
 	}
-	plan, err := buildBootstrapPlan(options, serverIP, lock)
+	plan, err := buildBootstrapPlan(options)
 	if err != nil {
 		return err
 	}
-	if err := writeBootstrapPlan(options, plan); err != nil {
+	defer clear(plan.keyPEM)
+	published, err := writeBootstrapPlan(options, plan)
+	// Only undo files published by this attempt, and only before database creation commits.
+	// Once the database exists an operator can recover with the printed token or recover-admin.
+	defer func() {
+		if err == nil {
+			return
+		}
+		if _, statErr := os.Lstat(options.databasePath); !errors.Is(statErr, os.ErrNotExist) {
+			return
+		}
+		for _, path := range published {
+			if removeErr := os.Remove(path); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
+				err = errors.Join(err, removeErr)
+			}
+		}
+	}()
+	if err != nil {
 		return err
 	}
 	return initializeBootstrapAuthority(ctx, options, plan.serverConfig, key, keyslot)
@@ -91,67 +108,51 @@ type bootstrapOptions struct {
 	plaintextDatabase bool
 	configPath        string
 	proxyPath         string
-	transportPath     string
-	instance          string
-	addressCIDR       string
+	agentListen       string
 	endpoint          string
 	adminName         string
-	listenPort        int
-	force             bool
-	databasePath      string
-	certPath          string
-	keyPath           string
-	wireGuardPath     string
+
+	databasePath string
+	certPath     string
+	keyPath      string
 }
 
 type bootstrapPlan struct {
 	serverConfig    config.Server
 	proxyConfig     config.Proxy
-	transportConfig config.Transport
-	wireGuardConfig []byte
+	certPEM, keyPEM []byte
 }
 
 // parseBootstrapOptions validates privileged flags and refuses unsafe replacement targets.
-func parseBootstrapOptions(args []string) (bootstrapOptions, net.IP, error) {
-	options := bootstrapOptions{configPath: config.DefaultServerPath, proxyPath: config.DefaultProxyPath, transportPath: config.DefaultTransportPath, instance: "neodse", adminName: "initial-admin", listenPort: 51820}
-	flags := flag.NewFlagSet("bootstrap", flag.ContinueOnError)
-	flags.StringVar(&options.configPath, "config", options.configPath, "server configuration path")
-	flags.StringVar(&options.proxyPath, "proxy-config", options.proxyPath, "proxy configuration path")
-	flags.StringVar(&options.transportPath, "transport-config", options.transportPath, "transport configuration path")
-	flags.StringVar(&options.instance, "instance", options.instance, "WireGuard interface name")
-	flags.StringVar(&options.addressCIDR, "server-address", "", "WireGuard server IPv4 CIDR")
-	flags.StringVar(&options.endpoint, "server-endpoint", "", "public WireGuard endpoint host:port")
-	flags.StringVar(&options.adminName, "admin-name", options.adminName, "initial administrator service-account name")
-	flags.IntVar(&options.listenPort, "listen-port", options.listenPort, "WireGuard UDP port")
-	flags.BoolVar(&options.plaintextDatabase, "plaintext-database", false, "create a new controller database without encryption at rest")
-	flags.BoolVar(&options.force, "force", false, "replace generated configuration")
-	if err := flags.Parse(args); err != nil {
-		return options, nil, err
+func parseBootstrapOptions(args []string) (bootstrapOptions, error) {
+	var options bootstrapOptions
+	f := flag.NewFlagSet("bootstrap", flag.ContinueOnError)
+	f.StringVar(&options.configPath, "config", config.DefaultServerPath, "controller configuration path")
+	f.StringVar(&options.proxyPath, "proxy-config", config.DefaultProxyPath, "proxy configuration path")
+	f.StringVar(&options.endpoint, "agent-url", "", "advertised wss://hostname:port")
+	f.StringVar(&options.agentListen, "agent-listen", "0.0.0.0:9443", "agent listener IP address and TCP port")
+	f.StringVar(&options.adminName, "admin-name", "initial-admin", "initial administrator account")
+	encrypted := f.Bool("encrypt-database", false, "protect the database with a passphrase at startup")
+	if err := f.Parse(args); err != nil {
+		return options, err
 	}
-	if flags.NArg() != 0 {
-		return options, nil, errors.New("bootstrap accepts no positional arguments")
+	options.plaintextDatabase = !*encrypted
+	if f.NArg() != 0 {
+		return options, errors.New("bootstrap accepts no positional arguments")
 	}
-	if !config.ValidInterfaceName(options.instance) || options.addressCIDR == "" || options.endpoint == "" || options.listenPort < 1 || options.listenPort > 65535 {
-		return options, nil, errors.New("valid --instance, --server-address, --server-endpoint, and --listen-port values are required")
+	if _, err := config.WSSOrigin(options.endpoint); err != nil {
+		return options, err
+	}
+	if addr, err := netip.ParseAddrPort(options.agentListen); err != nil || addr.Port() == 0 {
+		return options, errors.New("invalid --agent-listen address")
 	}
 	if err := normalizeBootstrapOptions(&options); err != nil {
-		return options, nil, err
+		return options, err
 	}
-	serverIP, err := parseBootstrapAddress(options.addressCIDR)
-	if err != nil {
-		return options, nil, err
-	}
-	if err := provisioning.ValidateServerEndpoint(options.endpoint); err != nil {
-		return options, nil, fmt.Errorf("--server-endpoint: %w", err)
-	}
-	options.wireGuardPath = filepath.Join("/etc/wireguard", options.instance+".conf")
 	options.databasePath = filepath.Join(config.DefaultStateDir, "controller.db")
 	options.certPath = filepath.Join(filepath.Dir(options.configPath), "server.crt")
 	options.keyPath = filepath.Join(filepath.Dir(options.configPath), "server.key")
-	if err := checkBootstrapTargets(options); err != nil {
-		return options, nil, err
-	}
-	return options, serverIP, nil
+	return options, checkBootstrapTargets(options)
 }
 
 // normalizeBootstrapOptions validates operator input before prompting or writing
@@ -162,7 +163,7 @@ func normalizeBootstrapOptions(options *bootstrapOptions) error {
 	if options.adminName == "" || len(options.adminName) > 128 || !utf8.ValidString(options.adminName) || strings.ContainsRune(options.adminName, '\x00') {
 		return errors.New("--admin-name must be 1-128 bytes of valid UTF-8 without NUL")
 	}
-	for _, path := range []*string{&options.configPath, &options.proxyPath, &options.transportPath} {
+	for _, path := range []*string{&options.configPath, &options.proxyPath} {
 		if strings.TrimSpace(*path) == "" {
 			return errors.New("bootstrap configuration paths must not be empty")
 		}
@@ -193,10 +194,15 @@ func checkBootstrapAuthorityPath(databasePath string) error {
 // checkBootstrapTargets is repeated under the provisioning lock after input,
 // so an earlier successful preflight never authorizes replacing newer files.
 func checkBootstrapTargets(options bootstrapOptions) error {
+	if _, err := os.Lstat(filepath.Join(filepath.Dir(options.configPath), "transport.yaml")); err == nil {
+		return errors.New("legacy transport configuration found; use a clean installation")
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
 	// Distinct flags can still name the same file through ../ or a symlinked
 	// parent. Refuse aliases before one output can overwrite another format.
 	paths := []string{options.databasePath, storekey.Path(options.databasePath), options.databasePath + "-wal", options.databasePath + "-shm", options.databasePath + "-journal",
-		options.configPath, options.proxyPath, options.transportPath, options.certPath, options.keyPath, options.wireGuardPath}
+		options.configPath, options.proxyPath, options.certPath, options.keyPath}
 	seen := make(map[string]string, len(paths))
 	for _, path := range paths {
 		canonical, err := bootstrapTargetPath(path)
@@ -213,14 +219,12 @@ func checkBootstrapTargets(options bootstrapOptions) error {
 	if err := checkBootstrapAuthorityPath(options.databasePath); err != nil {
 		return err
 	}
-	for _, path := range []string{options.configPath, options.proxyPath, options.transportPath, options.certPath, options.keyPath, options.wireGuardPath} {
+	for _, path := range []string{options.configPath, options.proxyPath, options.certPath, options.keyPath} {
 		if info, err := os.Lstat(path); err == nil {
 			if !info.Mode().IsRegular() {
 				return fmt.Errorf("bootstrap target %s is not a regular file", path)
 			}
-			if !options.force {
-				return fmt.Errorf("%s already exists; use --force to replace generated configuration", path)
-			}
+			return fmt.Errorf("%s: %w", path, os.ErrExist)
 		} else if !errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("inspect generated configuration %s: %w", path, err)
 		}
@@ -256,88 +260,68 @@ func bootstrapTargetPath(path string) (string, error) {
 	}
 }
 
-// parseBootstrapAddress rejects unusable WireGuard subnets before bootstrap writes any files.
-func parseBootstrapAddress(value string) (net.IP, error) {
-	serverIP, network, err := net.ParseCIDR(value)
-	if err != nil || serverIP.To4() == nil || !serverIP.IsPrivate() {
-		return nil, errors.New("--server-address must be a private IPv4 host address with a CIDR prefix")
-	}
-	ones, bits := network.Mask.Size()
-	if bits != 32 || ones > 30 {
-		return nil, errors.New("--server-address subnet must have room for the server and at least one agent")
-	}
-	broadcast := make(net.IP, net.IPv4len)
-	binary.BigEndian.PutUint32(broadcast, binary.BigEndian.Uint32(network.IP.To4())|(^uint32(0)>>ones))
-	if !network.IP.IsPrivate() || !broadcast.IsPrivate() || serverIP.Equal(network.IP) || serverIP.Equal(broadcast) {
-		return nil, errors.New("--server-address must use a host address in a wholly private IPv4 subnet")
-	}
-	return serverIP, nil
-}
-
-// buildBootstrapPlan generates secrets and constructs all service configuration values.
-func buildBootstrapPlan(options bootstrapOptions, serverIP net.IP, lock *os.File) (bootstrapPlan, error) {
-	privateKey, err := provisioning.Run("", "wg", "genkey")
+// buildBootstrapPlan generates one local proxy credential and the controller TLS pair.
+func buildBootstrapPlan(options bootstrapOptions) (bootstrapPlan, error) {
+	proxyPSK := provisioning.RandomPSK()
+	origin, err := config.WSSOrigin(options.endpoint)
 	if err != nil {
 		return bootstrapPlan{}, err
 	}
-	transportPSK := provisioning.RandomPSK()
-	proxyPSK := provisioning.RandomPSK()
-	if err := writeServerCertificateWithLock(options.certPath, options.keyPath, nil, lock); err != nil {
+	certPEM, keyPEM, err := generateEndpointCertificate(origin.Hostname(), nil)
+	if err != nil {
 		return bootstrapPlan{}, err
 	}
 	var serverConfig config.Server
-	serverConfig.Server.WireGuardInterface = options.instance
+	serverConfig.Server.AgentURL = options.endpoint
+	serverConfig.Server.AgentListen = options.agentListen
 	serverConfig.Server.Listen = "127.0.0.1:8443"
 	serverConfig.Server.TLSCert, serverConfig.Server.TLSKey = options.certPath, options.keyPath
 	serverConfig.Server.ProxyInternalPSK = proxyPSK
 	serverConfig.Server.LogLevel = "info"
 	serverConfig.Server.Database = options.databasePath
 	serverConfig.Server.PlaintextDatabase = options.plaintextDatabase
-	serverConfig.Server.TransportURL = "ws://" + net.JoinHostPort(serverIP.String(), "8081")
-	serverConfig.Server.TransportPSK = transportPSK
 	serverConfig.Server.EventRetentionDays = 30
 	var proxyConfig config.Proxy
-	proxyConfig.Proxy.WireGuardInterface = options.instance
-	proxyConfig.Proxy.Listen = net.JoinHostPort(serverIP.String(), "3128")
+
+	proxyConfig.Proxy.Listen = "127.0.0.1:3128"
 	proxyConfig.Proxy.BackendURL = "https://127.0.0.1:8443"
 	proxyConfig.Proxy.InternalPSK = proxyPSK
 	proxyConfig.Proxy.TLSCA = options.certPath
 	proxyConfig.Proxy.MaxConnections = config.DefaultProxyConnections
 	proxyConfig.Proxy.MaxAgentConnections = config.DefaultProxyAgentConnections
 	proxyConfig.Proxy.LogLevel = "info"
-	var transportConfig config.Transport
-	transportConfig.Transport.WireGuardInterface = options.instance
-	transportConfig.Transport.Listen = net.JoinHostPort(serverIP.String(), "8081")
-	transportConfig.Transport.ControllerPSK = transportPSK
-	transportConfig.Transport.LogLevel = "info"
-	wg := fmt.Sprintf("# NeoDSEEndpoint = %s\n[Interface]\nPrivateKey = %s\nAddress = %s\nListenPort = %d\n", options.endpoint, privateKey, options.addressCIDR, options.listenPort)
-	return bootstrapPlan{serverConfig: serverConfig, proxyConfig: proxyConfig, transportConfig: transportConfig, wireGuardConfig: []byte(wg)}, nil
+	return bootstrapPlan{serverConfig: serverConfig, proxyConfig: proxyConfig, certPEM: certPEM, keyPEM: keyPEM}, nil
 }
 
-// writeBootstrapPlan atomically writes service YAML and WireGuard configuration with least privilege.
-func writeBootstrapPlan(options bootstrapOptions, plan bootstrapPlan) error {
-	configurations := []struct {
-		path  string
-		group string
-		value any
+// writeBootstrapPlan creates each output exclusively and reports the paths it published.
+func writeBootstrapPlan(options bootstrapOptions, plan bootstrapPlan) ([]string, error) {
+	serverYAML, err := yaml.Marshal(plan.serverConfig)
+	if err != nil {
+		return nil, err
+	}
+	proxyYAML, err := yaml.Marshal(plan.proxyConfig)
+	if err != nil {
+		return nil, err
+	}
+	files := []struct {
+		path     string
+		contents []byte
+		mode     os.FileMode
+		group    string
 	}{
-		{path: options.configPath, group: "neodse-server", value: plan.serverConfig},
-		{path: options.proxyPath, group: "neodse-proxy", value: plan.proxyConfig},
-		{path: options.transportPath, group: "neodse-transport", value: plan.transportConfig},
+		{options.certPath, plan.certPEM, 0o644, "root"},
+		{options.keyPath, plan.keyPEM, 0o640, "neodse-server"},
+		{options.proxyPath, proxyYAML, 0o640, "neodse-proxy"},
+		{options.configPath, serverYAML, 0o640, "neodse-server"},
 	}
-	for _, configuration := range configurations {
-		contents, err := yaml.Marshal(configuration.value)
-		if err != nil {
-			return err
+	var published []string
+	for _, file := range files {
+		if err := provisioning.CreateServiceFile(file.path, file.contents, file.mode, "root", file.group); err != nil {
+			return published, err
 		}
-		if err := provisioning.WriteServiceFile(configuration.path, contents, 0o640, "root", configuration.group); err != nil {
-			return err
-		}
+		published = append(published, file.path)
 	}
-	if err := provisioning.AtomicWrite(options.wireGuardPath, plan.wireGuardConfig, 0o600); err != nil {
-		return err
-	}
-	return nil
+	return published, nil
 }
 
 // createBootstrapDatabase exclusively creates the configured database and any keyslot.
@@ -387,11 +371,7 @@ func initializeBootstrapAuthority(ctx context.Context, options bootstrapOptions,
 	if _, err := provisioning.Run("", "chown", "-h", "neodse-server:neodse-server", databasePath); err != nil {
 		return err
 	}
-	_, err = provisioning.Run("", "systemctl", "enable", "--now", "wg-quick@"+options.instance+".service")
-	if err != nil {
-		return err
-	}
-	if _, err = provisioning.Run("", "systemctl", "enable", "--now", "neodse-transport.service", "neodse-server.service", "neodse-proxy.service"); err != nil {
+	if _, err = provisioning.Run("", "systemctl", "enable", "--now", "neodse-server.service", "neodse-proxy.service"); err != nil {
 		return err
 	}
 	if !serverConfig.Server.PlaintextDatabase {
@@ -409,7 +389,7 @@ const (
 )
 
 // generateServerCertificate creates a browser-compatible self-signed ECDSA certificate.
-func generateServerCertificate(additionalAddresses []net.IP) ([]byte, []byte, error) {
+func generateServerCertificate(additionalAddresses []net.IP, dnsNames ...string) ([]byte, []byte, error) {
 	ipAddresses := []net.IP{net.ParseIP("127.0.0.1")}
 	for _, address := range additionalAddresses {
 		if address == nil {
@@ -427,7 +407,7 @@ func generateServerCertificate(additionalAddresses []net.IP) ([]byte, []byte, er
 		return nil, nil, err
 	}
 	now := time.Now().UTC()
-	template := x509.Certificate{SerialNumber: serial, Subject: pkix.Name{CommonName: serverCertificateCommonName}, NotBefore: now.Add(-5 * time.Minute), NotAfter: now.AddDate(serverCertificateYears, 0, 0), KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, BasicConstraintsValid: true, IPAddresses: ipAddresses}
+	template := x509.Certificate{SerialNumber: serial, Subject: pkix.Name{CommonName: serverCertificateCommonName}, NotBefore: now.Add(-5 * time.Minute), NotAfter: now.AddDate(serverCertificateYears, 0, 0), KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, BasicConstraintsValid: true, IPAddresses: ipAddresses, DNSNames: dnsNames}
 	der, err := x509.CreateCertificate(rand.Reader, &template, &template, &privateKey.PublicKey, privateKey)
 	if err != nil {
 		return nil, nil, err
@@ -439,19 +419,23 @@ func generateServerCertificate(additionalAddresses []net.IP) ([]byte, []byte, er
 	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER}), nil
 }
 
-// writeServerCertificate generates and installs a constrained certificate and private key.
-func writeServerCertificate(certPath, keyPath string, additionalAddresses []net.IP) error {
-	return writeServerCertificateWithLock(certPath, keyPath, additionalAddresses, nil)
+func generateEndpointCertificate(hostname string, addresses []net.IP) ([]byte, []byte, error) {
+	var dns []string
+	if ip := net.ParseIP(hostname); ip != nil {
+		addresses = append(addresses, ip)
+	} else {
+		dns = []string{hostname}
+	}
+	return generateServerCertificate(addresses, dns...)
 }
 
-// writeServerCertificateWithLock reuses bootstrap's directory lock when the
-// certificate files share their directory with the WireGuard configuration.
-func writeServerCertificateWithLock(certPath, keyPath string, additionalAddresses []net.IP, lock *os.File) error {
-	certificatePEM, keyPEM, err := generateServerCertificate(additionalAddresses)
+func writeEndpointCertificate(certPath, keyPath, hostname string, addresses []net.IP) error {
+	cert, key, err := generateEndpointCertificate(hostname, addresses)
 	if err != nil {
 		return err
 	}
-	return replaceCertificateFilesWithLock(certPath, keyPath, certificatePEM, keyPEM, provisioning.WriteServiceFile, lock)
+	defer clear(key)
+	return replaceCertificateFilesWithLock(certPath, keyPath, cert, key, provisioning.WriteServiceFile, nil)
 }
 
 // replaceCertificateFilesWithLock restores the previous pair if either durable

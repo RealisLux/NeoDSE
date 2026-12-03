@@ -376,7 +376,7 @@ func testOpenDisplayRevocation(t *testing.T, mode string) {
 	case "token":
 		_, err = server.store.RotateAccountToken(context.Background(), account.ID, time.Now())
 	case "agent rotation":
-		err = server.store.PutAgent(context.Background(), "agent", strings.Repeat("cd", 32), "10.99.0.2", true, time.Now())
+		err = server.store.PutAgent(context.Background(), "agent", strings.Repeat("cd", 32), true, time.Now())
 	case "agent removal":
 		err = server.store.RemoveAgent(context.Background(), "agent")
 	case "storage failure":
@@ -410,7 +410,7 @@ func TestRevokedAgentDisplay(t *testing.T) {
 				var err error
 				switch mode {
 				case "rotate":
-					err = s.store.PutAgent(context.Background(), "display", strings.Repeat("cd", 32), "10.99.0.2", true, time.Now())
+					err = s.store.PutAgent(context.Background(), "display", strings.Repeat("cd", 32), true, time.Now())
 				case "remove":
 					err = s.store.RemoveAgent(context.Background(), "display")
 				case "unavailable":

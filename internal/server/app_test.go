@@ -919,7 +919,8 @@ func testServerWithAgents(t *testing.T, cfg Config, agents map[string]string) *S
 		if psk == "" {
 			psk = strings.Repeat("ab", 32)
 		}
-		if err := server.createAgentCredential(id, psk, "10.99.0.2", false); err != nil {
+		fingerprint := fmt.Sprintf("%x", sha256.Sum256([]byte(id+psk)))
+		if err := server.store.PutAgent(t.Context(), id, fingerprint, false, time.Now()); err != nil {
 			t.Fatal(err)
 		}
 		parsed, err := keyderivation.ParsePSK(psk)
@@ -933,7 +934,7 @@ func testServerWithAgents(t *testing.T, cfg Config, agents map[string]string) *S
 				t.Fatal(err)
 			}
 		}
-		server.sessions[id] = &agentSession{id: "test-session-" + id, credential: sha256.Sum256(parsed), keys: keys}
+		server.sessions[id] = &agentSession{id: "test-session-" + id, credential: fingerprint, keys: keys}
 	}
 	return server
 }
@@ -948,4 +949,13 @@ func testAPI(t *testing.T, server *Server) (http.Handler, string) {
 	mux := http.NewServeMux()
 	server.registerAPIRoutes(mux)
 	return requestIDMiddleware(mux), token
+}
+
+func enrolledKey(t *testing.T, s *Server, id string) string {
+	t.Helper()
+	v, err := s.store.AgentKey(t.Context(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return v
 }

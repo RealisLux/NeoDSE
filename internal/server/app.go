@@ -21,6 +21,7 @@ import (
 	"github.com/RealisLux/NeoDSE/internal/dashboard"
 	"github.com/RealisLux/NeoDSE/internal/netlimit"
 	"github.com/RealisLux/NeoDSE/internal/swagger"
+	"github.com/RealisLux/NeoDSE/internal/wire"
 )
 
 type serverRunOptions struct {
@@ -49,9 +50,6 @@ func Run(ctx context.Context, args []string, buildVersion string) error {
 	if err != nil {
 		return fmt.Errorf("load server configuration: %w", err)
 	}
-	if err := config.VerifyPlaintextLink(loaded.Server.TransportURL, loaded.Server.WireGuardInterface, false); err != nil {
-		return err
-	}
 	controller := newConfiguredServer(loaded, buildVersion, options)
 	if err := controller.openStartupDatabase(ctx, unlockSocketPath, 0); err != nil {
 		if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
@@ -61,6 +59,7 @@ func Run(ctx context.Context, args []string, buildVersion string) error {
 	}
 	defer controller.store.Close()
 	runContext, cancel := context.WithCancel(ctx)
+	controller.link = newDirectLink()
 	controller.startBackgroundServices(runContext)
 	err = controller.serveHTTPS(runContext, options.configPath)
 	cancel()
@@ -112,10 +111,8 @@ func newConfiguredServer(loaded Config, buildVersion string, options serverRunOp
 	return controller
 }
 
-// startBackgroundServices starts transport, schedule, and retention loops owned by ctx.
+// startBackgroundServices starts schedule and retention loops owned by ctx.
 func (s *Server) startBackgroundServices(ctx context.Context) {
-	s.link = newControllerLink(s, s.config.Server.TransportURL, s.config.Server.TransportPSK)
-	s.workers.Go(func() { s.link.Run(ctx) })
 	s.workers.Go(func() { s.runScheduler(ctx) })
 	s.workers.Go(func() { s.runRetention(ctx) })
 }
@@ -182,7 +179,26 @@ func (s *Server) serveHTTPS(ctx context.Context, configPath string) error {
 		}
 	}()
 	tlsConfig := &tls.Config{Certificates: []tls.Certificate{*certificate}, MinVersion: tls.VersionTLS13}
-	serveErrors := make(chan error, len(listeners))
+	serveErrors := make(chan error, len(listeners)+1)
+	agentListener, err := net.Listen("tcp", s.config.Server.AgentListen)
+	if err != nil {
+		return fmt.Errorf("agent listener: %w", err)
+	}
+	defer agentListener.Close()
+	agentTLS := tlsConfig.Clone()
+	agentTLS.ClientAuth = tls.RequestClientCert
+	agentTLS.SessionTicketsDisabled = true
+	agentHTTP := &http.Server{
+		Handler:           s.ownHTTP(s.agentHandler()),
+		BaseContext:       func(net.Listener) context.Context { return requestContext },
+		ReadHeaderTimeout: 10 * time.Second,
+		MaxHeaderBytes:    16 << 10,
+		IdleTimeout:       30 * time.Second,
+		ErrorLog:          newHTTPServerErrorLogger(),
+	}
+	agentAdmission, _ := netlimit.New(wire.MaxConnectedAgents+config.DefaultProxyConnections+128, wire.MaxConnectedAgents)
+	go func() { serveErrors <- agentHTTP.Serve(tls.NewListener(agentAdmission.Wrap(agentListener), agentTLS)) }()
+
 	for _, listener := range listeners {
 		tlsListener := tls.NewListener(listener, tlsConfig)
 		go func() { serveErrors <- server.Serve(tlsListener) }()
@@ -199,6 +215,7 @@ func (s *Server) serveHTTPS(ctx context.Context, configPath string) error {
 	defer cancel()
 	s.stopHTTPAdmission()
 	cancelRequests()
+	_ = agentHTTP.Close()
 	if err := server.Shutdown(shutdownContext); err != nil {
 		_ = server.Close()
 		if runErr == nil {

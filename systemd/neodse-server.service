@@ -1,7 +1,6 @@
 [Unit]
 Description=NeoDSE Control Server
-After=network.target wg-quick@neodse.service neodse-transport.service
-Wants=neodse-transport.service
+After=network.target
 
 [Service]
 User=neodse-server
@@ -31,7 +30,7 @@ RestrictNamespaces=true
 RestrictSUIDSGID=true
 RemoveIPC=true
 ProtectSystem=strict
-RestrictAddressFamilies=AF_INET AF_UNIX AF_NETLINK
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 CapabilityBoundingSet=
 LockPersonality=true
 MemoryDenyWriteExecute=true

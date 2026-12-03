@@ -1,7 +1,6 @@
 CREATE TABLE agent_credentials(
     agent_id TEXT PRIMARY KEY CHECK(length(agent_id) BETWEEN 1 AND 128),
-    psk TEXT NOT NULL CHECK(length(psk) = 64),
-    tunnel_address TEXT NOT NULL CHECK(length(tunnel_address) BETWEEN 7 AND 15),
+    key_fingerprint TEXT NOT NULL UNIQUE CHECK(length(key_fingerprint) = 64),
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 ) STRICT;
@@ -158,3 +157,10 @@ CREATE TABLE pending_deliveries(
 ) STRICT;
 
 CREATE INDEX pending_deliveries_agent_created ON pending_deliveries(agent_id, created_at, event_id);
+
+CREATE TABLE enrollment_invitations(
+    agent_id TEXT PRIMARY KEY,
+    digest BLOB NOT NULL UNIQUE CHECK(length(digest)=32),
+    expires_at INTEGER NOT NULL,
+    previous_key TEXT NOT NULL
+) STRICT;

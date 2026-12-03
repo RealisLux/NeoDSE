@@ -16,7 +16,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/RealisLux/NeoDSE/internal/config"
 	"github.com/RealisLux/NeoDSE/internal/identity"
 	"github.com/RealisLux/NeoDSE/internal/keyderivation"
 	"github.com/RealisLux/NeoDSE/internal/regularfile"
@@ -30,8 +29,6 @@ func RandomPSK() string {
 // Run executes one allowlisted fixed-path provisioning command with bounded input and output.
 func Run(input string, name string, args ...string) (string, error) {
 	paths := map[string]string{
-		"wg":        "/usr/bin/wg",
-		"wg-quick":  "/usr/bin/wg-quick",
 		"systemctl": "/usr/bin/systemctl",
 		"chown":     "/usr/bin/chown",
 	}
@@ -66,31 +63,6 @@ func Run(input string, name string, args ...string) (string, error) {
 // before using it.
 func ReadBoundedFile(path string, maximum int64) ([]byte, error) {
 	return regularfile.Read(path, maximum, nil)
-}
-
-// ReadWireGuardConfig reads one bounded configuration from the fixed
-// WireGuard directory. os.Root prevents symlink or traversal escapes.
-func ReadWireGuardConfig(instance string) ([]byte, error) {
-	if !config.ValidInterfaceName(instance) {
-		return nil, fmt.Errorf("invalid WireGuard interface name %q", instance)
-	}
-	root, err := os.OpenRoot("/etc/wireguard")
-	if err != nil {
-		return nil, err
-	}
-	defer root.Close()
-	return readWireGuardConfig(root, instance+".conf")
-}
-
-// readWireGuardConfig rejects special files before consuming bounded contents.
-// Nonblocking open prevents a FIFO from hanging provisioning before Stat.
-func readWireGuardConfig(root *os.Root, name string) ([]byte, error) {
-	file, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK, 0)
-	if err != nil {
-		return nil, err
-	}
-	defer file.Close()
-	return regularfile.ReadOpened(file, 1<<20, nil)
 }
 
 // FileSnapshot captures one bounded regular file so a multi-file provisioning

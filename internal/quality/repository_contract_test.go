@@ -179,7 +179,7 @@ func TestControllerUnitProtectsDatabaseKey(t *testing.T) {
 // process:setrlimit to lower the hard core limit during credential protection.
 func TestConfinedServiceCoreLimits(t *testing.T) {
 	root := repositoryRoot(t)
-	for _, service := range []string{"server", "transport", "proxy"} {
+	for _, service := range []string{"server", "proxy"} {
 		requireFileText(t, root, "systemd/neodse-"+service+".service", "\nLimitCORE=0\n")
 	}
 }
@@ -245,7 +245,6 @@ func TestSELinuxRuntimeContract(t *testing.T) {
 	root := repositoryRoot(t)
 	for _, marker := range []string{
 		`gen_context(system_u:object_r:neodse_server_exec_t,s0)`,
-		`gen_context(system_u:object_r:neodse_transport_exec_t,s0)`,
 		`gen_context(system_u:object_r:neodse_proxy_exec_t,s0)`,
 		`/etc/neodse(/.*)?`,
 		`/var/lib/neodse(/.*)?`,
@@ -256,18 +255,16 @@ func TestSELinuxRuntimeContract(t *testing.T) {
 	}
 	for _, marker := range []string{
 		"corenet_tcp_bind_all_unreserved_ports(neodse_server_t)",
-		"allow neodse_server_t transproxy_port_t:tcp_socket name_connect;",
+		"allow neodse_server_t squid_port_t:tcp_socket name_connect;",
 		"manage_files_pattern(neodse_server_t, neodse_server_var_lib_t, neodse_server_var_lib_t)",
 		"manage_sock_files_pattern(neodse_server_t, neodse_server_runtime_t, neodse_server_runtime_t)",
 		"allow unconfined_t neodse_server_t:unix_stream_socket connectto;",
-		"corenet_tcp_bind_all_unreserved_ports(neodse_transport_t)",
 		"corenet_tcp_bind_all_unreserved_ports(neodse_proxy_t)",
 		"corenet_tcp_connect_all_ports(neodse_proxy_t)",
 		"read_files_pattern(neodse_proxy_t, cert_t, cert_t)",
 		"sysnet_read_config(neodse_proxy_t)",
 		// The Go runtime reads the cgroup CPU limit at startup.
 		"fs_read_cgroup_files(neodse_server_t)",
-		"fs_read_cgroup_files(neodse_transport_t)",
 		"fs_read_cgroup_files(neodse_proxy_t)",
 	} {
 		requireFileText(t, root, "selinux/neodse.te", marker)
@@ -312,33 +309,13 @@ func TestReleaseWorkflowPreservesTargetAndPublicationContract(t *testing.T) {
 	requireFileText(t, root, ".github/workflows/codeql.yml", "if: github.event.repository.private == false")
 }
 
-// TestPackagedServicesAreIPv4Only prevents configuration and sandbox policy from diverging.
-func TestPackagedServicesAreIPv4Only(t *testing.T) {
+// TestPackagedAddressFamilies permits dual-stack WSS and confines content egress to IPv4.
+func TestPackagedAddressFamilies(t *testing.T) {
 	root := repositoryRoot(t)
-	services, err := filepath.Glob(filepath.Join(root, "systemd", "*.service"))
-	if err != nil {
-		t.Fatal(err)
+	for _, name := range []string{"agent", "server"} {
+		requireFileText(t, root, "systemd/neodse-"+name+".service", "AF_INET AF_INET6")
 	}
-	if len(services) == 0 {
-		t.Fatal("no packaged systemd services found")
-	}
-	for _, service := range services {
-		source, readErr := os.ReadFile(service)
-		if readErr != nil {
-			t.Fatal(readErr)
-		}
-		if strings.Contains(string(source), "AF_INET6") {
-			t.Errorf("%s: IPv6 address family is enabled", filepath.Base(service))
-		}
-	}
-	for relative, marker := range map[string]string{
-		"internal/agent/app.go":        `config.PlaintextWebSocketClient(a.config.Agent.WireGuardInterface,`,
-		"internal/config/wireguard.go": `DialContext(ctx, "tcp4", address)`,
-		"internal/proxy/network.go":    `LookupNetIP(ctx, "ip4", host)`,
-		"internal/server/transport.go": `config.PlaintextWebSocketClient(l.s.config.Server.WireGuardInterface,`,
-	} {
-		requireFileText(t, root, relative, marker)
-	}
+	requireFileText(t, root, "internal/proxy/network.go", `LookupNetIP(ctx, "ip4", host)`)
 }
 
 // TestWestonVNCProfileKeepsRemoteAccessExplicit guards the loopback-only,

@@ -51,7 +51,7 @@ func readPassphrase(ctx context.Context, input *os.File, output io.Writer, promp
 			}
 			defer fmt.Fprintln(output)
 		}
-		passphrase, err := readLine(&blockInput{ctx: ctx, file: input}, limit)
+		passphrase, err := readLine(&terminalInput{ctx: ctx, file: input}, limit)
 		if contextErr := ctx.Err(); contextErr != nil {
 			clear(passphrase)
 			return nil, contextErr
@@ -144,4 +144,34 @@ func disableEcho(input *os.File) (func(), error) {
 		return nil, fmt.Errorf("disable terminal echo: %w", err)
 	}
 	return func() { _ = unix.IoctlSetTermios(int(fd), unix.TCSETS, original) }, nil
+}
+
+type terminalInput struct {
+	ctx  context.Context
+	file *os.File
+}
+
+// Read waits for file input in short intervals so an idle terminal or pipe
+// cannot retain the provisioning lock after SIGINT or SIGTERM.
+func (input *terminalInput) Read(buffer []byte) (int, error) {
+	fd, err := descriptor(input.file)
+	if err != nil {
+		return 0, err
+	}
+	for {
+		if err := input.ctx.Err(); err != nil {
+			return 0, err
+		}
+		poll := []unix.PollFd{{Fd: fd, Events: unix.POLLIN}}
+		ready, err := unix.Poll(poll, 100)
+		if errors.Is(err, unix.EINTR) {
+			continue
+		}
+		if err != nil {
+			return 0, err
+		}
+		if ready > 0 {
+			return input.file.Read(buffer)
+		}
+	}
 }

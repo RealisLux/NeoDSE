@@ -300,17 +300,17 @@ actions need an authenticated online agent and are never replayed after an outag
 A single offline target returns `409 agent_offline`; broadcasts record a rejection
 for each offline target.
 
-Inspect the tunnel and service journals on the controller.
+Inspect the service journals on the controller.
 
 ```bash
-sudo systemctl status wg-quick@neodse neodse-transport neodse-server neodse-proxy
-sudo journalctl -b -u neodse-transport -u neodse-server -u neodse-proxy
+sudo systemctl status neodse-server neodse-proxy
+sudo journalctl -b -u neodse-server -u neodse-proxy
 ```
 
 On the display, check the agent, compositor and renderer.
 
 ```bash
-sudo systemctl status wg-quick@neodse neodse-agent neodse-weston neodse-ui
+sudo systemctl status neodse-agent neodse-weston neodse-ui
 sudo journalctl -b -u neodse-agent -u neodse-weston -u neodse-ui
 ```
 
@@ -368,10 +368,10 @@ review upstream rule changes.
 
 ## Unlocking the controller
 
-A controller bootstrapped with `--plaintext-database` opens its database on startup.
+A controller using the default plaintext database opens its database on startup.
 Its maintenance commands skip the passphrase prompt, including when reading from a pipe.
 
-With the default settings, the controller database, its WAL and its rollback
+With `--encrypt-database`, the controller database, its WAL and its rollback
 journal are encrypted with AES-256-XTS. The key exists unencrypted only in the controller's memory. After
 every start, including a reboot, a crash, `systemctl restart` and a package
 upgrade, the controller waits locked and logs `Controller database is locked`.
@@ -399,7 +399,7 @@ quickly: a locked controller refuses connections on its API port, including
 `/healthz`, and `sudo test -S /run/neodse-server/unlock.sock` succeeds only while
 it waits for the passphrase.
 
-The root commands that open the database, `provision-agent`, `remove-agent` and
+The root commands that open the database, `invite-agent`, `remove-agent` and
 `recover-admin`, also ask for the passphrase. They work whether the service is
 running or not. When standard input is not a terminal, every command reads the
 passphrase from its first line, for example piped from a secret manager. Never
@@ -423,11 +423,11 @@ passphrase that was current when it was taken, so protect or retire older
 backups accordingly.
 
 If the passphrase is lost, the database cannot be recovered. Stop the controller
-services, `wg-quick@neodse` and any manually launched database writers. Move the
+services and any manually launched database writers. Move the
 old database, its keyslot and any matching `-wal`, `-shm` and `-journal` files
 aside together, preserving their ownership and permissions. For the default
 paths, these are `/var/lib/neodse/controller.db` and its sidecars. Run
-`neodse-server bootstrap` again with `--force` and your original options, unlock
+`neodse-server bootstrap --encrypt-database` on a fresh controller, unlock
 the new controller, and re-enroll every display. Bootstrap generates new secrets,
 an administrator token and a certificate; redistribute certificate trust to API
 clients and browsers.
@@ -455,13 +455,13 @@ sudo systemctl stop neodse-proxy neodse-server &&
 
 If the database is encrypted, [unlock it](#unlocking-the-controller) with
 `sudo neodse-server unlock`. Then distribute the new public certificate to API
-clients and browsers that trust it directly. Displays need no change. A
+clients and browsers that trust it directly. On every display that pinned the previous certificate, run `sudo neodse-agent trust-server` and compare the new fingerprint with `openssl x509 -in /etc/neodse/server.crt -noout -fingerprint -sha256` on the controller. CA-trusting displays reconnect automatically after ordinary renewal. A
 certificate issued by an organizational CA is renewed by that CA;
 `renew-certificate` refuses to replace it unless `--address` is given.
 
 ## Upgrades
 
-Rehearse on an isolated copy, then use a maintenance window. Release notes must
+WireGuard-era installations require clean replacement hosts and fresh enrollment. For upgrades within the direct-WSS series, rehearse on an isolated copy, then use a maintenance window. Release notes must
 explicitly support upgrading from your installed release. Update all components
 to the same release; mixed versions and protocols are unsupported. Reload the
 dashboard afterward.
@@ -479,26 +479,26 @@ dashboard afterward.
    processes. Confirm every database writer is stopped:
 
    ```bash
-   sudo systemctl stop neodse-proxy neodse-server neodse-transport
-   systemctl is-active neodse-proxy neodse-server neodse-transport
+   sudo systemctl stop neodse-proxy neodse-server
+   systemctl is-active neodse-proxy neodse-server
    ```
 
    A nonzero exit from `is-active` is expected for stopped units. Investigate any
    service still active.
-5. Copy `/var/lib/neodse`, `/etc/neodse` and `/etc/wireguard` to encrypted,
+5. Copy `/var/lib/neodse` and `/etc/neodse` to encrypted,
    access-controlled storage. Include the database keyslot if present, SQLite
    WAL/SHM files, external certificates and custom paths. Restoring an encrypted
    database requires the passphrase of the copied keyslot. A plaintext database
-   copy exposes the stored agent PSKs. Preserve
+   copy exposes fleet and content data. Preserve
    numeric ownership, modes, ACLs and extended attributes. Back up each display's
-   enrollment/tunnel configuration too; browser runtime state is not
+   device identity and enrollment configuration too; browser runtime state is not
    configuration.
 
 ### Install and resume
 
 1. Install the verified server package on the controller with `apt install ./PACKAGE.deb`
    or `dnf install ./PACKAGE.rpm` as root. Configured server packages enable/restart
-   transport, controller and proxy. For an encrypted database, run
+   controller and proxy. For an encrypted database, run
    `sudo neodse-server unlock`. SQLite schema migrations run when the controller
    opens the database.
    Unconfigured installations remain stopped. RPM hooks refresh policy/labels.
@@ -530,9 +530,7 @@ service accounts: package-created UID/GID numbers may differ from the backup.
 Remap restored files to the same named accounts before starting services; follow
 the [configuration ownership table](CONFIGURATION.md), and keep the database,
 keyslot and sidecars owned by `neodse-server:neodse-server`. Keep failed state for
-diagnosis; do not overlay old state onto a new database's WAL/SHM files. Start
-`wg-quick@neodse`, then `neodse-transport`, `neodse-server` and `neodse-proxy`;
-substitute your configured WireGuard instance when different. For an encrypted
+diagnosis; do not overlay old state onto a new database's WAL/SHM files. Start `neodse-server` and `neodse-proxy`. For an encrypted
 database, unlock with the passphrase of the restored keyslot. Check authenticated controller readiness
 before reconnecting displays.
 

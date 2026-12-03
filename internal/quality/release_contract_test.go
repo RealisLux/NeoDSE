@@ -200,10 +200,10 @@ func TestCodeQLBuildsEveryGoCommand(t *testing.T) {
 // TestPackagesDeclareRequiredHostDependencies prevents clean-host installations
 // from relying on undeclared CA roots, routing tools or account-creation tools.
 func TestPackagesDeclareRequiredHostDependencies(t *testing.T) {
-	for _, target := range []struct{ manifest, routing, accounts string }{
-		{"nfpm-client.yaml", "iproute2", "passwd"},
-		{"nfpm-server-deb.yaml", "iproute2", "passwd"},
-		{"nfpm-server-rpm.yaml", "iproute", "shadow-utils"},
+	for _, target := range []struct{ manifest, accounts string }{
+		{"nfpm-client.yaml", "passwd"},
+		{"nfpm-server-deb.yaml", "passwd"},
+		{"nfpm-server-rpm.yaml", "shadow-utils"},
 	} {
 		t.Run(target.manifest, func(t *testing.T) {
 			source, err := os.ReadFile(filepath.Join(repositoryRoot(t), "packaging", target.manifest))
@@ -217,7 +217,10 @@ func TestPackagesDeclareRequiredHostDependencies(t *testing.T) {
 			if err := yaml.Unmarshal(source, &manifest); err != nil {
 				t.Fatal(err)
 			}
-			for _, dependency := range []string{"ca-certificates", target.routing, "systemd", "wireguard-tools"} {
+			if slices.Contains(manifest.Depends, "wireguard-tools") {
+				t.Fatal("unexpected WireGuard package dependency")
+			}
+			for _, dependency := range []string{"ca-certificates", "systemd"} {
 				if !slices.Contains(manifest.Depends, dependency) {
 					t.Errorf("package must require host runtime dependency %q", dependency)
 				}

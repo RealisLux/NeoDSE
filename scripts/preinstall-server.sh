@@ -6,6 +6,12 @@
 
 set -Eeuo pipefail
 
+# This release changes the device identity and database format. Refuse a legacy host before any package files change.
+if [[ -e /etc/neodse/transport.yaml ]] || grep -qsE '^[[:space:]]*(wireguard_interface|transport_psk):' /etc/neodse/{agent,server}.yaml; then
+    echo 'Legacy NeoDSE enrollment found. Install the direct WSS release on a clean host.' >&2
+    exit 1
+fi
+
 SYSTEM_UID_MAX="$(awk '$1 == "SYS_UID_MAX" { value=$2 } END { print value == "" ? 999 : value }' /etc/login.defs)"
 SYSTEM_GID_MAX="$(awk '$1 == "SYS_GID_MAX" { value=$2 } END { print value == "" ? 999 : value }' /etc/login.defs)"
 readonly SYSTEM_UID_MAX SYSTEM_GID_MAX
@@ -37,7 +43,7 @@ validate_service_user() {
     [[ "$memberships" == "$name" ]] || fail "account ${name} must belong only to group ${name}"
 }
 
-for account in neodse-server neodse-proxy neodse-transport; do
+for account in neodse-server neodse-proxy; do
     home=/nonexistent
     if [[ "$account" == neodse-server ]]; then
         # The package creates the state directory; useradd would copy login

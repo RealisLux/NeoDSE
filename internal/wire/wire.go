@@ -9,7 +9,7 @@ package wire
 import "time"
 
 // ProtocolVersion identifies the application authentication and key-derivation contract.
-const ProtocolVersion = 1
+const ProtocolVersion = 2
 
 // MaxFrameBytes bounds one encoded routing frame.
 const MaxFrameBytes = 4 << 20
@@ -38,18 +38,6 @@ const (
 	MinVNCTokenBytes = 32
 	MaxVNCTokenBytes = 128
 )
-
-// RoutedFrame carries opaque application payloads through the transport.
-// Connection notices include the peer's IPv4 source address, which WireGuard
-// authenticates for every enrolled display.
-type RoutedFrame struct {
-	Type          string `json:"type"`
-	AgentID       string `json:"agent_id,omitempty"`
-	ConnectionID  string `json:"connection_id"`
-	RemoteAddress string `json:"remote_address,omitempty"`
-	Payload       []byte `json:"payload,omitempty"`
-	Reason        string `json:"reason,omitempty"`
-}
 
 // AuthorizeRequest binds a credential to one destination.
 type AuthorizeRequest struct {

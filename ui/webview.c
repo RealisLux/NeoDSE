@@ -204,7 +204,7 @@ void webview_init(GMainLoop* main_loop)
     gtk_widget_set_cursor_from_name(state->waiting_view, "none");
     g_signal_connect(
         state->window, "close-request", G_CALLBACK(window_close_request_cb), main_loop);
-    update_waiting_screen(NULL, NULL, NULL, NULL, NULL);
+    update_waiting_screen(NULL, NULL, NULL, NULL);
 }
 
 void webview_set_proxy_config(const char* url)
@@ -216,8 +216,7 @@ void webview_set_proxy_config(const char* url)
 }
 
 void webview_set_default_status(const char* agent_name, const char* friendly_name,
-    const char* agent_ip, const char* tunnel_ip, const char* stage, const char* severity,
-    const char* message)
+    const char* agent_ip, const char* stage, const char* severity, const char* message)
 {
     RendererState* state = renderer_state();
     gtk_label_set_text(GTK_LABEL(state->friendly_name), friendly_name != NULL ? friendly_name : "");
@@ -244,7 +243,7 @@ void webview_set_default_status(const char* agent_name, const char* friendly_nam
         state->transport_failure = neodse_transport_failure_stage(stage);
     }
     update_overlays();
-    update_waiting_screen(agent_name, agent_ip, tunnel_ip, severity, message);
+    update_waiting_screen(agent_name, agent_ip, severity, message);
 }
 
 void webview_set_proxy_auth(const char* agent_id, const char* token)

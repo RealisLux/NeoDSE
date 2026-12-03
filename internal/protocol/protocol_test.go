@@ -19,8 +19,8 @@ import (
 
 // TestSignatureVersionDomain verifies the supported protocol and its authentication namespace.
 func TestSignatureVersionDomain(t *testing.T) {
-	if Version != 1 {
-		t.Fatalf("supported protocol=%d, want 1", Version)
+	if Version != 2 {
+		t.Fatalf("supported protocol=%d, want 2", Version)
 	}
 	key := []byte("01234567890123456789012345678901")
 	message := Hello{Protocol: Version, AgentID: "display", Version: "1.0.0"}
@@ -33,7 +33,7 @@ func TestSignatureVersionDomain(t *testing.T) {
 		t.Fatal(err)
 	}
 	mac := hmac.New(sha256.New, key)
-	_, _ = mac.Write([]byte("neodse/protocol/v1\x00hello\x00"))
+	_, _ = mac.Write([]byte("neodse/protocol/v2\x00hello\x00"))
 	_, _ = mac.Write(payload)
 	if !Verify(got, hex.EncodeToString(mac.Sum(nil))) {
 		t.Fatal("signature namespace differs from the advertised protocol version")
@@ -208,7 +208,7 @@ func TestSignatureDomainsPreventCrossTypeSubstitution(t *testing.T) {
 				t.Fatal(err)
 			}
 			mac := hmac.New(sha256.New, key)
-			_, _ = mac.Write([]byte("neodse/protocol/v1\x00" + test.domain + "\x00"))
+			_, _ = mac.Write([]byte("neodse/protocol/v2\x00" + test.domain + "\x00"))
 			_, _ = mac.Write(payload)
 			if signature != hex.EncodeToString(mac.Sum(nil)) {
 				t.Fatal("signature does not bind the specified domain and unsigned payload")

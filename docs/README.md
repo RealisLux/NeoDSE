@@ -63,7 +63,7 @@ For file ownership, modes and the full field list, see the [configuration refere
 | Symptom | First check |
 | --- | --- |
 | Dashboard unavailable after a restart | Look for `Controller database is locked` in the server journal. [Unlock the controller](OPERATIONS.md#unlocking-the-controller). |
-| Display offline | Check the tunnel on both hosts, then confirm the agent has recent state and `is_authenticated: true`. [Enrollment checks](DEPLOYMENT.md#verify-enrollment) |
+| Display offline | Check endpoint reachability and certificate trust, then confirm the agent has recent state and `is_authenticated: true`. [Enrollment checks](DEPLOYMENT.md#verify-enrollment) |
 | Display online but page blank | Check that the page works without sign-in, its origins are permitted and their IPv4 addresses are in an authorized network. [Content compatibility](CONFIGURATION.md#content-compatibility) |
 | Renderer fails to start | Check the connected screen, Weston journal and Wayland socket on the display. [Display session checks](OPERATIONS.md#display-session-checks) |
 | Alert accepted but missing on screen | Look up the returned `event_id` and check its outcome before retrying. [Monitoring](OPERATIONS.md#monitoring) |

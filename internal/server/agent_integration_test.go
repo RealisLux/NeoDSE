@@ -8,13 +8,15 @@ package server
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
+	"encoding/pem"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -26,8 +28,10 @@ import (
 
 	"github.com/RealisLux/NeoDSE/internal/agent"
 	"github.com/RealisLux/NeoDSE/internal/config"
+	"github.com/RealisLux/NeoDSE/internal/device"
 	"github.com/RealisLux/NeoDSE/internal/keyderivation"
-	"github.com/RealisLux/NeoDSE/internal/transport"
+	"github.com/coder/websocket"
+	"go.yaml.in/yaml/v3"
 )
 
 // agentUIFixture implements only the renderer's IPC boundary; GTK and browser
@@ -38,6 +42,7 @@ type agentUIFixture struct {
 	mode         string
 	urls         []string
 	proxyToken   string
+	proxyURL     string
 	credentials  int
 	updates      int
 	failPlaylist atomic.Bool
@@ -75,6 +80,7 @@ func newAgentUIFixtureAt(t *testing.T, path string) *agentUIFixture {
 				}
 				var request struct {
 					Command string   `json:"cmd"`
+					URL     string   `json:"url"`
 					Token   string   `json:"token"`
 					URLs    []string `json:"urls"`
 				}
@@ -84,6 +90,10 @@ func newAgentUIFixtureAt(t *testing.T, path string) *agentUIFixture {
 				}
 				response := map[string]string{"status": "accepted"}
 				switch request.Command {
+				case "proxy_config":
+					ui.mu.Lock()
+					ui.proxyURL = request.URL
+					ui.mu.Unlock()
 				case "proxy_auth":
 					ui.mu.Lock()
 					ui.proxyToken = request.Token
@@ -127,32 +137,25 @@ func (ui *agentUIFixture) displaying(url string) bool {
 func TestRealAgentIntegration(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	listener, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	address := listener.Addr().String()
-	_ = listener.Close()
-	secret := strings.Repeat("cd", 32)
-	controller := testServerWithAgents(t, Config{Server: config.ServerSettings{TransportURL: "ws://" + address, TransportPSK: secret}}, map[string]string{"real-display": ""})
-	controller.clearSessions()
-	path := filepath.Join(t.TempDir(), "transport.yaml")
-	if err := os.WriteFile(path, fmt.Appendf(nil, "transport:\n  listen: %s\n  controller_psk: %s\n", address, secret), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	transportDone := make(chan error, 1)
-	go func() { transportDone <- transport.Run(ctx, []string{"--config", path}, "integration") }()
-	t.Cleanup(func() {
-		cancel()
-		select {
-		case err := <-transportDone:
-			if err != nil {
-				t.Error(err)
-			}
-		case <-time.After(10 * time.Second):
-			t.Error("transport did not join shutdown")
+	controller := testServerWithAgents(t, Config{}, nil)
+	streamEnded := make(chan struct{})
+	content := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.String() == "http://content.example/hold" {
+			w.WriteHeader(http.StatusOK)
+			w.(http.Flusher).Flush()
+			<-r.Context().Done()
+			close(streamEnded)
+			return
 		}
-	})
+		if r.URL.String() != "http://content.example/page" || r.Header.Get("Proxy-Authorization") == "" {
+			http.Error(w, "invalid proxy request", http.StatusForbidden)
+			return
+		}
+		io.WriteString(w, "proxied page")
+	}))
+	t.Cleanup(content.Close)
+	controller.config.Server.ContentProxy = content.Listener.Addr().String()
+	edge := testDeviceListener(t, controller)
 	controller.startBackgroundServices(ctx)
 	t.Cleanup(func() { cancel(); controller.workers.Wait() })
 	handler, token := testAPI(t, controller)
@@ -161,12 +164,15 @@ func TestRealAgentIntegration(t *testing.T) {
 	client := api.Client()
 	client.Timeout = 10 * time.Second
 	t.Cleanup(client.CloseIdleConnections)
-	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusBadGateway) }))
-	t.Cleanup(proxy.Close)
 	ui := newAgentUIFixture(t)
+	cfg, enrolledClient := enrollFixture(t, controller, edge, "real-display", false)
+	cfg.Agent.UISocket = ui.path
+	agentConfig, err := yaml.Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
 	agentPath := filepath.Join(t.TempDir(), "agent.yaml")
-	agentConfig := fmt.Appendf(nil, "agent:\n  id: real-display\n  psk: %s\n  wireguard_interface: wg0\n  ui_socket: %s\ntransport:\n  url: ws://%s\nproxy:\n  url: %s\ncec:\n  enabled: false\n", strings.Repeat("ab", 32), ui.path, address, proxy.URL)
-	if err := os.WriteFile(agentPath, agentConfig, 0o600); err != nil {
+	if err = os.WriteFile(agentPath, agentConfig, 0600); err != nil {
 		t.Fatal(err)
 	}
 	startAgent := func() func() {
@@ -209,6 +215,35 @@ func TestRealAgentIntegration(t *testing.T) {
 		})
 	}
 	assertProxySession()
+	ui.mu.Lock()
+	relayURL, proxyToken := ui.proxyURL, ui.proxyToken
+	ui.mu.Unlock()
+	localProxy, err := url.Parse(relayURL)
+	if err != nil || localProxy.Hostname() != "127.0.0.1" {
+		t.Fatalf("renderer proxy URL %q: %v", relayURL, err)
+	}
+	localProxy.User = url.UserPassword(cfg.Agent.ID, proxyToken)
+	browser := &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(localProxy)}, Timeout: 10 * time.Second}
+	defer browser.CloseIdleConnections()
+	resp, err := browser.Get("http://content.example/page")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if err != nil || resp.StatusCode != http.StatusOK || string(body) != "proxied page" {
+		t.Fatalf("content stream: HTTP %d, %q, %v", resp.StatusCode, body, err)
+	}
+	for path, want := range map[string]int{"/v2/content/real-display": 403, "/v2/control/another-display": 403, "/internal/v1/proxy/authorize": 404, "/api/v1/agents": 404} {
+		resp, err := enrolledClient.Get(edge.URL + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != want {
+			t.Errorf("agent listener %s: got HTTP %d, want %d", path, resp.StatusCode, want)
+		}
+	}
 	const route = "/api/v1/agents/real-display"
 	const firstURL = "https://display.example/first"
 	event := fleetRequest(t, client, api.URL, token, "PUT", route+"/playlist", `{"urls":["`+firstURL+`"]}`)
@@ -279,7 +314,90 @@ func TestRealAgentIntegration(t *testing.T) {
 	startAgent()
 	fleetWait(t, failures, 15*time.Second, func() bool { return ui.displaying(latestURL) })
 	assertProxySession()
+	// Keep a content connection open while its control identity is replaced.
+	ui.mu.Lock()
+	currentRelay, currentToken := ui.proxyURL, ui.proxyToken
+	ui.mu.Unlock()
+	relay, err := url.Parse(currentRelay)
+	if err != nil {
+		t.Fatal(err)
+	}
+	relay.User = url.UserPassword(cfg.Agent.ID, currentToken)
+	streamingBrowser := &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(relay)}, Timeout: 15 * time.Second}
+	defer streamingBrowser.CloseIdleConnections()
+	held, err := streamingBrowser.Get("http://content.example/hold")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Body.Close()
+	enrollFixture(t, controller, edge, cfg.Agent.ID, true)
+	select {
+	case <-streamEnded:
+	case <-time.After(5 * time.Second):
+		t.Fatal("replacing the device key left an active proxy stream open")
+	}
+	revoked, err := enrolledClient.Get(edge.URL + "/v2/control/" + cfg.Agent.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	revoked.Body.Close()
+	if revoked.StatusCode != http.StatusForbidden {
+		t.Errorf("revoked key received HTTP %d", revoked.StatusCode)
+	}
 	if contents, err := os.ReadFile(agentPath); err != nil || !bytes.Equal(contents, agentConfig) {
 		t.Fatal("routine agent operation modified enrollment configuration")
 	}
+}
+
+func testDeviceListener(t *testing.T, s *Server) *httptest.Server {
+	t.Helper()
+	s.link = newDirectLink()
+	h := httptest.NewUnstartedServer(s.agentHandler())
+	h.TLS = &tls.Config{MinVersion: tls.VersionTLS13, ClientAuth: tls.RequestClientCert}
+	h.StartTLS()
+	t.Cleanup(h.Close)
+	return h
+}
+
+func enrollFixture(t *testing.T, s *Server, h *httptest.Server, id string, replace bool) (config.Agent, *http.Client) {
+	t.Helper()
+	key, err := device.NewPrivateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, err := device.NewCertificate(id, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	certPath, keyPath := filepath.Join(dir, "agent.crt"), filepath.Join(dir, "agent.key")
+	if err = os.WriteFile(keyPath, key, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(certPath, cert, 0644); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Agent{Agent: config.AgentSettings{ID: id, TLSCert: certPath, TLSKey: keyPath, PinnedCertificate: string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: h.Certificate().Raw}))}, Transport: config.Endpoint{URL: "wss" + strings.TrimPrefix(h.URL, "https")}, CEC: config.CECSettings{Device: "/dev/cec0"}}
+	client, err := device.Client(cfg.Agent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(client.CloseIdleConnections)
+	token := strings.Repeat("a", 64)
+	if err = s.store.Invite(t.Context(), id, token, replace, time.Now().Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	ws, _, err := websocket.Dial(t.Context(), cfg.Transport.URL+"/v2/enroll/"+id, &websocket.DialOptions{HTTPClient: client})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.CloseNow()
+	if err = ws.Write(t.Context(), websocket.MessageText, []byte(token)); err != nil {
+		t.Fatal(err)
+	}
+	_, reply, err := ws.Read(t.Context())
+	if err != nil || string(reply) != "enrolled" {
+		t.Fatalf("enrollment %q, %v", reply, err)
+	}
+	return cfg, client
 }

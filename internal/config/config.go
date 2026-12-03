@@ -28,37 +28,39 @@ import (
 
 // Default configuration, state and runtime locations of the packaged services.
 const (
-	DefaultAgentPath     = "/etc/neodse/agent.yaml"
-	DefaultServerPath    = "/etc/neodse/server.yaml"
-	DefaultTransportPath = "/etc/neodse/transport.yaml"
-	DefaultProxyPath     = "/etc/neodse/proxy.yaml"
-	DefaultStateDir      = "/var/lib/neodse"
-	DefaultRuntimeDir    = "/run/neodse"
+	DefaultAgentPath  = "/etc/neodse/agent.yaml"
+	DefaultServerPath = "/etc/neodse/server.yaml"
+
+	DefaultProxyPath  = "/etc/neodse/proxy.yaml"
+	DefaultStateDir   = "/var/lib/neodse"
+	DefaultRuntimeDir = "/run/neodse"
 )
 
 var (
-	interfaceNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,14}$`)
-	cecDevicePattern     = regexp.MustCompile(`^/dev/cec[0-9]+$`)
+	cecDevicePattern = regexp.MustCompile(`^/dev/cec[0-9]+$`)
 )
 
 // Agent is the complete display-agent configuration.
 type Agent struct {
-	Agent     AgentSettings  `yaml:"agent"`
-	Transport Endpoint       `yaml:"transport"`
-	Proxy     Endpoint       `yaml:"proxy"`
-	Sound     SoundSettings  `yaml:"sound"`
-	Serial    SerialSettings `yaml:"serial"`
-	CEC       CECSettings    `yaml:"cec"`
+	Agent     AgentSettings `yaml:"agent"`
+	Transport Endpoint      `yaml:"transport"`
+
+	Sound  SoundSettings  `yaml:"sound"`
+	Serial SerialSettings `yaml:"serial"`
+	CEC    CECSettings    `yaml:"cec"`
 }
 
 // AgentSettings identifies an agent and its local security-sensitive endpoints.
 type AgentSettings struct {
-	ID                 string `yaml:"id"`
-	FriendlyName       string `yaml:"friendly_name"`
-	PSK                string `yaml:"psk"`
-	WireGuardInterface string `yaml:"wireguard_interface"`
-	UISocket           string `yaml:"ui_socket"`
-	LogLevel           string `yaml:"log_level"`
+	ID                string `yaml:"id"`
+	FriendlyName      string `yaml:"friendly_name"`
+	TLSCert           string `yaml:"tls_cert"`
+	TLSKey            string `yaml:"tls_key"`
+	CAFile            string `yaml:"ca_file,omitempty"`
+	PinnedCertificate string `yaml:"pinned_certificate,omitempty"`
+
+	UISocket string `yaml:"ui_socket"`
+	LogLevel string `yaml:"log_level"`
 }
 
 // Endpoint identifies a service reached by the agent.
@@ -97,30 +99,18 @@ type Server struct {
 
 // ServerSettings contains controller listeners, secrets, storage, and retention policy.
 type ServerSettings struct {
-	WireGuardInterface string `yaml:"wireguard_interface"`
-	Listen             string `yaml:"listen"`
-	TLSCert            string `yaml:"tls_cert"`
-	TLSKey             string `yaml:"tls_key"`
-	ProxyInternalPSK   string `yaml:"proxy_internal_psk"`
-	LogLevel           string `yaml:"log_level"`
-	Database           string `yaml:"database"`
-	PlaintextDatabase  bool   `yaml:"plaintext_database,omitempty"`
-	TransportURL       string `yaml:"transport_url"`
-	TransportPSK       string `yaml:"transport_psk"`
-	EventRetentionDays int    `yaml:"event_retention_days"`
-}
+	ContentProxy      string `yaml:"content_proxy,omitempty"`
+	AgentListen       string `yaml:"agent_listen"`
+	AgentURL          string `yaml:"agent_url"`
+	Listen            string `yaml:"listen"`
+	TLSCert           string `yaml:"tls_cert"`
+	TLSKey            string `yaml:"tls_key"`
+	ProxyInternalPSK  string `yaml:"proxy_internal_psk"`
+	LogLevel          string `yaml:"log_level"`
+	Database          string `yaml:"database"`
+	PlaintextDatabase bool   `yaml:"plaintext_database"`
 
-// Transport configures the independent WebSocket switching service.
-type Transport struct {
-	Transport TransportSettings `yaml:"transport"`
-}
-
-// TransportSettings contains the private listener and controller authentication secret.
-type TransportSettings struct {
-	WireGuardInterface string `yaml:"wireguard_interface"`
-	Listen             string `yaml:"listen"`
-	ControllerPSK      string `yaml:"controller_psk"`
-	LogLevel           string `yaml:"log_level"`
+	EventRetentionDays int `yaml:"event_retention_days"`
 }
 
 // Proxy is the complete explicit-proxy configuration.
@@ -130,7 +120,6 @@ type Proxy struct {
 
 // ProxySettings contains private egress listener, backend authentication, and network policy.
 type ProxySettings struct {
-	WireGuardInterface  string   `yaml:"wireguard_interface"`
 	Listen              string   `yaml:"listen"`
 	BackendURL          string   `yaml:"backend_url"`
 	InternalPSK         string   `yaml:"internal_psk"`
@@ -181,22 +170,17 @@ func ValidateAgent(cfg Agent) (Agent, error) {
 	if !identity.ValidAgentID(cfg.Agent.ID) {
 		return cfg, errors.New("agent.id must be 1-32 characters using letters, digits, underscore, or hyphen")
 	}
-	if !ValidInterfaceName(cfg.Agent.WireGuardInterface) {
-		return cfg, errors.New("agent.wireguard_interface is invalid")
+	if _, err := WSSOrigin(cfg.Transport.URL); err != nil {
+		return cfg, err
 	}
-	if _, err := keyderivation.ParsePSK(cfg.Agent.PSK); err != nil {
-		return cfg, fmt.Errorf("agent.psk: %w", err)
+	if !isAbsoluteLinuxPath(cfg.Agent.TLSCert) || !isAbsoluteLinuxPath(cfg.Agent.TLSKey) || cfg.Agent.TLSCert == cfg.Agent.TLSKey {
+		return cfg, errors.New("agent.tls_cert and agent.tls_key require distinct absolute paths")
 	}
-	transportAddress, err := PrivateEndpoint(cfg.Transport.URL, "ws")
-	if err != nil {
-		return cfg, fmt.Errorf("transport.url: %w", err)
+	if cfg.Agent.CAFile != "" && !isAbsoluteLinuxPath(cfg.Agent.CAFile) {
+		return cfg, errors.New("agent.ca_file must be an absolute path")
 	}
-	proxyAddress, err := PrivateEndpoint(cfg.Proxy.URL, "http")
-	if err != nil {
-		return cfg, fmt.Errorf("proxy.url: %w", err)
-	}
-	if transportAddress != proxyAddress {
-		return cfg, errors.New("transport.url and proxy.url must use the same WireGuard peer address")
+	if cfg.Agent.CAFile != "" && cfg.Agent.PinnedCertificate != "" {
+		return cfg, errors.New("configure one source of controller trust")
 	}
 	if cfg.Serial.Enabled && (strings.TrimSpace(cfg.Serial.Port) == "" || cfg.Serial.Baudrate <= 0 || cfg.Serial.Baudrate > MaxSerialBaudRate) {
 		return cfg, fmt.Errorf("serial.port and serial.baudrate from 1 to %d are required when serial is enabled", MaxSerialBaudRate)
@@ -218,6 +202,7 @@ func ValidateAgent(cfg Agent) (Agent, error) {
 // LoadServer strictly decodes and validates a server configuration file.
 func LoadServer(path string) (Server, error) {
 	var cfg Server
+	cfg.Server.PlaintextDatabase = true
 	if err := load(path, &cfg); err != nil {
 		return cfg, err
 	}
@@ -242,32 +227,20 @@ func LoadServer(path string) (Server, error) {
 	if !isAbsoluteLinuxPath(cfg.Server.TLSCert) || !isAbsoluteLinuxPath(cfg.Server.TLSKey) || !isAbsoluteLinuxPath(cfg.Server.Database) {
 		return cfg, errors.New("server TLS and database paths must be absolute")
 	}
-	if _, err := PrivateEndpoint(cfg.Server.TransportURL, "ws"); err != nil {
-		return cfg, fmt.Errorf("server.transport_url: %w", err)
+	if cfg.Server.ContentProxy == "" {
+		cfg.Server.ContentProxy = "127.0.0.1:3128"
 	}
-	if _, err := keyderivation.ParsePSK(cfg.Server.TransportPSK); err != nil {
-		return cfg, fmt.Errorf("server.transport_psk: %w", err)
+	if host, err := privateAddrPort(cfg.Server.ContentProxy); err != nil || !host.IsLoopback() {
+		return cfg, errors.New("server.content_proxy requires a loopback IP and port")
+	}
+	if _, err := WSSOrigin(cfg.Server.AgentURL); err != nil {
+		return cfg, err
+	}
+	if addr, err := netip.ParseAddrPort(cfg.Server.AgentListen); err != nil || addr.Port() == 0 {
+		return cfg, errors.New("agent_listen requires a numeric address and port")
 	}
 	if _, err := keyderivation.ParsePSK(cfg.Server.ProxyInternalPSK); err != nil {
 		return cfg, fmt.Errorf("server.proxy_internal_psk: %w", err)
-	}
-	return cfg, nil
-}
-
-// LoadTransport strictly decodes and validates transport configuration.
-func LoadTransport(path string) (Transport, error) {
-	var cfg Transport
-	if err := load(path, &cfg); err != nil {
-		return cfg, err
-	}
-	if _, err := privateAddrPort(cfg.Transport.Listen); err != nil {
-		return cfg, fmt.Errorf("transport.listen: %w", err)
-	}
-	if _, err := keyderivation.ParsePSK(cfg.Transport.ControllerPSK); err != nil {
-		return cfg, fmt.Errorf("transport.controller_psk: %w", err)
-	}
-	if err := normalizeLogLevel("transport.log_level", &cfg.Transport.LogLevel); err != nil {
-		return cfg, err
 	}
 	return cfg, nil
 }
@@ -281,8 +254,8 @@ func LoadProxy(path string) (Proxy, error) {
 	if err := normalizeLogLevel("proxy.log_level", &cfg.Proxy.LogLevel); err != nil {
 		return cfg, err
 	}
-	if _, err := privateAddrPort(cfg.Proxy.Listen); err != nil {
-		return cfg, fmt.Errorf("proxy.listen: %w", err)
+	if addr, err := privateAddrPort(cfg.Proxy.Listen); err != nil || !addr.IsLoopback() {
+		return cfg, errors.New("proxy.listen requires a loopback address and port")
 	}
 	if err := validateHTTPSURL(cfg.Proxy.BackendURL); err != nil {
 		return cfg, fmt.Errorf("proxy.backend_url: %w", err)
@@ -379,12 +352,6 @@ func normalizeLogLevel(field string, level *string) error {
 	}
 }
 
-// ValidInterfaceName reports whether a name is safe for a Linux network
-// interface and for use as one filename component.
-func ValidInterfaceName(name string) bool {
-	return interfaceNamePattern.MatchString(name)
-}
-
 // privateAddrPort checks the address and port shared by private listeners and peers.
 func privateAddrPort(value string) (netip.Addr, error) {
 	endpoint, err := netip.ParseAddrPort(value)
@@ -396,16 +363,6 @@ func privateAddrPort(value string) (netip.Addr, error) {
 		return netip.Addr{}, errors.New("host must be a private or loopback IPv4 address")
 	}
 	return address, nil
-}
-
-// PrivateEndpoint returns the peer address of a plaintext service URL.
-func PrivateEndpoint(value, scheme string) (netip.Addr, error) {
-	u, err := url.Parse(value)
-	if err != nil || u.Scheme != scheme || u.User != nil || (u.Path != "" && u.Path != "/") ||
-		u.ForceQuery || u.RawQuery != "" || u.Fragment != "" {
-		return netip.Addr{}, fmt.Errorf("expected a %s://host:port URL without credentials, path, query or fragment", scheme)
-	}
-	return privateAddrPort(u.Host)
 }
 
 // validateHTTPSURL requires an absolute HTTPS backend URL without embedded credentials.
@@ -430,4 +387,22 @@ func validateHTTPSURL(value string) error {
 // isAbsoluteLinuxPath rejects relative, non-normalized, and NUL-containing filesystem paths.
 func isAbsoluteLinuxPath(value string) bool {
 	return strings.HasPrefix(value, "/") && pathpkg.Clean(value) == value && !strings.ContainsRune(value, '\x00')
+}
+
+// WSSOrigin validates a credential-free controller origin with an explicit TCP port.
+func WSSOrigin(value string) (*url.URL, error) {
+	u, err := url.Parse(value)
+	if err != nil || u.Scheme != "wss" || u.Hostname() == "" || u.User != nil || u.Path != "" && u.Path != "/" || u.ForceQuery || u.RawQuery != "" || strings.Contains(value, "#") {
+		return nil, errors.New("expected wss://host:port without a path, credentials, query or fragment")
+	}
+	port, err := strconv.ParseUint(u.Port(), 10, 16)
+	if err != nil || port == 0 {
+		return nil, errors.New("WSS endpoint needs an explicit TCP port")
+	}
+	return u, nil
+}
+
+// ReadPrivateFile applies the configuration ownership and permission checks to a device identity.
+func ReadPrivateFile(path string) ([]byte, error) {
+	return regularfile.Read(path, 64<<10, checkConfigPermissions)
 }

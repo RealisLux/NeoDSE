@@ -8,38 +8,22 @@ package agent
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"testing"
 	"time"
 
-	"github.com/RealisLux/NeoDSE/internal/config"
+	"github.com/RealisLux/NeoDSE/internal/device"
 	"github.com/RealisLux/NeoDSE/internal/instruction"
 	"github.com/RealisLux/NeoDSE/internal/keyderivation"
 	"github.com/RealisLux/NeoDSE/internal/protocol"
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
 )
-
-// TestTransportDialerFailsClosedWhenWireGuardDisappears exercises the production dialer.
-func TestTransportDialerFailsClosedWhenWireGuardDisappears(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
-	client := config.PlaintextWebSocketClient("neodse-missing", transportDialTimeout)
-	conn, _, err := websocket.Dial(ctx, "ws://192.0.2.1", &websocket.DialOptions{HTTPClient: client})
-	if conn != nil {
-		_ = conn.CloseNow()
-	}
-	if !errors.Is(err, syscall.ENODEV) {
-		t.Fatalf("missing WireGuard must prevent network dialing: %v", err)
-	}
-}
 
 // TestTransportReaderBoundsPendingWork fills each queue budget exactly, then
 // checks that rejecting one more frame leaves the accounting intact.
@@ -62,7 +46,7 @@ func TestTransportReaderBoundsPendingWork(t *testing.T) {
 				}
 				defer ws.CloseNow()
 				for range scenario.accepted + 1 {
-					if err := wsjson.Write(context.Background(), ws, []byte(raw)); err != nil {
+					if err := ws.Write(context.Background(), websocket.MessageText, []byte(raw)); err != nil {
 						return
 					}
 				}
@@ -108,7 +92,7 @@ func TestTransportKeepaliveDuringHardwareCommand(t *testing.T) {
 	}
 	pong := make(chan struct{})
 	serverErrors := make(chan error, 1)
-	fixture := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	fixture := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 
 		ws, err := websocket.Accept(w, r, nil)
 		if err != nil {
@@ -116,12 +100,16 @@ func TestTransportKeepaliveDuringHardwareCommand(t *testing.T) {
 			return
 		}
 		defer ws.CloseNow()
-		err = serveHardwareKeepaliveFixture(ws, agent, pong)
+		channelKey, err := device.ChannelKey(r.TLS)
+		if err == nil {
+			err = serveHardwareKeepaliveFixture(ws, agent, pong, channelKey)
+		}
 		if err != nil {
 			serverErrors <- err
 		}
 	}))
 	defer fixture.Close()
+	agent.client = fixture.Client()
 	agent.config.Transport.URL = "ws" + strings.TrimPrefix(fixture.URL, "http")
 	ctx, cancel := context.WithCancel(context.Background())
 	finished := make(chan error, 1)
@@ -172,8 +160,8 @@ func TestTransportKeepaliveDuringHardwareCommand(t *testing.T) {
 
 // serveHardwareKeepaliveFixture performs a real signed handshake and sends two
 // ordered operations plus a ping whose reply must arrive before hardware resumes.
-func serveHardwareKeepaliveFixture(ws *websocket.Conn, agent *Agent, pong chan<- struct{}) error {
-	var raw []byte
+func serveHardwareKeepaliveFixture(ws *websocket.Conn, agent *Agent, pong chan<- struct{}, channelKey []byte) error {
+	var raw json.RawMessage
 	if err := wsjson.Read(context.Background(), ws, &raw); err != nil {
 		return err
 	}
@@ -185,7 +173,7 @@ func serveHardwareKeepaliveFixture(ws *websocket.Conn, agent *Agent, pong chan<-
 	if err := protocol.Decode(frame.Payload, &hello); err != nil {
 		return err
 	}
-	handshake, err := agent.purposeKey(keyderivation.TransportHandshake)
+	handshake, err := keyderivation.Derive(channelKey, agent.config.Agent.ID, keyderivation.TransportHandshake)
 	if err != nil {
 		return err
 	}
@@ -196,7 +184,7 @@ func serveHardwareKeepaliveFixture(ws *websocket.Conn, agent *Agent, pong chan<-
 	if err != nil {
 		return err
 	}
-	key, err := keyderivation.DeriveSession(agent.psk, agent.config.Agent.ID, welcome.ClientNonce, welcome.ServerNonce, keyderivation.TransportCommand)
+	key, err := keyderivation.DeriveSession(channelKey, agent.config.Agent.ID, welcome.ClientNonce, welcome.ServerNonce, keyderivation.TransportCommand)
 	if err != nil {
 		return err
 	}
@@ -228,7 +216,7 @@ func serveHardwareKeepaliveFixture(ws *websocket.Conn, agent *Agent, pong chan<-
 		if err != nil {
 			return err
 		}
-		if err := wsjson.Write(context.Background(), ws, raw); err != nil {
+		if err := ws.Write(context.Background(), websocket.MessageText, raw); err != nil {
 			return err
 		}
 	}
@@ -267,7 +255,7 @@ func TestExpiredCommandIsReportedWithoutResettingSession(t *testing.T) {
 		}
 		defer ws.CloseNow()
 		for {
-			var raw []byte
+			var raw json.RawMessage
 			var frame protocol.Frame
 			if wsjson.Read(context.Background(), ws, &raw) != nil || protocol.Decode(raw, &frame) != nil {
 				return

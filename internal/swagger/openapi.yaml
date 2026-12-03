@@ -829,7 +829,7 @@ components:
     AgentState:
       type: object
       properties:
-        protocol: { type: integer, example: 1, description: Agent protocol version; the controller's supported version before the first status report }
+        protocol: { type: integer, example: 2, description: Agent protocol version; the controller's supported version before the first status report }
         agent_id: { type: string }
         friendly_name: { type: string, maxLength: 32, description: Optional operator-configured display label }
         hostname: { type: string }

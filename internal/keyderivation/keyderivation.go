@@ -1,9 +1,9 @@
-// File purpose: Derives purpose- and session-separated keys from provisioned agent secrets.
+// File purpose: Derives purpose- and session-separated keys from TLS exporter material and proxy secrets.
 // Copyright (c) 2026 RealisLux
 // SPDX-License-Identifier: MIT
 // Project: https://github.com/RealisLux/NeoDSE
 
-// Package keyderivation turns one per-agent PSK into purpose-specific keys.
+// Package keyderivation turns input key material into purpose-specific keys.
 package keyderivation
 
 import (
@@ -17,7 +17,7 @@ import (
 	"github.com/RealisLux/NeoDSE/internal/wire"
 )
 
-// Sizes of a per-agent PSK and of every key derived from it.
+// Sizes of the input key and of every key derived from it.
 const (
 	PSKBytes = 32
 	KeyBytes = 32
@@ -26,8 +26,8 @@ const (
 // Purpose identifies a cryptographically separated use of agent key material.
 type Purpose string
 
-// Key purposes. TransportHandshake and ProxyInternal are long-term; the other
-// keys belong to one authenticated session.
+// Key purposes. ProxyInternal authenticates the local proxy. All transport
+// and browser keys belong to one authenticated connection.
 const (
 	TransportHandshake Purpose = "transport-handshake"
 	TransportCommand   Purpose = "transport-command"
@@ -69,7 +69,7 @@ func sessionSalt(clientNonce, serverNonce string) ([]byte, error) {
 }
 
 // sessionPurposes are the keys of one authenticated agent session. The
-// handshake key is long-term and derived separately with Derive.
+// handshake key is derived separately from the TLS exporter with Derive.
 var sessionPurposes = []Purpose{TransportCommand, TransportStatus, TransportReceipt, TransportDisplay, ProxyClient}
 
 // DeriveSessionKeys derives every key of one authenticated agent session, so

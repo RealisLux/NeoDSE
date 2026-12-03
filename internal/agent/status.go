@@ -182,7 +182,7 @@ func (a *Agent) send(kind string, value any) error {
 	defer conn.writeMu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), transportWriteTimeout)
 	defer cancel()
-	err = wsconn.WriteJSON(ctx, conn.ws, frame)
+	err = wsconn.WriteText(ctx, conn.ws, frame)
 	if err != nil {
 		_ = conn.ws.CloseNow()
 	}

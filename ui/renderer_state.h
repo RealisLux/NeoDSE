@@ -112,8 +112,8 @@ void destroy_border(void);
 void update_border(void);
 void update_overlays(void);
 void create_waiting_screen(void);
-void update_waiting_screen(const char* agent_name, const char* agent_ip, const char* tunnel_ip,
-    const char* severity, const char* message);
+void update_waiting_screen(
+    const char* agent_name, const char* agent_ip, const char* severity, const char* message);
 void destroy_waiting_screen(void);
 GtkWidget* create_status_logo(void);
 void update_status_logo(void);

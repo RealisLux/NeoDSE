@@ -433,8 +433,8 @@ source "$1"
 			calls = append(calls, line)
 		}
 	}
-	if len(calls) != 3 {
-		t.Fatalf("expected three service accounts:\n%s", output)
+	if len(calls) != 2 {
+		t.Fatalf("expected controller and proxy service accounts:\n%s", output)
 	}
 	for _, call := range calls {
 		fields := strings.Fields(call)

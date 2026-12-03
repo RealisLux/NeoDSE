@@ -11,6 +11,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -21,6 +22,7 @@ import (
 	"time"
 
 	"github.com/RealisLux/NeoDSE/internal/config"
+	"github.com/RealisLux/NeoDSE/internal/device"
 	"github.com/RealisLux/NeoDSE/internal/identity"
 	"github.com/RealisLux/NeoDSE/internal/keyderivation"
 	"github.com/RealisLux/NeoDSE/internal/protocol"
@@ -68,17 +70,13 @@ func Run(ctx context.Context, args []string, buildVersion string) error {
 	if err != nil {
 		return fmt.Errorf("load agent configuration: %w", err)
 	}
-	for _, endpoint := range []string{cfg.Transport.URL, cfg.Proxy.URL} {
-		if err := config.VerifyPlaintextLink(endpoint, cfg.Agent.WireGuardInterface, false); err != nil {
-			return err
-		}
-	}
-	psk, err := keyderivation.ParsePSK(cfg.Agent.PSK)
+	client, err := device.Client(cfg.Agent)
 	if err != nil {
-		return fmt.Errorf("parse agent PSK: %w", err)
+		return err
 	}
+	defer client.CloseIdleConnections()
 	ctx, cancel := context.WithCancel(ctx)
-	a := &Agent{ctx: ctx, config: cfg, psk: psk, commandKeys: replay.New(commandReplayWindow, 4096), started: time.Now(), version: buildVersion, verbose: verbose || cfg.Agent.LogLevel == "verbose", debug: debug || cfg.Agent.LogLevel == "debug"}
+	a := &Agent{ctx: ctx, config: cfg, client: client, commandKeys: replay.New(commandReplayWindow, 4096), started: time.Now(), version: buildVersion, verbose: verbose || cfg.Agent.LogLevel == "verbose", debug: debug || cfg.Agent.LogLevel == "debug"}
 	defer func() {
 		cancel()
 		a.cancelReconnectReload()
@@ -203,7 +201,7 @@ type inboundFrame struct {
 func readTransportFrames(ctx context.Context, ws *websocket.Conn, frames chan<- inboundFrame, queuedBytes *atomic.Int64) error {
 	var reader wsconn.JSONReader
 	for {
-		var raw []byte
+		var raw json.RawMessage
 		if err := reader.Read(ctx, ws, &raw); err != nil {
 			return err
 		}
@@ -231,10 +229,15 @@ func (a *Agent) openTransportConnection(ctx context.Context) (*agentConnection, 
 	if err != nil {
 		return nil, nil, err
 	}
-	u.Path = strings.TrimRight(u.Path, "/") + "/v1/agents/" + url.PathEscape(a.config.Agent.ID)
-	opts := &websocket.DialOptions{HTTPClient: config.PlaintextWebSocketClient(a.config.Agent.WireGuardInterface, transportDialTimeout)}
-	ws, _, err := websocket.Dial(ctx, u.String(), opts)
+	u.Path = strings.TrimRight(u.Path, "/") + "/v2/control/" + url.PathEscape(a.config.Agent.ID)
+	opts := &websocket.DialOptions{HTTPClient: a.client}
+	ws, response, err := websocket.Dial(ctx, u.String(), opts)
 	if err != nil {
+		return nil, nil, err
+	}
+	a.channelKey, err = device.ChannelKey(response.TLS)
+	if err != nil {
+		_ = ws.CloseNow()
 		return nil, nil, err
 	}
 	ws.SetReadLimit(wire.MaxFrameBytes)
@@ -247,6 +250,7 @@ func (a *Agent) openTransportConnection(ctx context.Context) (*agentConnection, 
 		stopClose()
 		_ = ws.CloseNow()
 		a.clearSession()
+		clear(a.channelKey)
 		a.connectionMu.Lock()
 		if a.connection == c {
 			a.connection = nil

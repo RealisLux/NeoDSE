@@ -67,10 +67,11 @@ func TestLoadAgentRejectsUnknownField(t *testing.T) {
 	path := writeConfig(t, `
 agent:
   id: display-01
-  psk: "`+strings.Repeat("ab", 32)+`"
+  tls_cert: /agent.crt
+  tls_key: /agent.key
   unexpected: true
 transport:
-  url: ws://127.0.0.1:8081
+  url: wss://127.0.0.1:8081
 `)
 	if _, err := LoadAgent(path); err == nil {
 		t.Fatal("unknown configuration field was accepted")
@@ -82,14 +83,12 @@ func TestLoadAgentRejectsTransportCredentials(t *testing.T) {
 	path := writeConfig(t, `
 agent:
   id: display-01
-  wireguard_interface: neodse
-  psk: "`+strings.Repeat("ab", 32)+`"
+  tls_cert: /agent.crt
+  tls_key: /agent.key
 transport:
-  url: ws://user:password@127.0.0.1:8081
-proxy:
-  url: http://127.0.0.1:3128
+  url: wss://user:password@127.0.0.1:8081
 `)
-	if _, err := LoadAgent(path); err == nil || !strings.Contains(err.Error(), "transport.url") {
+	if _, err := LoadAgent(path); err == nil || !strings.Contains(err.Error(), "wss://") {
 		t.Fatalf("embedded transport credentials error = %v, want transport.url rejection", err)
 	}
 }
@@ -99,12 +98,10 @@ func TestLoadAgentLogLevel(t *testing.T) {
 	base := `
 agent:
   id: display-01
-  psk: "` + strings.Repeat("ab", 32) + `"
-  wireguard_interface: neodse
+  tls_cert: /agent.crt
+  tls_key: /agent.key
 transport:
-  url: ws://127.0.0.1:8081
-proxy:
-  url: http://127.0.0.1:3128
+  url: wss://127.0.0.1:8081
 `
 
 	cfg, err := LoadAgent(writeConfig(t, base))
@@ -127,12 +124,10 @@ func TestLoadAgentFriendlyName(t *testing.T) {
 agent:
   id: display-01
   friendly_name: "  Left lobby  "
-  psk: "` + strings.Repeat("ab", 32) + `"
-  wireguard_interface: neodse
+  tls_cert: /agent.crt
+  tls_key: /agent.key
 transport:
-  url: ws://127.0.0.1:8081
-proxy:
-  url: http://127.0.0.1:3128
+  url: wss://127.0.0.1:8081
 `
 	cfg, err := LoadAgent(writeConfig(t, base))
 	if err != nil {
@@ -156,13 +151,11 @@ func TestLoadAgentValidationMatrix(t *testing.T) {
 	base := `
 agent:
   id: display-01
-  psk: "` + strings.Repeat("ab", 32) + `"
-  wireguard_interface: neodse
+  tls_cert: /agent.crt
+  tls_key: /agent.key
   ui_socket: /run/neodse/ui.sock
 transport:
-  url: ws://127.0.0.1:8081
-proxy:
-  url: http://127.0.0.1:3128
+  url: wss://127.0.0.1:8081
 sound:
   info: /usr/share/neodse/info.wav
 serial:
@@ -170,17 +163,18 @@ serial:
   baudrate: 9600
 `
 	tests := map[string]string{
-		"valid":             base,
-		"identifier":        strings.Replace(base, "id: display-01", "id: invalid/value", 1),
-		"PSK":               strings.Replace(base, strings.Repeat("ab", 32), "invalid", 1),
-		"interface missing": strings.Replace(base, "wireguard_interface: neodse", "wireguard_interface: ''", 1),
-		"interface format":  strings.Replace(base, "wireguard_interface: neodse", "wireguard_interface: invalid/interface", 1),
-		"UI path":           strings.Replace(base, "/run/neodse/ui.sock", "relative.sock", 1),
-		"UI oversized path": strings.Replace(base, "/run/neodse/ui.sock", "/run/neodse/"+strings.Repeat("s", 97), 1),
-		"IPv6 transport":    strings.Replace(base, "ws://127.0.0.1:8081", "ws://[fd00::1]:8081", 1),
-		"IPv6 proxy":        strings.Replace(base, "http://127.0.0.1:3128", "http://[fd00::1]:3128", 1),
-		"sound path":        strings.Replace(base, "/usr/share/neodse/info.wav", "relative.wav", 1),
-		"serial settings":   strings.Replace(base, "enabled: false", "enabled: true", 1),
+		"valid":      base,
+		"identifier": strings.Replace(base, "id: display-01", "id: invalid/value", 1),
+
+		"missing identity key":          strings.Replace(base, "tls_key: /agent.key", "", 1),
+		"missing identity certificate":  strings.Replace(base, "tls_cert: /agent.crt", "", 1),
+		"relative identity key":         strings.Replace(base, "/agent.key", "agent.key", 1),
+		"same certificate and key path": strings.Replace(base, "/agent.key", "/agent.crt", 1),
+		"UI path":                       strings.Replace(base, "/run/neodse/ui.sock", "relative.sock", 1),
+		"UI oversized path":             strings.Replace(base, "/run/neodse/ui.sock", "/run/neodse/"+strings.Repeat("s", 97), 1),
+
+		"sound path":      strings.Replace(base, "/usr/share/neodse/info.wav", "relative.wav", 1),
+		"serial settings": strings.Replace(base, "enabled: false", "enabled: true", 1),
 	}
 	for name, contents := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -198,11 +192,11 @@ serial:
 // TestAgentSerialBaudRateBounds enforces the supported peripheral link speeds.
 func TestAgentSerialBaudRateBounds(t *testing.T) {
 	base := Agent{
-		Agent:     AgentSettings{ID: "display-01", PSK: strings.Repeat("ab", 32), WireGuardInterface: "neodse"},
-		Transport: Endpoint{URL: "ws://127.0.0.1:8081"},
-		Proxy:     Endpoint{URL: "http://127.0.0.1:3128"},
-		CEC:       CECSettings{Device: "/dev/cec0"},
-		Serial:    SerialSettings{Enabled: true, Port: "/dev/ttyUSB0", ResponseTimeoutMS: 1000},
+		Agent:     AgentSettings{ID: "display-01", TLSCert: "/agent.crt", TLSKey: "/agent.key"},
+		Transport: Endpoint{URL: "wss://127.0.0.1:8081"},
+
+		CEC:    CECSettings{Device: "/dev/cec0"},
+		Serial: SerialSettings{Enabled: true, Port: "/dev/ttyUSB0", ResponseTimeoutMS: 1000},
 	}
 	for _, test := range []struct {
 		rate  int
@@ -220,12 +214,10 @@ func TestLoadAgentCECDefaultsAndValidation(t *testing.T) {
 	base := `
 agent:
   id: display-01
-  psk: "` + strings.Repeat("ab", 32) + `"
-  wireguard_interface: neodse
+  tls_cert: /agent.crt
+  tls_key: /agent.key
 transport:
-  url: ws://127.0.0.1:8081
-proxy:
-  url: http://127.0.0.1:3128
+  url: wss://127.0.0.1:8081
 `
 	cfg, err := LoadAgent(writeConfig(t, base))
 	if err != nil {
@@ -255,16 +247,16 @@ server:
   tls_cert: /tmp/server.crt
   tls_key: /tmp/server.key
   proxy_internal_psk: "` + strings.Repeat("ab", 32) + `"
-  transport_psk: "` + strings.Repeat("cd", 32) + `"
-  transport_url: ws://127.0.0.1:8081
+  agent_listen: 0.0.0.0:9443
+  agent_url: wss://127.0.0.1:8081
 `
 
 	cfg, err := LoadServer(writeConfig(t, base))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Server.PlaintextDatabase {
-		t.Fatal("legacy server configuration selected plaintext storage")
+	if !cfg.Server.PlaintextDatabase {
+		t.Fatal("new controller configuration must default to plaintext")
 	}
 	plaintext, err := LoadServer(writeConfig(t, base+"  plaintext_database: true\n"))
 	if err != nil || !plaintext.Server.PlaintextDatabase {
@@ -329,11 +321,10 @@ func TestLoadRejectsMultipleDocuments(t *testing.T) {
 	path := writeConfig(t, `
 agent:
   id: display-01
-  psk: "`+strings.Repeat("ab", 32)+`"
+  tls_cert: /agent.crt
+  tls_key: /agent.key
 transport:
-  url: ws://127.0.0.1:8081
-proxy:
-  url: http://127.0.0.1:3128
+  url: wss://127.0.0.1:8081
 ---
 agent:
   id: substituted
@@ -348,125 +339,16 @@ func TestAgentRejectsUnknownProxyEnabledSetting(t *testing.T) {
 	path := writeConfig(t, `
 agent:
   id: display-01
-  psk: "`+strings.Repeat("ab", 32)+`"
+  tls_cert: /agent.crt
+  tls_key: /agent.key
 transport:
-  url: ws://127.0.0.1:8081
+  url: wss://127.0.0.1:8081
 proxy:
   enabled: false
   url: http://127.0.0.1:3128
 `)
 	if _, err := LoadAgent(path); err == nil {
 		t.Fatal("unknown proxy.enabled field was accepted")
-	}
-}
-
-// TestTransportRejectsWildcardListener verifies transport rejects wildcard listener.
-func TestTransportRejectsWildcardListener(t *testing.T) {
-	path := writeConfig(t, `
-transport:
-  listen: 0.0.0.0:8081
-  controller_psk: "`+strings.Repeat("ab", 32)+`"
-`)
-	if _, err := LoadTransport(path); err == nil {
-		t.Fatal("wildcard transport listener was accepted")
-	}
-}
-
-// TestPrivateListenersAreAccepted verifies private transport and proxy listeners.
-func TestPrivateListenersAreAccepted(t *testing.T) {
-	psk := strings.Repeat("ab", 32)
-	transport := fmt.Sprintf(`
-transport:
-  listen: 10.99.0.1:8081
-  controller_psk: %q
-`, psk)
-	if _, err := LoadTransport(writeConfig(t, transport)); err != nil {
-		t.Fatalf("private transport listener was rejected: %v", err)
-	}
-	proxy := fmt.Sprintf(`
-proxy:
-  listen: 10.99.0.1:3128
-  backend_url: https://127.0.0.1:8443
-  internal_psk: %q
-`, psk)
-	if _, err := LoadProxy(writeConfig(t, proxy)); err != nil {
-		t.Fatalf("private proxy listener was rejected: %v", err)
-	}
-}
-
-// TestAllListenersRejectNonPrivateAndIPv6Addresses verifies every tcp4 service has the same secure binding policy.
-func TestAllListenersRejectNonPrivateAndIPv6Addresses(t *testing.T) {
-	psk := strings.Repeat("ab", 32)
-	serverBase := `
-server:
-  listen: %q
-  tls_cert: /cert
-  tls_key: /key
-  database: /database
-  proxy_internal_psk: %q
-  transport_psk: %q
-  transport_url: ws://127.0.0.1:8081
-`
-	transportBase := `
-transport:
-  listen: %q
-  controller_psk: %q
-`
-	proxyBase := `
-proxy:
-  listen: %q
-  backend_url: https://127.0.0.1:8443
-  internal_psk: %q
-`
-	tests := []struct {
-		name string
-		load func(string) error
-	}{
-		{name: "server", load: func(listen string) error {
-			_, err := LoadServer(writeConfig(t, fmt.Sprintf(serverBase, listen, psk, psk)))
-			return err
-		}},
-		{name: "transport", load: func(listen string) error {
-			_, err := LoadTransport(writeConfig(t, fmt.Sprintf(transportBase, listen, psk)))
-			return err
-		}},
-		{name: "proxy", load: func(listen string) error {
-			_, err := LoadProxy(writeConfig(t, fmt.Sprintf(proxyBase, listen, psk)))
-			return err
-		}},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			for _, listen := range []string{"0.0.0.0:8443", "203.0.113.10:8443", "localhost:8443", "[::1]:8443", "[fd00::1]:8443", "127.0.0.1:", "127.0.0.1:0", "127.0.0.1:-1", "127.0.0.1:65536", "127.0.0.1:https"} {
-				if err := test.load(listen); err == nil {
-					t.Errorf("listener %q was accepted", listen)
-				}
-			}
-		})
-	}
-}
-
-// TestServerConfigsAcceptWireGuardInterface verifies the plaintext-link interface setting is accepted.
-func TestServerConfigsAcceptWireGuardInterface(t *testing.T) {
-	psk := strings.Repeat("ab", 32)
-	transport := fmt.Sprintf(`
-transport:
-  listen: 127.0.0.1:8081
-  wireguard_interface: neodse
-  controller_psk: %q
-`, psk)
-	if _, err := LoadTransport(writeConfig(t, transport)); err != nil {
-		t.Fatal("transport wireguard_interface was rejected")
-	}
-	proxy := fmt.Sprintf(`
-proxy:
-  listen: 127.0.0.1:3128
-  wireguard_interface: neodse
-  backend_url: https://127.0.0.1:8443
-  internal_psk: %q
-`, psk)
-	if _, err := LoadProxy(writeConfig(t, proxy)); err != nil {
-		t.Fatal("proxy wireguard_interface was rejected")
 	}
 }
 
@@ -483,88 +365,23 @@ proxy:
 	}
 }
 
-// TestAgentProxyIsPlainHTTPOnTransportPeer verifies agent proxy is plain http on transport peer.
-func TestAgentProxyIsPlainHTTPOnTransportPeer(t *testing.T) {
-	base := `
-agent:
-  id: display-01
-  wireguard_interface: neodse
-  psk: "` + strings.Repeat("ab", 32) + `"
-transport:
-  url: ws://127.0.0.1:8081
-proxy:
-  url: %s
-`
-	if _, err := LoadAgent(writeConfig(t, fmt.Sprintf(base, "http://127.0.0.1:3128"))); err != nil {
-		t.Fatalf("valid proxy fixture: %v", err)
-	}
-	for name, proxyURL := range map[string]string{
-		"TLS proxy":      "https://127.0.0.1:3128",
-		"different peer": "http://127.0.0.2:3128",
-		"public address": "http://203.0.113.10:3128",
-		"IPv6 address":   "http://[fd00::1]:3128",
-		"missing port":   "http://127.0.0.1",
-	} {
-		t.Run(name, func(t *testing.T) {
-			if _, err := LoadAgent(writeConfig(t, fmt.Sprintf(base, proxyURL))); err == nil {
-				t.Fatalf("insecure proxy URL %q was accepted", proxyURL)
-			}
-		})
-	}
-}
-
 // TestAgentTransportRejectsBasePathAndMissingPort verifies agent transport rejects base path and missing port.
 func TestAgentTransportRejectsBasePathAndMissingPort(t *testing.T) {
 	base := `
 agent:
   id: display-01
-  wireguard_interface: neodse
-  psk: "` + strings.Repeat("ab", 32) + `"
+  tls_cert: /agent.crt
+  tls_key: /agent.key
 transport:
   url: %s
-proxy:
-  url: http://127.0.0.1:3128
 `
-	if _, err := LoadAgent(writeConfig(t, fmt.Sprintf(base, "ws://127.0.0.1:8081"))); err != nil {
+	if _, err := LoadAgent(writeConfig(t, fmt.Sprintf(base, "wss://127.0.0.1:8081"))); err != nil {
 		t.Fatalf("valid transport fixture: %v", err)
 	}
-	for _, transportURL := range []string{"ws://127.0.0.1", "ws://127.0.0.1:8081/base", "ws://[fd00::1]:8081"} {
+	for _, transportURL := range []string{"wss://127.0.0.1", "wss://127.0.0.1:8081/base", "ws://[fd00::1]:8081"} {
 		if _, err := LoadAgent(writeConfig(t, fmt.Sprintf(base, transportURL))); err == nil {
 			t.Fatalf("invalid transport URL %q was accepted", transportURL)
 		}
-	}
-}
-
-// TestLoadTransportValidationMatrix verifies load transport validation matrix.
-func TestLoadTransportValidationMatrix(t *testing.T) {
-	base := `
-transport:
-  listen: %q
-  controller_psk: %q
-  log_level: %q
-`
-	validPSK := strings.Repeat("ab", 32)
-	tests := []struct {
-		name, listen, psk, level string
-		valid                    bool
-	}{
-		{name: "valid", listen: "127.0.0.1:8081", psk: validPSK, level: "debug", valid: true},
-		{name: "listen", listen: "invalid", psk: validPSK, level: "info"},
-		{name: "hostname", listen: "localhost:8081", psk: validPSK, level: "info"},
-		{name: "private address", listen: "10.0.0.1:8081", psk: validPSK, level: "info", valid: true},
-		{name: "public address", listen: "203.0.113.10:8081", psk: validPSK, level: "info"},
-		{name: "PSK", listen: "127.0.0.1:8081", psk: "invalid", level: "info"},
-		{name: "PSK leading whitespace", listen: "127.0.0.1:8081", psk: " " + validPSK, level: "info"},
-		{name: "PSK trailing whitespace", listen: "127.0.0.1:8081", psk: validPSK + " ", level: "info"},
-		{name: "log level", listen: "127.0.0.1:8081", psk: validPSK, level: "trace"},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			_, err := LoadTransport(writeConfig(t, fmt.Sprintf(base, test.listen, test.psk, test.level)))
-			if (err == nil) != test.valid {
-				t.Fatalf("LoadTransport() error = %v, valid = %t", err, test.valid)
-			}
-		})
 	}
 }
 
@@ -586,7 +403,7 @@ proxy:
 		{name: "deny-all default", listen: "127.0.0.1:3128", backend: "https://127.0.0.1:8443", psk: validPSK, networks: "[]", valid: true},
 		{name: "private", listen: "127.0.0.1:3128", backend: "https://127.0.0.1:8443", psk: validPSK, tlsCA: "/etc/neodse/ca.crt", networks: "[10.20.0.0/16]", valid: true},
 		{name: "public", listen: "127.0.0.1:3128", backend: "https://127.0.0.1:8443", psk: validPSK, networks: "[8.8.8.0/24]", valid: true},
-		{name: "all IPv4", listen: "10.0.0.1:3128", backend: "https://127.0.0.1:8443", psk: validPSK, networks: "[0.0.0.0/0]", valid: true},
+		{name: "all IPv4", listen: "127.0.0.1:3128", backend: "https://127.0.0.1:8443", psk: validPSK, networks: "[0.0.0.0/0]", valid: true},
 		{name: "listen", listen: "invalid", backend: "https://127.0.0.1:8443", psk: validPSK, networks: "[]"},
 		{name: "public address", listen: "203.0.113.10:3128", backend: "https://127.0.0.1:8443", psk: validPSK, networks: "[]"},
 		{name: "backend scheme", listen: "127.0.0.1:3128", backend: "http://127.0.0.1:8443", psk: validPSK, networks: "[]"},
@@ -650,8 +467,8 @@ server:
   tls_key: %q
   database: %q
   proxy_internal_psk: %q
-  transport_psk: %q
-  transport_url: %q
+  agent_listen: 0.0.0.0:9443
+  agent_url: %q
   event_retention_days: %d
 `
 	validPSK := strings.Repeat("ab", 32)
@@ -660,19 +477,16 @@ server:
 		retention                                                       int
 		valid                                                           bool
 	}{
-		{name: "valid", cert: "/cert", key: "/key", database: "/database", proxyPSK: validPSK, transportPSK: validPSK, transportURL: "ws://127.0.0.1:8081", retention: 30, valid: true},
-		{name: "retention", cert: "/cert", key: "/key", database: "/database", proxyPSK: validPSK, transportPSK: validPSK, transportURL: "ws://127.0.0.1:8081", retention: 3651},
-		{name: "certificate", cert: "relative", key: "/key", database: "/database", proxyPSK: validPSK, transportPSK: validPSK, transportURL: "ws://127.0.0.1:8081", retention: 30},
-		{name: "transport URL", cert: "/cert", key: "/key", database: "/database", proxyPSK: validPSK, transportPSK: validPSK, transportURL: "wss://127.0.0.1:8081", retention: 30},
-		{name: "public transport", cert: "/cert", key: "/key", database: "/database", proxyPSK: validPSK, transportPSK: validPSK, transportURL: "ws://203.0.113.10:8081", retention: 30},
-		{name: "transport hostname", cert: "/cert", key: "/key", database: "/database", proxyPSK: validPSK, transportPSK: validPSK, transportURL: "ws://transport.example:8081", retention: 30},
-		{name: "normalized path", cert: "/etc/../tmp/cert", key: "/key", database: "/database", proxyPSK: validPSK, transportPSK: validPSK, transportURL: "ws://127.0.0.1:8081", retention: 30},
-		{name: "transport PSK", cert: "/cert", key: "/key", database: "/database", proxyPSK: validPSK, transportPSK: "invalid", transportURL: "ws://127.0.0.1:8081", retention: 30},
-		{name: "proxy PSK", cert: "/cert", key: "/key", database: "/database", proxyPSK: "invalid", transportPSK: validPSK, transportURL: "ws://127.0.0.1:8081", retention: 30},
+		{name: "valid", cert: "/cert", key: "/key", database: "/database", proxyPSK: validPSK, transportPSK: validPSK, transportURL: "wss://127.0.0.1:8081", retention: 30, valid: true},
+		{name: "retention", cert: "/cert", key: "/key", database: "/database", proxyPSK: validPSK, transportPSK: validPSK, transportURL: "wss://127.0.0.1:8081", retention: 3651},
+		{name: "certificate", cert: "relative", key: "/key", database: "/database", proxyPSK: validPSK, transportPSK: validPSK, transportURL: "wss://127.0.0.1:8081", retention: 30},
+		{name: "transport URL", cert: "/cert", key: "/key", database: "/database", proxyPSK: validPSK, transportPSK: validPSK, transportURL: "ws://127.0.0.1:8081", retention: 30},
+		{name: "normalized path", cert: "/etc/../tmp/cert", key: "/key", database: "/database", proxyPSK: validPSK, transportPSK: validPSK, transportURL: "wss://127.0.0.1:8081", retention: 30},
+		{name: "proxy PSK", cert: "/cert", key: "/key", database: "/database", proxyPSK: "invalid", transportPSK: validPSK, transportURL: "wss://127.0.0.1:8081", retention: 30},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			contents := fmt.Sprintf(base, test.cert, test.key, test.database, test.proxyPSK, test.transportPSK, test.transportURL, test.retention)
+			contents := fmt.Sprintf(base, test.cert, test.key, test.database, test.proxyPSK, test.transportURL, test.retention)
 			_, err := LoadServer(writeConfig(t, contents))
 			if (err == nil) != test.valid {
 				t.Fatalf("LoadServer() error = %v, valid = %t", err, test.valid)
@@ -718,16 +532,14 @@ func TestHTTPSBackendPorts(t *testing.T) {
 	}
 }
 
-// TestValidInterfaceName accepts kernel interface names that are also safe file name components.
-func TestValidInterfaceName(t *testing.T) {
-	for _, valid := range []string{"neodse", "wg0", "display_1", "a.b-c"} {
-		if !ValidInterfaceName(valid) {
-			t.Errorf("valid interface name %q was rejected", valid)
-		}
+func FuzzWSSOrigin(f *testing.F) {
+	for _, seed := range []string{"wss://example.test:9443", "ws://localhost:8081", "wss://[::1]:9443", "wss://user@example.test:443/x"} {
+		f.Add(seed)
 	}
-	for _, invalid := range []string{"", "../neodse", "/absolute", "sixteen-characters", "contains space", "wg0/config"} {
-		if ValidInterfaceName(invalid) {
-			t.Errorf("unsafe interface name %q was accepted", invalid)
+	f.Fuzz(func(t *testing.T, s string) {
+		u, err := WSSOrigin(s)
+		if err == nil && (u.Scheme != "wss" || u.Hostname() == "" || u.User != nil || u.Port() == "") {
+			t.Fatal("invalid origin accepted")
 		}
-	}
+	})
 }

@@ -63,7 +63,7 @@ func (s *Server) getAgentStateRoute(w http.ResponseWriter, r *http.Request) {
 // systemStatusHandler reports authenticated database and transport readiness.
 func (s *Server) systemStatusHandler(w http.ResponseWriter, r *http.Request) {
 	databaseReady := s.store != nil && s.store.Ping(r.Context()) == nil
-	transportReady := s.link != nil && s.link.connected()
+	transportReady := s.link != nil
 	status := "ready"
 	if !databaseReady || !transportReady {
 		status = "degraded"

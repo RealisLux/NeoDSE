@@ -81,7 +81,6 @@ type uiStatusRequest struct {
 	AgentName    string `json:"agent_name"`
 	FriendlyName string `json:"friendly_name,omitempty"`
 	AgentIP      string `json:"agent_ip"`
-	TunnelIP     string `json:"tunnel_ip"`
 	Stage        string `json:"stage"`
 	Severity     string `json:"severity"`
 	Message      string `json:"message"`

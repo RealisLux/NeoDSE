@@ -4,9 +4,9 @@ arch: amd64
 platform: linux
 version: ${VERSION}
 maintainer: "RealisLux <realislux@users.noreply.github.com>"
-description: NeoDSE controller, WebSocket transport, and explicit proxy with SELinux policy
+description: NeoDSE controller, WebSocket agent listener and content proxy with SELinux policy
 license: MIT
-depends: [ca-certificates, iproute, systemd, wireguard-tools, policycoreutils, shadow-utils]
+depends: [ca-certificates, systemd, policycoreutils, shadow-utils]
 contents:
   - src: build/neodse-server-notices.txt
     dst: /usr/share/licenses/neodse-server/THIRD-PARTY-NOTICES
@@ -26,9 +26,6 @@ contents:
   - src: build/neodse-server
     dst: /usr/bin/neodse-server
     file_info: { mode: 0755 }
-  - src: build/neodse-transport
-    dst: /usr/bin/neodse-transport
-    file_info: { mode: 0755 }
   - src: build/neodse-proxy
     dst: /usr/bin/neodse-proxy
     file_info: { mode: 0755 }
@@ -37,9 +34,6 @@ contents:
     file_info: { mode: 0644, owner: root, group: root }
   - src: systemd/neodse-proxy.service
     dst: /usr/lib/systemd/system/neodse-proxy.service
-    file_info: { mode: 0644, owner: root, group: root }
-  - src: systemd/neodse-transport.service
-    dst: /usr/lib/systemd/system/neodse-transport.service
     file_info: { mode: 0644, owner: root, group: root }
   - src: build/selinux/neodse.pp
     dst: /usr/share/selinux/packages/neodse.pp

@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="4200" height="1500" viewBox="0 0 2100 750" role="img" aria-labelledby="architecture-title architecture-desc">
 <title id="architecture-title">NeoDSE architecture</title>
-<desc id="architecture-desc">Operator tools connect to a self-hosted controller. Display hosts initiate the WireGuard UDP tunnel to the controller. The full-height green tunnel box contains the blue WebSocket transport and purple content-proxy traffic. Dashed arrows identify traffic carried inside encrypted WireGuard UDP packets; local connections use solid arrows. Controller services communicate with Linux display agents through this tunnel; agents render web content and control displays and peripherals. Weston captures its output through a local TLS-protected VNC server. The agent converts captured frames to JPEG and returns them through the transport and controller to the operator over HTTPS. A one-use PAM credential authenticates local capture; no keyboard or mouse input is forwarded.</desc>
+<desc id="architecture-desc">Displays connect directly to the controller over mutual TLS WebSockets for commands, live view and content streams. The controller forwards content to its loopback proxy. Operators use the private management API.</desc>
 <defs>
   <style>
     text{font-family:'DejaVu Sans', Arial, sans-serif}
@@ -67,24 +67,24 @@
 <text x="541" y="589" class="tiny" style="font-size:12.5px;font-weight:700">neodse-proxy</text>
 <rect x="728" y="395" width="191" height="178" rx="10" fill="#f0fdfa" stroke="#0f766e" stroke-width="2"/>
 <g stroke="#0f766e" fill="none" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"><rect x="768" y="421" width="28" height="28" rx="2"/><rect x="863" y="421" width="28" height="28" rx="2"/><path d="M812 429h35m-8-8 8 8-8 8m8 10h-35m8-8-8 8 8 8"/></g>
-<text x="743" y="501" class="head">Transport</text>
-<text x="743" y="523" class="tiny" style="font-size:12.5px">Stateless WebSocket</text>
-<text x="743" y="540" class="tiny" style="font-size:12.5px">relay</text>
-<text x="743" y="562" class="tiny" style="font-size:12.5px;font-weight:700">neodse-transport</text>
+<text x="743" y="501" class="head">Agent listener</text>
+<text x="743" y="523" class="tiny" style="font-size:12.5px">Enrollment, control</text>
+<text x="743" y="540" class="tiny" style="font-size:12.5px">and content streams</text>
+<text x="743" y="562" class="tiny" style="font-size:12.5px;font-weight:700">neodse-server</text>
 
-<!-- WireGuard: dashed application flows are carried inside this full-height tunnel box. -->
-<rect id="wireguard-tunnel" x="940" y="91" width="245" height="557" rx="10" fill="url(#vpn)" stroke="#15803d" stroke-width="2"/>
+<!-- The dashed paths connect the two WSS clients to the controller agent listener. -->
+<rect id="agent-wss" x="940" y="91" width="245" height="557" rx="10" fill="url(#vpn)" stroke="#15803d" stroke-width="2"/>
 <path d="M1006 112l26 11v20c0 15-9 25-26 34-17-9-26-19-26-34v-20z" fill="#15803d"/>
 <path d="M1000 139v-5a6 6 0 0 1 12 0v5" fill="none" stroke="#ffffff" stroke-width="3"/><rect x="998" y="138" width="16" height="16" rx="2" fill="#ffffff"/><circle cx="1006" cy="144" r="1.5" fill="#15803d"/><path d="M1006 145v4" stroke="#15803d" stroke-width="2"/>
-<text x="1041" y="137" class="head g" style="font-size:16px">WireGuard</text>
-<text x="1041" y="158" class="head g" style="font-size:16px">tunnel</text>
+<text x="1041" y="137" class="head g" style="font-size:16px">WebSocket</text>
+<text x="1041" y="158" class="head g" style="font-size:16px">connections</text>
 <text x="1062.5" y="210" class="tiny g" text-anchor="middle">Encrypted connection</text>
 <text x="1062.5" y="232" class="tiny g" text-anchor="middle">between the two hosts</text>
-<!-- The solid arrow shows the initial WireGuard handshake between hosts. -->
+<!-- The solid arrow shows the initial WebSocket handshake between hosts. -->
 <path d="M1192 326H933" fill="none" stroke="#15803d" stroke-width="4" marker-end="url(#ag)"/>
-<text x="1062.5" y="315" class="label g" style="font-size:16px" text-anchor="middle">WireGuard UDP</text>
+<text x="1062.5" y="315" class="label g" style="font-size:16px" text-anchor="middle">TLS 1.3 / TCP</text>
 <text x="1062.5" y="351" class="tiny g" style="font-size:13px;font-weight:700" text-anchor="middle">Initial handshake from client</text>
-<text x="1062.5" y="392" class="tiny g" style="font-size:13px;font-weight:700" text-anchor="middle">Dashed arrows: VPN traffic</text>
+<text x="1062.5" y="392" class="tiny g" style="font-size:13px;font-weight:700" text-anchor="middle">Dashed arrows: WSS traffic</text>
 
 <!-- Agent device; Weston remains inside, wall display outside -->
 <rect x="1192" y="91" width="599" height="557" rx="10" fill="#ffffff" stroke="#c2410c" stroke-width="2"/>
@@ -173,8 +173,9 @@
 <text x="1748" y="197" class="label g" style="font-size:16px">HDMI-CEC control</text>
 <path d="M1360 543V576" fill="none" stroke="#7c3aed" stroke-width="6" marker-end="url(#ap)"/>
 <text x="1383" y="570" class="label p" style="font-size:15px">HTTP explicit proxy</text>
-<path d="M1212 609H752L717 584" fill="none" stroke="#7c3aed" stroke-width="6" stroke-dasharray="12 8" stroke-linejoin="round" marker-end="url(#ap)"/>
-<text x="1062.5" y="634" class="label p" style="font-size:15px" text-anchor="middle">Proxy traffic</text>
+<path d="M1212 609H877L850 574" fill="none" stroke="#7c3aed" stroke-width="6" stroke-dasharray="12 8" stroke-linejoin="round" marker-end="url(#ap)"/>
+<text x="1062.5" y="634" class="label p" style="font-size:15px" text-anchor="middle">Content WebSocket</text>
+<path d="M780 573L754 590H718" fill="none" stroke="#7c3aed" stroke-width="4" stroke-linejoin="round" marker-end="url(#ap)"/>
 <path d="M622 600V660" fill="none" stroke="#7c3aed" stroke-width="6" marker-end="url(#ap)"/>
 <text x="639" y="637" class="label p" style="font-size:15px">HTTP / HTTPS requests</text>
 <!-- Read-only JPEG return path over existing authenticated transport sessions. -->

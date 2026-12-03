@@ -11,6 +11,9 @@ import (
 	"crypto/x509"
 	"fmt"
 	"time"
+
+	"github.com/RealisLux/NeoDSE/internal/config"
+	"github.com/RealisLux/NeoDSE/internal/regularfile"
 )
 
 // certificateRenewalWarning is how long before expiry the controller starts
@@ -23,7 +26,16 @@ func prepareServerCertificate(certPath, keyPath, configPath string) (*tls.Certif
 	if certPath == "" || keyPath == "" {
 		return nil, fmt.Errorf("TLS certificate and key must be configured in %s", configPath)
 	}
-	certificate, err := tls.LoadX509KeyPair(certPath, keyPath)
+	certPEM, err := regularfile.Read(certPath, 1<<20, nil)
+	if err != nil {
+		return nil, fmt.Errorf("read configured TLS certificate: %w", err)
+	}
+	keyPEM, err := config.ReadPrivateFile(keyPath)
+	if err != nil {
+		return nil, fmt.Errorf("read configured TLS key: %w", err)
+	}
+	defer clear(keyPEM)
+	certificate, err := tls.X509KeyPair(certPEM, keyPEM)
 	if err != nil {
 		return nil, fmt.Errorf("load configured TLS certificate and key: %w", err)
 	}

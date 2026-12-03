@@ -8,7 +8,9 @@ package store
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -30,7 +32,7 @@ func TestStoppedDatabaseBackupRestoresAuthority(t *testing.T) {
 	t.Cleanup(func() { _ = database.Close() })
 	now := time.Now().UTC()
 	psk := strings.Repeat("ab", 32)
-	if err := database.PutAgent(ctx, "display", psk, "10.99.0.2", false, now); err != nil {
+	if err := database.PutAgent(ctx, "display", psk, false, now); err != nil {
 		t.Fatal(err)
 	}
 	account, token, err := database.CreateAccount(ctx, AccountInput{Name: "viewer", Roles: []string{"viewer"}, Agents: []string{"display"}}, false, now)
@@ -70,7 +72,7 @@ func TestStoppedDatabaseBackupRestoresAuthority(t *testing.T) {
 	if err != nil || auth.AccountID != account.ID || auth.AllAgents || len(auth.Agents) != 1 || auth.Agents[0] != "display" || len(auth.Roles) != 1 || auth.Roles[0] != "viewer" {
 		t.Fatalf("restored scope differs: %#v %v", auth, err)
 	}
-	if got, err := restored.AgentPSK(ctx, "display"); err != nil || got != psk {
+	if got, err := restored.AgentKey(ctx, "display"); err != nil || got != psk {
 		t.Fatal("agent credential was not restored")
 	}
 	state, err := restored.DesiredState(ctx, "display")
@@ -104,7 +106,7 @@ func TestAgentStateSurvivesDatabaseReopen(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Date(2026, 8, 28, 12, 0, 0, 0, time.UTC)
-	if err := store.PutAgent(ctx, "display-01", strings.Repeat("ab", 32), "10.99.0.2", false, now); err != nil {
+	if err := store.PutAgent(ctx, "display-01", strings.Repeat("ab", 32), false, now); err != nil {
 		t.Fatal(err)
 	}
 	initial, err := store.DesiredState(ctx, "display-01")
@@ -184,7 +186,7 @@ func TestAgentQueriesAndStatusProjection(t *testing.T) {
 	if err != nil || !exists {
 		t.Fatalf("AgentExists()=%t error=%v", exists, err)
 	}
-	psk, err := store.AgentPSK(ctx, "display-a")
+	psk, err := store.AgentKey(ctx, "display-a")
 	if err != nil || len(psk) != 64 {
 		t.Fatalf("AgentPSK() length=%d error=%v", len(psk), err)
 	}
@@ -222,25 +224,19 @@ func TestAgentLifecycleReturnsTypedErrors(t *testing.T) {
 	store := openTestStore(t)
 	ctx := context.Background()
 	putTestAgent(t, store, "display-01")
-	if err := store.PutAgent(ctx, "display-01", strings.Repeat("cd", 32), "10.99.0.2", false, time.Now()); !errors.Is(err, ErrConflict) {
+	if err := store.PutAgent(ctx, "display-01", strings.Repeat("cd", 32), false, time.Now()); !errors.Is(err, ErrConflict) {
 		t.Fatalf("duplicate agent error = %v, want conflict", err)
 	}
-	if address, err := store.AgentTunnelAddress(ctx, "display-01"); err != nil || address != "10.99.0.2" {
-		t.Fatalf("enrolled tunnel address=%q error=%v", address, err)
-	}
-	if err := store.PutAgent(ctx, "display-01", strings.Repeat("cd", 32), "10.99.0.7", true, time.Now()); err != nil {
+	if err := store.PutAgent(ctx, "display-01", strings.Repeat("cd", 32), true, time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	if psk, err := store.AgentPSK(ctx, "display-01"); err != nil || psk != strings.Repeat("cd", 32) {
+	if psk, err := store.AgentKey(ctx, "display-01"); err != nil || psk != strings.Repeat("cd", 32) {
 		t.Fatalf("rotated agent PSK=%q error=%v", psk, err)
 	}
-	if address, err := store.AgentTunnelAddress(ctx, "display-01"); err != nil || address != "10.99.0.7" {
-		t.Fatalf("re-enrolled tunnel address=%q error=%v", address, err)
+	if err := store.PutAgent(ctx, "display-02", strings.Repeat("cd", 32), false, time.Now()); err == nil {
+		t.Fatal("duplicate public key was enrolled")
 	}
-	if err := store.PutAgent(ctx, "display-02", strings.Repeat("cd", 32), "", false, time.Now()); err == nil {
-		t.Fatal("agent without a tunnel address was enrolled")
-	}
-	if _, err := store.AgentTunnelAddress(ctx, "missing"); !errors.Is(err, ErrNotFound) {
+	if _, err := store.AgentKey(ctx, "missing"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("missing agent address error = %v, want not found", err)
 	}
 	if err := store.RemoveAgent(ctx, "missing"); !errors.Is(err, ErrNotFound) {
@@ -277,10 +273,10 @@ func TestReplacementConnectionsRetainSQLiteSecurityPragmas(t *testing.T) {
 	putTestAgent(t, db, "display-01")
 	ctx := context.Background()
 	for _, key := range []string{strings.Repeat("ab", 32), strings.Repeat("cd", 32)} {
-		if err := db.PutAgent(ctx, "display-01", key, "10.99.0.2", true, time.Now()); err != nil {
+		if err := db.PutAgent(ctx, "display-01", key, true, time.Now()); err != nil {
 			t.Fatal(err)
 		}
-		if actual, err := db.AgentPSK(ctx, "display-01"); err != nil || actual != key {
+		if actual, err := db.AgentKey(ctx, "display-01"); err != nil || actual != key {
 			t.Fatalf("prepared credential lookup on replacement connection failed: %v", err)
 		}
 	}
@@ -332,7 +328,7 @@ func TestClosedStoreReturnsUnavailable(t *testing.T) {
 	if err := store.Ping(context.Background()); !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("closed store ping error = %v, want unavailable", err)
 	}
-	if _, err := store.AgentPSK(context.Background(), "display-01"); !errors.Is(err, ErrUnavailable) {
+	if _, err := store.AgentKey(context.Background(), "display-01"); !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("closed store query error = %v, want unavailable", err)
 	}
 	if _, err := store.AgentExists(context.Background(), "display-01"); !errors.Is(err, ErrUnavailable) {
@@ -357,7 +353,81 @@ func openTestStore(t *testing.T) *Store {
 // putTestAgent provisions one deterministic agent for dependent store tests.
 func putTestAgent(t *testing.T, store *Store, agentID string) {
 	t.Helper()
-	if err := store.PutAgent(context.Background(), agentID, strings.Repeat("ab", 32), "10.99.0.2", false, time.Date(2026, 8, 28, 12, 0, 0, 0, time.UTC)); err != nil {
+	if err := store.PutAgent(context.Background(), agentID, fmt.Sprintf("%x", sha256.Sum256([]byte(agentID))), false, time.Date(2026, 8, 28, 12, 0, 0, 0, time.UTC)); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// TestEnrollmentInvitationLifecycle exercises concurrent consumption and revocation in plaintext storage.
+func TestEnrollmentInvitationLifecycle(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "controller.db")
+	db, err := CreatePlaintext(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	now := time.Now()
+	expires := now.Add(time.Minute)
+	first, second := strings.Repeat("1a", 32), strings.Repeat("2b", 32)
+	key, rotated := strings.Repeat("3c", 32), strings.Repeat("4d", 32)
+	if err = db.Invite(ctx, "display", first, false, expires); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.Invite(ctx, "display", second, false, expires); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		id, token string
+		at        time.Time
+	}{{"display", first, now}, {"other", second, now}, {"display", second, expires}} {
+		if err = db.Redeem(ctx, tc.id, tc.token, key, tc.at); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("invalid redemption: %v", err)
+		}
+	}
+	results := make(chan error, 2)
+	for range 2 {
+		go func() { results <- db.Redeem(ctx, "display", second, key, now) }()
+	}
+	a, b := <-results, <-results
+	if !((a == nil && errors.Is(b, ErrNotFound)) || (b == nil && errors.Is(a, ErrNotFound))) {
+		t.Fatalf("concurrent redemption: %v, %v", a, b)
+	}
+	if err = db.Invite(ctx, "display", first, false, expires); !errors.Is(err, ErrConflict) {
+		t.Fatalf("replacement without authorization: %v", err)
+	}
+	if err = db.Invite(ctx, "display", first, true, expires); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.Redeem(ctx, "display", first, key, now); !errors.Is(err, ErrConflict) {
+		t.Fatalf("rotation to old key: %v", err)
+	}
+	if err = db.Redeem(ctx, "display", first, rotated, now); err != nil {
+		t.Fatal(err)
+	}
+	if current, err := db.AgentKey(ctx, "display"); err != nil || current != rotated {
+		t.Fatalf("rotated key: %v", err)
+	}
+	if err = db.Invite(ctx, "pending", second, false, expires); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.RemoveAgent(ctx, "pending"); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.Redeem(ctx, "pending", second, key, now); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("redeemed revoked invitation: %v", err)
+	}
+	files, err := filepath.Glob(path + "*")
+	if err != nil || len(files) == 0 {
+		t.Fatal("missing database files")
+	}
+	for _, f := range files {
+		data, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bytes.Contains(data, []byte(first)) || bytes.Contains(data, []byte(second)) {
+			t.Fatalf("recoverable invitation in %s", filepath.Base(f))
+		}
 	}
 }

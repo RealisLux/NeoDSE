@@ -7,7 +7,6 @@ package server
 
 import (
 	"context"
-	"crypto/sha256"
 	"log"
 	"sync"
 	"time"
@@ -49,6 +48,9 @@ type Server struct {
 
 // newServer applies runtime defaults and allocates all volatile controller state.
 func newServer(serverConfig Config, version string) *Server {
+	if serverConfig.Server.ContentProxy == "" {
+		serverConfig.Server.ContentProxy = "127.0.0.1:3128"
+	}
 	if serverConfig.Server.EventRetentionDays == 0 {
 		serverConfig.Server.EventRetentionDays = 30
 	}
@@ -75,7 +77,8 @@ type agentSession struct {
 	receiveMu    sync.Mutex // serializes inbound effects and lastReceived
 	id           string
 	connectionID string
-	credential   [sha256.Size]byte
+	credential   string
+	done         chan struct{}
 	keys         map[keyderivation.Purpose][]byte
 	nextSend     uint64
 	lastReceived uint64

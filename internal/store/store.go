@@ -244,6 +244,15 @@ func migrate(ctx context.Context, db *sql.DB) error {
 	if err != nil {
 		return err
 	}
+	if version > 0 {
+		var legacy bool
+		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM pragma_table_info('agent_credentials') WHERE name='psk')").Scan(&legacy); err != nil {
+			return err
+		}
+		if legacy {
+			return errors.New("legacy WireGuard database requires a separate fresh installation")
+		}
+	}
 	entries, err := migrationFiles.ReadDir("migrations")
 	if err != nil {
 		return fmt.Errorf("read embedded migrations: %w", err)

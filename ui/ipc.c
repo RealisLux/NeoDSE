@@ -45,9 +45,8 @@ static const struct
     [UPDATE_PLAYLIST] = { "playlist", { "urls", "interval", "start_at" } },
     [UPDATE_PROXY_CONFIG] = { "proxy_config", { "url" } },
     [UPDATE_PROXY_AUTH] = { "proxy_auth", { "agent_id", "token" } },
-    [UPDATE_STATUS] = { "status",
-        { "agent_name", "friendly_name", "agent_ip", "tunnel_ip", "stage", "severity",
-            "message" } },
+    [UPDATE_STATUS]
+    = { "status", { "agent_name", "friendly_name", "agent_ip", "stage", "severity", "message" } },
     [UPDATE_BANNER] = { "banner", { "message", "severity", "duration_seconds" } },
     [UPDATE_BORDER] = { "border", { "severity", "duration_seconds" } },
     [UPDATE_RELOAD] = { .name = "reload" },
@@ -161,8 +160,8 @@ static void apply_message_now(Message* m)
         webview_set_proxy_auth(m->fields[0], m->fields[1]);
         break;
     case UPDATE_STATUS:
-        webview_set_default_status(m->fields[0], m->fields[1], m->fields[2], m->fields[3],
-            m->fields[4], m->fields[5], m->fields[6]);
+        webview_set_default_status(
+            m->fields[0], m->fields[1], m->fields[2], m->fields[3], m->fields[4], m->fields[5]);
         break;
     case UPDATE_BANNER:
         webview_show_banner(m->fields[0], m->fields[1], m->duration_seconds);
@@ -300,7 +299,6 @@ static gboolean read_status(JsonObject* obj, Message* m)
         status_string(obj, "agent_name", "", STATUS_FIELD_MAX),
         status_string(obj, "friendly_name", "", STATUS_FIELD_MAX),
         status_string(obj, "agent_ip", "", STATUS_FIELD_MAX),
-        status_string(obj, "tunnel_ip", "", STATUS_FIELD_MAX),
         status_string(obj, "stage", DEFAULT_STATUS_STAGE, STATUS_FIELD_MAX),
         severity,
         status_string(obj, "message", DEFAULT_STATUS_MESSAGE, STATUS_MESSAGE_MAX),

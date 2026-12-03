@@ -151,8 +151,8 @@ build_package() {
         binaries=(build/neodse-agent build/neodse-vnc-auth)
     else
         manifest="packaging/nfpm-server-${PACKAGE_FORMAT}.yaml"
-        targets=(server transport proxy)
-        binaries=(build/neodse-server build/neodse-transport build/neodse-proxy)
+        targets=(server proxy)
+        binaries=(build/neodse-server build/neodse-proxy)
         if [[ "$PACKAGE_FORMAT" == rpm ]]; then
             targets+=(selinux-policy)
         fi

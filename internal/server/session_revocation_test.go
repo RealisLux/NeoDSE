@@ -7,7 +7,6 @@ package server
 
 import (
 	"context"
-	"crypto/sha256"
 	"errors"
 	"strings"
 	"testing"
@@ -53,7 +52,7 @@ func TestCancelledCredentialLookupDoesNotRevokeSession(t *testing.T) {
 				var err error
 				switch change {
 				case "rotated":
-					err = s.store.PutAgent(context.Background(), "display", strings.Repeat("cd", 32), "10.99.0.2", true, time.Now())
+					err = s.store.PutAgent(context.Background(), "display", strings.Repeat("cd", 32), true, time.Now())
 				case "deleted":
 					err = s.store.RemoveAgent(context.Background(), "display")
 				}
@@ -124,7 +123,7 @@ func TestRotatedCredentialRejectsEstablishedSession(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer maintenance.Close()
-			if err := maintenance.PutAgent(ctx, id, strings.Repeat("cd", 32), "10.99.0.2", true, now); err != nil {
+			if err := maintenance.PutAgent(ctx, id, strings.Repeat("cd", 32), true, now); err != nil {
 				t.Fatal(err)
 			}
 			sent := 0
@@ -133,7 +132,7 @@ func TestRotatedCredentialRejectsEstablishedSession(t *testing.T) {
 			case "status":
 				status.Hostname = "after-rotation"
 				status.Signature, _ = protocol.SignStatus(status, old.keys[keyderivation.TransportStatus])
-				s.handleAgentFrame(id, "", mustJSON(t, protocol.Frame{Type: "status", Payload: mustJSON(t, status)}))
+				s.receiveDirect(id, mustJSON(t, protocol.Frame{Type: "status", Payload: mustJSON(t, status)}))
 				statuses, err := s.store.AgentStatuses(ctx)
 				if err != nil || statuses[0].Hostname != "before" {
 					t.Fatal("old session persisted status after rotation")
@@ -199,7 +198,7 @@ func TestFreshHandshakeUsesRotatedCredential(t *testing.T) {
 	const id = "display"
 	s := testServerWithAgents(t, Config{}, map[string]string{id: ""})
 	newPSK := strings.Repeat("cd", keyderivation.PSKBytes)
-	if err := s.store.PutAgent(context.Background(), id, newPSK, "10.99.0.2", true, time.Now()); err != nil {
+	if err := s.store.PutAgent(context.Background(), id, newPSK, true, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	psk, _ := keyderivation.ParsePSK(newPSK)
@@ -209,9 +208,11 @@ func TestFreshHandshakeUsesRotatedCredential(t *testing.T) {
 	s.agentConnected(id)
 	var sent []string
 	s.sendOverride = func(_ string, frame protocol.Frame) error { sent = append(sent, frame.Type); return nil }
-	s.handleAgentFrame(id, "", mustJSON(t, protocol.Frame{Type: "hello", Payload: mustJSON(t, hello)}))
+	if err := s.handleHello(id, "", mustJSON(t, hello), psk, key, newPSK); err != nil {
+		t.Fatal(err)
+	}
 	current := s.sessionFor(id)
-	if current == nil || current.credential != sha256.Sum256(psk) {
+	if current == nil || current.credential != newPSK {
 		t.Fatal("new credential did not establish authority")
 	}
 	if len(sent) < 2 || sent[0] != "welcome" || sent[1] != "desired_state" {
@@ -232,9 +233,9 @@ func TestRotationDuringWelcomeCannotPublishSession(t *testing.T) {
 		if frame.Type != "welcome" {
 			t.Fatal("revoked handshake published agent content")
 		}
-		return s.store.PutAgent(context.Background(), id, strings.Repeat("cd", 32), "10.99.0.2", true, time.Now())
+		return s.store.PutAgent(context.Background(), id, strings.Repeat("cd", 32), true, time.Now())
 	}
-	if err := s.handleHello(id, "", mustJSON(t, hello), psk, key); err == nil {
+	if err := s.handleHello(id, "", mustJSON(t, hello), psk, key, enrolledKey(t, s, id)); err == nil {
 		t.Fatal("handshake survived rotation during welcome")
 	}
 	if s.sessionFor(id) != nil {

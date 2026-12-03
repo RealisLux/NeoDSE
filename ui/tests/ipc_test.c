@@ -66,12 +66,10 @@ gboolean webview_is_ready_for_remote_content(void) { return remote_content_ready
 
 /* webview_set_default_status records validated status dispatches. */
 void webview_set_default_status(const char* agent_name, const char* friendly_name,
-    const char* agent_ip, const char* tunnel_ip, const char* stage, const char* severity,
-    const char* message)
+    const char* agent_ip, const char* stage, const char* severity, const char* message)
 {
     (void)agent_name;
     (void)agent_ip;
-    (void)tunnel_ip;
     status_calls++;
     g_free(last_value);
     g_free(last_stage);
@@ -464,7 +462,7 @@ static void test_update_shutdown(void)
 /* test_update_allocation_failures rejects incomplete copies before queuing work. */
 static void test_update_allocation_failures(void)
 {
-    const int allocations[] = { 2, 3, 8, 3, 2 }; /* Message plus its string arguments. */
+    const int allocations[] = { 2, 3, 7, 3, 2 }; /* Message plus its string arguments. */
     G_STATIC_ASSERT(G_N_ELEMENTS(allocations) == G_N_ELEMENTS(update_messages));
     int before = update_calls();
     for (guint i = 0; i < G_N_ELEMENTS(update_messages); i++)

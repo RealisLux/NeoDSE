@@ -1,6 +1,6 @@
 [Unit]
 Description=NeoDSE Proxy
-After=wg-quick@neodse.service neodse-server.service
+After=neodse-server.service
 
 [Service]
 User=neodse-proxy
@@ -24,7 +24,7 @@ RestrictNamespaces=true
 RestrictSUIDSGID=true
 RemoveIPC=true
 ProtectSystem=strict
-RestrictAddressFamilies=AF_INET AF_UNIX AF_NETLINK
+RestrictAddressFamilies=AF_INET AF_UNIX
 CapabilityBoundingSet=
 LockPersonality=true
 MemoryDenyWriteExecute=true

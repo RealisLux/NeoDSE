@@ -28,8 +28,7 @@ gboolean webview_is_ready_for_remote_content(void);
 
 /* Updates device information, connection status and waiting-screen text. */
 void webview_set_default_status(const char* agent_name, const char* friendly_name,
-    const char* agent_ip, const char* tunnel_ip, const char* stage, const char* severity,
-    const char* message);
+    const char* agent_ip, const char* stage, const char* severity, const char* message);
 
 /* Shows a transient overlay; the caller must run on the GTK main thread. */
 void webview_show_banner(const char* message, const char* severity, guint duration_seconds);

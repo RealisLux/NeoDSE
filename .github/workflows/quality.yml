@@ -155,7 +155,7 @@ jobs:
           make verify-native VERSION=1.0.0-ci CC=${{ matrix.compiler }}
           sudo install -m 0755 \
             build/neodse-agent build/neodse-proxy build/neodse-server \
-            build/neodse-transport build/neodse-ui /usr/bin/
+            build/neodse-ui /usr/bin/
           sudo install -D -m 0755 scripts/neodse-weston-config.sh /usr/lib/neodse/neodse-weston-config
           sudo install -D -m 0755 scripts/neodse-drm-connected.sh /usr/lib/neodse/neodse-drm-connected
           sudo install -D -m 0755 scripts/neodse-session-environment.sh /usr/lib/neodse/neodse-session-environment
@@ -179,8 +179,8 @@ jobs:
             build/neodse-ui build/sanitized/neodse-ui-sanitize
       - name: Stock Weston VNC and PAM integration
         run: make verify-weston-vnc WESTON_TEST_RUNNER=sudo
-      - name: WireGuard socket confinement
-        run: make verify-wireguard-sockets WIREGUARD_TEST_RUNNER=sudo
+      - name: Direct WSS enrollment and control
+        run: go test -race ./internal/server -run TestRealAgentIntegration
       - name: Dashboard browser acceptance
         run: make verify-dashboard-browser
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

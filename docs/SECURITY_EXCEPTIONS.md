@@ -11,6 +11,10 @@ advisory scope changes.
 
 ## Active exceptions
 
+### EXC-SHARED-CONFIG-DIRECTORY
+
+Controller bootstrap creates a missing configuration directory with mode `0711` so the controller and proxy service accounts can traverse it. Each service reads its own root-owned `0640` configuration. The controller certificate is public and the private key is readable only by root and the controller group. This exception covers gosec `G301` in `internal/server/bootstrap.go`. The certificate replacement tests check key and certificate modes.
+
 ### EXC-VNC-AUTH-SOCKET-GROUP
 
 - Rule: gosec `G302`
@@ -50,7 +54,7 @@ advisory scope changes.
 
 - Rule: gosec `G204`
 - Scope: `internal/provisioning/system.go`, `Run`
-- Rationale: the executable path comes only from a four-entry in-process allowlist of absolute paths; unknown names are rejected before process creation.
+- Rationale: the executable path comes only from a two-entry in-process allowlist of absolute paths; unknown names are rejected before process creation.
 - Regression evidence: `TestRunRejectsUnlistedExecutable`; provisioning parsers validate every value before it becomes an argument.
 
 ### EXC-PROXY-AUTHORIZED-DIAL

@@ -50,9 +50,6 @@ func Run(ctx context.Context, args []string, buildVersion string) error {
 	if err != nil {
 		return fmt.Errorf("configuration: %w", err)
 	}
-	if err := config.VerifyPlaintextLink(loaded.Proxy.Listen, loaded.Proxy.WireGuardInterface, true); err != nil {
-		return err
-	}
 	proxy, err := newConfiguredProxy(loaded, options)
 	if err != nil {
 		return err
@@ -189,7 +186,7 @@ func (p *Proxy) serve(ctx context.Context, version string) error {
 		ReadTimeout: 30 * time.Second, WriteTimeout: 5 * time.Minute, IdleTimeout: 120 * time.Second,
 		MaxHeaderBytes: 32 << 10, ErrorLog: log.Default(),
 	}
-	listenerConfig := net.ListenConfig{Control: config.PlaintextSocketControl(p.config.Proxy.WireGuardInterface)}
+	listenerConfig := net.ListenConfig{}
 	listener, err := listenerConfig.Listen(ctx, "tcp4", p.config.Proxy.Listen)
 	if err != nil {
 		return fmt.Errorf("proxy listen: %w", err)
@@ -197,12 +194,6 @@ func (p *Proxy) serve(ctx context.Context, version string) error {
 	defer listener.Close()
 	serveErrors := make(chan error, 1)
 	go func() { serveErrors <- server.Serve(admission.Wrap(listener)) }()
-	watchContext, stopWatch := context.WithCancel(ctx)
-	defer stopWatch()
-	linkErrors := make(chan error, 1)
-	go func() {
-		linkErrors <- config.WatchPlaintextListener(watchContext, listener, p.config.Proxy.WireGuardInterface)
-	}()
 	var runErr error
 	select {
 	case <-ctx.Done():
@@ -210,7 +201,7 @@ func (p *Proxy) serve(ctx context.Context, version string) error {
 		if err != nil && !errors.Is(err, http.ErrServerClosed) {
 			runErr = fmt.Errorf("proxy server stopped: %w", err)
 		}
-	case runErr = <-linkErrors:
+
 	}
 	p.stopLeases()
 	shutdownContext, cancel := context.WithTimeout(context.Background(), 15*time.Second)

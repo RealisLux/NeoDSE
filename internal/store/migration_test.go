@@ -9,6 +9,7 @@ import (
 	"database/sql"
 	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -79,7 +80,7 @@ func TestTimestampMigration(t *testing.T) {
 	_, err := legacy.Exec(`
 		CREATE TEMP VIEW clock AS SELECT '2026-11-01T00:00:00Z' whole,
 			'2026-11-01T00:00:00.1Z' tenth, '2026-10-31T22:00:00.000000001-02:00' precise;
-		INSERT INTO agent_credentials SELECT 'tv',hex(zeroblob(32)),'10.0.0.2',whole,tenth FROM clock;
+		INSERT INTO agent_credentials SELECT 'tv',hex(zeroblob(32)),whole,tenth FROM clock;
 		INSERT INTO desired_states(agent_id,generation,revision,content_mode,updated_at)
 			SELECT 'tv',hex(zeroblob(16)),1,'default',precise FROM clock;
 		INSERT INTO service_accounts(id,name,token_id,token_hash,created_at,updated_at,expires_at,last_used_at)
@@ -153,5 +154,25 @@ func TestTimestampMigration(t *testing.T) {
 		if err := upgraded.Close(); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+// TestLegacyAgentSecretsRequireFreshInstallation protects existing controller authority.
+func TestLegacyAgentSecretsRequireFreshInstallation(t *testing.T) {
+	path, db := legacyDatabase(t, 0)
+	if _, err := db.Exec(`INSERT INTO schema_migrations VALUES(1,'2026-11-01T00:00:00Z'),(2,'2026-11-01T00:00:00Z'),(3,'2026-11-01T00:00:00Z');
+ CREATE TABLE agent_credentials(agent_id TEXT PRIMARY KEY,psk TEXT NOT NULL,tunnel_address TEXT NOT NULL);
+ INSERT INTO agent_credentials VALUES('display','legacy-test-value','10.0.0.2')`); err != nil {
+		t.Fatal(err)
+	}
+	if opened, err := Open(t.Context(), path, testKey); err == nil {
+		opened.Close()
+		t.Fatal("opened a legacy authority database")
+	} else if !strings.Contains(err.Error(), "fresh installation") {
+		t.Fatal(err)
+	}
+	var value string
+	if err := db.QueryRow("SELECT psk FROM agent_credentials WHERE agent_id='display'").Scan(&value); err != nil || value != "legacy-test-value" {
+		t.Fatalf("legacy authority changed: %v", err)
 	}
 }

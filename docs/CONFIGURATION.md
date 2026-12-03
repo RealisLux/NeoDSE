@@ -16,13 +16,13 @@ files, unexpected ownership and excessive permissions.
 | --- | --- |
 | `/etc/neodse/server.yaml` | `root:neodse-server` `0640` |
 | `/etc/neodse/proxy.yaml` | `root:neodse-proxy` `0640` |
-| `/etc/neodse/transport.yaml` | `root:neodse-transport` `0640` |
 | `/etc/neodse/server.crt` | `root:root` `0644` |
 | `/etc/neodse/server.key` | `root:neodse-server` `0640` |
 | `/var/lib/neodse/controller.db`, its `.keyslot` (when encrypted) and SQLite sidecars | `neodse-server:neodse-server` `0600` |
-| `/etc/neodse/agent.yaml` | `neodse-agent:neodse-agent` `0600` |
+| `/etc/neodse/agent.yaml` | `root:neodse-agent` `0640` |
 | `/etc/neodse/display.env` | `root:root` `0600` |
-| WireGuard configuration | `root:root` `0600` |
+| `/etc/neodse/agent.crt` | `root:root` `0644` |
+| `/etc/neodse/agent.key` | `root:neodse-agent` `0640` |
 
 For a custom path, pass `--config` and override the packaged systemd unit's explicit
 default path. Give the service the required filesystem permissions and access.
@@ -30,25 +30,22 @@ default path. Give the service the required filesystem permissions and access.
 Edit each file on its service's host, preserve ownership and modes, then restart
 the service and check its journal. Keep secrets out of issue reports and examples.
 
-Application PSKs are exactly 64 hexadecimal characters. Paste generated keys
-unchanged; surrounding whitespace is rejected even inside quotes.
+The shared controller-to-proxy key is 64 hexadecimal characters. Bootstrap writes it to both service configuration files.
 
 ## Agent
 
-Field names include their YAML mapping prefix. Required fields must be present
-after enrollment, which supplies the credentials and peer addresses missing from
-the bootstrap configuration.
+Enrollment generates the agent configuration and device identity. Field names below include their YAML mapping prefix.
 
 | Field | Value or behavior |
 | --- | --- |
 | `agent.id` | Required. 1–32 ASCII letters, digits, `_` or `-`, starting with a letter or digit. `broadcast` is reserved for fleet API routes. |
 | `agent.friendly_name` | Optional trimmed UTF-8 label, at most 32 characters, with no NUL. Shown on the waiting screen and over playlist content unless hidden by the UI settings. |
-| `agent.psk` | Required after enrollment. A 256-bit key encoded as 64 hexadecimal characters. |
-| `agent.wireguard_interface` | Required WireGuard interface name. |
+| `agent.tls_cert` | Absolute path to the PEM device certificate. Enrollment creates `/etc/neodse/agent.crt` with the packaged configuration. |
+| `agent.tls_key` | Absolute path to the matching PEM private key, normally `/etc/neodse/agent.key`. |
+| `agent.ca_file`, `agent.pinned_certificate` | Optional CA path or explicitly accepted certificate for this endpoint. |
 | `agent.ui_socket` | Defaults to `/run/neodse/ui.sock`. Absolute normalized path shorter than 108 bytes. The packaged renderer requires a filename directly below `/run/neodse`; set `NEODSE_UI_SOCKET` in `/etc/neodse/display.env` to the same path for a custom filename. |
 | `agent.log_level` | `info` (default), `verbose` or `debug`. |
-| `transport.url` | Required `ws://` URL with a literal private or loopback IPv4 address and an explicit port. No credentials, query or fragment; path is empty or `/`. Non-loopback traffic must use WireGuard. |
-| `proxy.url` | Required `http://` URL with an explicit port and the same IPv4 address as `transport.url`. No credentials, query or fragment; path is empty or `/`. |
+| `transport.url` | Advertised WSS origin with an explicit TCP port. |
 | `sound.info`, `sound.warning`, `sound.critical` | Absolute normalized paths to local audio files. An empty value disables that profile. |
 | `serial.enabled` | Enables the serial adapter; disabled in bootstrap configuration. |
 | `serial.port` | Absolute device path when enabled. Bootstrap uses `/dev/ttyUSB0` as an example. |
@@ -265,7 +262,7 @@ the defaults below.
 | `NEODSE_UI_STATUS_LOGO` | `show` | Static colored N indicating connection health during playlist playback |
 | `NEODSE_UI_FRIENDLY_NAME` | `show` | Display-name overlay when `agent.friendly_name` is configured |
 | `NEODSE_UI_CLOCK` | `show` | Current device-local time in 24-hour `HH:MM:SS` format |
-| `NEODSE_UI_DEVICE_INFO` | `hide` | Agent name and LAN/VPN addresses on the waiting screen |
+| `NEODSE_UI_DEVICE_INFO` | `hide` | Agent name and LAN address on the waiting screen |
 | `NEODSE_UI_STATUS_MESSAGE` | `hide` | Latest status message below the waiting-screen logo |
 | `NEODSE_UI_WAITING_OVERLAYS` | `hide` | Allow banners, screen borders, display name and clock on the waiting screen; individual visibility settings still apply. Playlist overlays are unaffected |
 
@@ -281,52 +278,18 @@ failed pages must recover or be replaced.
 
 ## Server and transport
 
-Listeners require a literal loopback or private IPv4 address and a numeric port
-from 1 to 65535. Wildcards, DNS names, public addresses, IPv6 and port zero are
-rejected. Non-loopback plaintext links must name a WireGuard interface; startup
-checks its type, listener address and effective route. Transport and proxy
-listeners stay bound to that interface. If it is removed or recreated, for
-example by `systemctl restart wg-quick@neodse`, the affected service exits within
-a few seconds and systemd restarts it on the new interface.
-
 | Field | Value or behavior |
 | --- | --- |
-| `server.wireguard_interface` | WireGuard interface for the controller's plaintext transport link. |
-| `server.listen` | Required HTTPS API listener. Bootstrap uses `127.0.0.1:8443`. A non-loopback address also retains a listener on `127.0.0.1` at the same port. |
-| `server.tls_cert`, `server.tls_key` | Required absolute normalized certificate and private-key paths. |
-| `server.database` | Absolute normalized path, defaults to `/var/lib/neodse/controller.db`. An encrypted database has a keyslot at the same path with `.keyslot` appended. |
-| `server.plaintext_database` | Defaults to `false` (encrypted). Bootstrap sets this to `true` only with `--plaintext-database`. It selects the on-disk format for opening the database. Editing it cannot convert an existing database. |
-| `server.transport_url` | Required private or loopback `ws://` URL with an explicit port. Agent provisioning gives displays this port at the controller's tunnel address. |
-| `server.transport_psk` | Required 64-character hexadecimal key, matching `transport.controller_psk`. |
-| `server.proxy_internal_psk` | Required 64-character hexadecimal key, matching `proxy.internal_psk`. |
-| `server.event_retention_days` | 1–3650 days; omitted or `0` selects the 30-day default. |
-| `server.log_level` | `info` (default), `verbose` or `debug`. |
-| `transport.wireguard_interface` | WireGuard interface for a non-loopback listener. |
-| `transport.listen` | Required WebSocket listener; bootstrap uses the controller's tunnel IP on port 8081. |
-| `transport.controller_psk` | Required key matching `server.transport_psk`. |
-| `transport.log_level` | `info` (default), `verbose` or `debug`. |
-
-The services also limit accepted TCP sockets before HTTP parsing or TLS
-handshakes. The transport admits 8,224 sockets in total and four per non-loopback
-source address. The HTTPS API has separate budgets: 512 management sockets,
-at most 256 per source, and 2,048 loopback sockets for local callers such as the
-proxy. Management clients cannot consume the loopback budget. Loopback skips
-per-source limits because it carries multiple agents, but still counts toward
-its total limit. These fixed API limits do not increase with proxy settings.
-
-Idle connections and upgraded WebSocket or CONNECT connections remain counted
-until their sockets close. Excess connections close before a protocol response;
-the service logs `TCP connection rejected` at most every 30 seconds per budget,
-with limits and a suppressed count, without client addresses or credentials.
-
-Keep the proxy backend on loopback unless the port or deployment layout changes.
-
-The database holds agent PSKs and service-account token hashes. With encryption
-enabled, the controller opens it only after [unlocking](OPERATIONS.md#unlocking-the-controller).
-Database paths must not contain symbolic links. Keep the state directory's
-ancestors root-owned and not writable by service accounts or other users, as
-with the packaged `/var/lib/neodse` directory under `/var/lib`.
-Change shared internal PSKs on both services during a maintenance window.
+| `server.listen` | Private management listener, normally `127.0.0.1:8443`. |
+| `server.agent_listen` | IP and TCP port for direct device WebSockets, normally `0.0.0.0:9443`. |
+| `server.agent_url` | WSS origin advertised to installers. Include this hostname or IP in the certificate SAN. |
+| `server.content_proxy` | Fixed loopback upstream for authenticated content streams, default `127.0.0.1:3128`. Match `proxy.listen`. |
+| `server.tls_cert`, `server.tls_key` | Absolute paths to the certificate chain and private key for both listeners. |
+| `server.database` | SQLite path, default `/var/lib/neodse/controller.db`. |
+| `server.plaintext_database` | Defaults to true. Bootstrap with `--encrypt-database` to create an encrypted database and keyslot. Changing the setting does not convert an existing database. |
+| `server.proxy_internal_psk` | Local service credential matching `proxy.internal_psk`. |
+| `server.event_retention_days` | Event retention from 1 to 3650 days, default 30. |
+| `server.log_level` | `info`, `verbose` or `debug`. |
 
 ### LAN API access
 
@@ -367,7 +330,7 @@ LAN interface.
    organizational CA, install the matching pair at `server.tls_cert` and
    `server.tls_key`, then restart both services. Include the LAN IP, `127.0.0.1`
    for the proxy and any user-facing DNS names; `proxy.tls_ca` or system trust
-   must validate it. The renewal command adds an IP, not a DNS name.
+   must validate it. The renewal command includes the hostname from `server.agent_url`. Displays with a pinned certificate require local verification after replacement.
 
    With encryption enabled, the controller starts locked after either procedure. Run
    `sudo neodse-server unlock` before verifying access; see
@@ -410,8 +373,7 @@ associated firewall rule.
 
 | Field | Value or behavior |
 | --- | --- |
-| `proxy.wireguard_interface` | WireGuard interface for a non-loopback plaintext listener. |
-| `proxy.listen` | Required private or loopback IPv4 listener; bootstrap uses the controller's tunnel IP on port 3128. Agent provisioning reads this port from `/etc/neodse/proxy.yaml` (`--proxy-config`). |
+| `proxy.listen` | Loopback IPv4 address and TCP port, default `127.0.0.1:3128`. |
 | `proxy.backend_url` | Required HTTPS controller URL. Port defaults to 443; an explicit port must be 1–65535. |
 | `proxy.internal_psk` | Required 64-character hexadecimal key matching `server.proxy_internal_psk`. |
 | `proxy.tls_ca` | Optional absolute normalized CA certificate path, added to system trust. Keep the generated value for the bootstrap certificate. |
@@ -469,7 +431,7 @@ these interactions is unsupported.
 Secure WebSocket (`wss://`) content uses HTTPS CONNECT. Authorize a separate
 WebSocket endpoint as `https://host:port` in `proxy_allow`, never as a `wss://`
 playlist or allowlist URL. Plain `ws://` content upgrades are unsupported; this
-does not affect NeoDSE's agent/controller `ws://` transport over WireGuard.
+does not affect NeoDSE's agent/controller WSS connection.
 
 Test each application on a display before rollout. It must reconnect after dropped
 connections: the relay and proxy close a connection that has carried no data in

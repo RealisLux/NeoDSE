@@ -93,7 +93,7 @@ On an isolated Linux test host with the prerequisites above:
 ```bash
 make verify-dashboard-browser
 make verify-weston-vnc
-make verify-wireguard-sockets WIREGUARD_TEST_RUNNER=sudo
+go test -race ./internal/server -run TestRealAgentIntegration
 make integration INTEGRATION_RACE=true INTEGRATION_DURATION=10m INTEGRATION_TIMEOUT=15m
 CGO_ENABLED=0 make integration INTEGRATION_RACE=false INTEGRATION_DURATION=10m \
   INTEGRATION_TIMEOUT=15m BUILD_DIR=build/fleet-production
@@ -109,19 +109,12 @@ unprivileged namespaces are restricted, use
 `make verify-weston-vnc WESTON_TEST_RUNNER=sudo`. Never invoke its internal
 `--isolated` entry point directly. Test physical DRM mirroring separately.
 
-The WireGuard check tests listener/connection binding, alternate routes and
-interface removal. It creates a private network namespace as root, then runs
-socket operations as an unprivileged user with no capabilities. Normal services
-need no added capabilities. Do not invoke the runner's internal `--isolated`
-entry point directly.
-
 The fleet has 100 simulated displays, including one slow peer. It disconnects
-agents every five cycles, rotates credentials every 18 and replaces the controller
-link every 24 after cycle zero. Connection-close logs at those points are expected;
+agents every five cycles, rotates credentials every 18 and reconnects the fleet every 24 after cycle zero. Connection-close logs at those points are expected;
 reconciliation must still pass. Each workload round includes 99 one-frame 720p
 JPEG viewers. This does not measure continuous high-motion video capacity.
 Viewers check exact fixture bytes and JPEG dimensions without decoding every
-pixel buffer in the same process as the controller and transport.
+pixel buffer in the same process as the controller.
 
 Routine pull requests and pushes run each fleet mode for one minute (three-minute
 test timeout). Release builds and the weekly scheduled CI run use ten minutes
@@ -274,7 +267,7 @@ encrypted writes and fails when directory synchronization fails. On driver
 updates, keep it passing, and remove the workaround only after upstream syncs new
 directory entries and reports failures.
 
-GTK, WebKitGTK, JSON-GLib, Weston, ALSA, WireGuard, systemd and SELinux are
+GTK, WebKitGTK, JSON-GLib, Weston, ALSA, systemd and SELinux are
 distribution dependencies. HDMI-CEC uses the kernel ABI directly.
 Generic checks use maintained Actions:
 
@@ -452,8 +445,7 @@ string. Do not remove or weaken a guard just to make the check pass.
 - **Network admission:** keep `internal/netlimit` below HTTP and TLS parsing.
   Count hijacked WebSocket/CONNECT sockets until close, use only the actual
   network source for pre-authentication quotas, and keep management API and
-  loopback authorization budgets separate. Preserve raw listeners for WireGuard
-  supervision. Regression tests must cover incomplete headers, source isolation,
+  loopback authorization budgets separate. Regression tests must cover incomplete headers, source isolation,
   concurrent close and admission recovery after upgraded connections finish.
 - **API:** change handlers and OpenAPI together. Keep bounded object-only JSON,
   content types, unknown-field rejection, method limits, scoped RBAC and

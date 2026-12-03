@@ -7,6 +7,7 @@ package store
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"errors"
 	"time"
@@ -35,29 +36,34 @@ type AgentStatus struct {
 	LastSeen      time.Time
 }
 
-// PutAgent creates an agent and its safe state, or rotates its PSK and tunnel
-// address when replace is true. The tunnel address is the WireGuard address
-// assigned at enrollment; transport connections must originate from it.
-func (store *Store) PutAgent(ctx context.Context, agentID, psk, tunnelAddress string, replace bool, now time.Time) error {
+// PutAgent records an enrolled public-key fingerprint and initializes desired state.
+func (store *Store) PutAgent(ctx context.Context, agentID, fingerprint string, replace bool, now time.Time) error {
 	tx, err := store.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	if err := putAgent(ctx, tx, agentID, fingerprint, replace, now); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func putAgent(ctx context.Context, tx *sql.Tx, agentID, fingerprint string, replace bool, now time.Time) error {
 	var exists int
-	err = tx.QueryRowContext(ctx, `SELECT 1 FROM agent_credentials WHERE agent_id=?`, agentID).Scan(&exists)
+	err := tx.QueryRowContext(ctx, `SELECT 1 FROM agent_credentials WHERE agent_id=?`, agentID).Scan(&exists)
 	switch {
 	case err == nil && !replace:
 		return ErrConflict
 	case err != nil && !errors.Is(err, sql.ErrNoRows):
 		return err
 	case err == nil:
-		if _, err = tx.ExecContext(ctx, `UPDATE agent_credentials SET psk=?,tunnel_address=?,updated_at=? WHERE agent_id=?`, psk, tunnelAddress, storeTimestamp(now), agentID); err != nil {
+		if _, err = tx.ExecContext(ctx, `UPDATE agent_credentials SET key_fingerprint=?,updated_at=? WHERE agent_id=?`, fingerprint, storeTimestamp(now), agentID); err != nil {
 			return err
 		}
 	case errors.Is(err, sql.ErrNoRows):
 		stamp := storeTimestamp(now)
-		if _, err = tx.ExecContext(ctx, `INSERT INTO agent_credentials(agent_id,psk,tunnel_address,created_at,updated_at) VALUES(?,?,?,?,?)`, agentID, psk, tunnelAddress, stamp, stamp); err != nil {
+		if _, err = tx.ExecContext(ctx, `INSERT INTO agent_credentials(agent_id,key_fingerprint,created_at,updated_at) VALUES(?,?,?,?)`, agentID, fingerprint, stamp, stamp); err != nil {
 			return err
 		}
 		state := instruction.DefaultState()
@@ -66,26 +72,79 @@ func (store *Store) PutAgent(ctx context.Context, agentID, psk, tunnelAddress st
 			return err
 		}
 	}
-	return tx.Commit()
+	return nil
 }
 
 // RemoveAgent deletes an agent and all dependent operational records.
 func (store *Store) RemoveAgent(ctx context.Context, agentID string) error {
-	return requireChanged(store.db.ExecContext(ctx, `DELETE FROM agent_credentials WHERE agent_id=?`, agentID))
+	tx, err := store.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	invitation := requireChanged(tx.ExecContext(ctx, "DELETE FROM enrollment_invitations WHERE agent_id=?", agentID))
+	if invitation != nil && !errors.Is(invitation, ErrNotFound) {
+		return invitation
+	}
+	err = requireChanged(tx.ExecContext(ctx, "DELETE FROM agent_credentials WHERE agent_id=?", agentID))
+	if err != nil && !(errors.Is(err, ErrNotFound) && invitation == nil) {
+		return err
+	}
+	return tx.Commit()
 }
 
-// AgentPSK returns the provisioned pre-shared key for protocol authentication.
-func (store *Store) AgentPSK(ctx context.Context, agentID string) (string, error) {
-	var psk string
-	err := store.statements.agentPSK.QueryRowContext(ctx, agentID).Scan(&psk)
-	return psk, mapSQLError(err)
+// AgentKey returns the SHA-256 fingerprint of the enrolled SubjectPublicKeyInfo.
+func (store *Store) AgentKey(ctx context.Context, id string) (string, error) {
+	var key string
+	err := store.statements.agentKey.QueryRowContext(ctx, id).Scan(&key)
+	return key, mapSQLError(err)
 }
 
-// AgentTunnelAddress returns the WireGuard address assigned at enrollment.
-func (store *Store) AgentTunnelAddress(ctx context.Context, agentID string) (string, error) {
-	var address string
-	err := store.db.QueryRowContext(ctx, `SELECT tunnel_address FROM agent_credentials WHERE agent_id=?`, agentID).Scan(&address)
-	return address, mapSQLError(err)
+// Invite binds redemption to the current enrollment, including its absence.
+func (store *Store) Invite(ctx context.Context, id, token string, replace bool, expires time.Time) error {
+	tx, err := store.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var previous string
+	err = tx.QueryRowContext(ctx, "SELECT key_fingerprint FROM agent_credentials WHERE agent_id=?", id).Scan(&previous)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if replace != (previous != "") {
+		return ErrConflict
+	}
+	digest := sha256.Sum256([]byte(token))
+	_, err = tx.ExecContext(ctx, `INSERT INTO enrollment_invitations(agent_id,digest,expires_at,previous_key) VALUES(?,?,?,?)
+ ON CONFLICT(agent_id) DO UPDATE SET digest=excluded.digest,expires_at=excluded.expires_at,previous_key=excluded.previous_key`, id, digest[:], expires.Unix(), previous)
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// Redeem installs the key and consumes the invitation in one write transaction.
+func (store *Store) Redeem(ctx context.Context, id, token, fingerprint string, now time.Time) error {
+	tx, err := store.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	digest := sha256.Sum256([]byte(token))
+	var previous string
+	err = tx.QueryRowContext(ctx, `DELETE FROM enrollment_invitations WHERE agent_id=? AND digest=? AND expires_at>? AND
+ previous_key=COALESCE((SELECT key_fingerprint FROM agent_credentials WHERE agent_id=?),'') RETURNING previous_key`, id, digest[:], now.Unix(), id).Scan(&previous)
+	if err != nil {
+		return mapSQLError(err)
+	}
+	if previous == fingerprint {
+		return ErrConflict
+	}
+	if err = putAgent(ctx, tx, id, fingerprint, previous != "", now); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // AgentExists reports whether an identifier is provisioned without exposing its secret.

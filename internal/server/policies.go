@@ -6,7 +6,6 @@
 package server
 
 import (
-	"context"
 	"crypto/hmac"
 	"encoding/hex"
 	"errors"
@@ -19,18 +18,6 @@ import (
 	"github.com/RealisLux/NeoDSE/internal/strictjson"
 	"github.com/RealisLux/NeoDSE/internal/wire"
 )
-
-// agentPSKValue loads an agent secret only for protocol and proxy authentication.
-func (s *Server) agentPSKValue(ctx context.Context, agentID string) (string, bool) {
-	if s.store == nil {
-		return "", false
-	}
-	value, err := s.store.AgentPSK(ctx, agentID)
-	if err != nil {
-		return "", false
-	}
-	return value, true
-}
 
 // proxyAuthorizeHandler authenticates the proxy and agent before exact SQLite policy lookup.
 func (s *Server) proxyAuthorizeHandler(w http.ResponseWriter, r *http.Request) {

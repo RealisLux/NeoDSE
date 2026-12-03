@@ -28,9 +28,7 @@ On the exact release commit:
 - Pass formatting, vet, unit/race/fuzz tests, security coverage, Staticcheck,
   gosec, runtime source/binary govulncheck, actionlint, ShellCheck, C analysis and
   sanitizers, OpenAPI and package lifecycle checks.
-- Pass `make verify-wireguard-sockets WIREGUARD_TEST_RUNNER=sudo` to verify
-  unprivileged interface binding and rejection of plaintext fallback after
-  WireGuard removal.
+- Exercise the direct WSS enrollment, content relay and control integration on a clean display and controller.
 - Run `make verify-release-tests` with all unit-test prerequisites installed.
   Retain its JSON evidence and run all three deferred integrations separately;
   unexpected skips fail validation.

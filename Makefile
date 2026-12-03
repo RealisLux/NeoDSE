@@ -44,16 +44,16 @@ UI_LDFLAGS := -pie -Wl,-z,relro,-z,now
 # diagnostic in both GCC and Clang but is outside this project's control.
 system_cflags = $$(pkg-config --cflags $(1) | sed -E 's@(^|[[:space:]])-I@\1-isystem @g')
 
-.PHONY: all build agent server transport proxy ui vnc-auth-helper ui-test ui-test-sanitize ui-sanitize test security-coverage verify verify-go verify-security verify-binaries packaging-tools fuzz-smoke verify-native verify-native-sanitize verify-contracts verify-actions verify-modules verify-packaging selinux-policy package-local clean
+.PHONY: all build agent server proxy ui vnc-auth-helper ui-test ui-test-sanitize ui-sanitize test security-coverage verify verify-go verify-security verify-binaries packaging-tools fuzz-smoke verify-native verify-native-sanitize verify-contracts verify-actions verify-modules verify-packaging selinux-policy package-local clean
 
 all: build ui vnc-auth-helper
 
-build: agent server transport proxy
+build: agent server proxy
 
 .PHONY: vnc-auth
 vnc-auth-helper: vnc-auth
 
-agent server transport proxy vnc-auth:
+agent server proxy vnc-auth:
 	mkdir -p "$(BUILD_DIR)"
 	CGO_ENABLED=0 go build $(GOFLAGS) -ldflags "$(GO_LDFLAGS)" -o "$(BUILD_DIR)/neodse-$@" ./cmd/neodse-$@
 
@@ -148,7 +148,7 @@ verify-security:
 
 verify-binaries: build vnc-auth-helper
 	@for binary in "$(BUILD_DIR)"/neodse-agent "$(BUILD_DIR)"/neodse-server \
-		"$(BUILD_DIR)"/neodse-transport "$(BUILD_DIR)"/neodse-proxy \
+		"$(BUILD_DIR)"/neodse-proxy \
 		"$(BUILD_DIR)"/neodse-vnc-auth; do \
 		"$(GOVULNCHECK)" -mode=binary "$${binary}" || exit 1; \
 	done
@@ -158,7 +158,7 @@ fuzz-smoke:
 	go test ./internal/protocol -run '^$$' -fuzz FuzzProtocolFrame -fuzztime "$(FUZZ_TIME)"
 	go test ./internal/proxy -run '^$$' -fuzz FuzzProxyCredentials -fuzztime "$(FUZZ_TIME)"
 	go test ./internal/config -run '^$$' -fuzz FuzzStrictYAMLDecode -fuzztime "$(FUZZ_TIME)"
-	go test ./internal/provisioning -run '^$$' -fuzz FuzzProvisioningBlock -fuzztime "$(FUZZ_TIME)"
+	go test ./internal/config -run '^$$' -fuzz FuzzWSSOrigin -fuzztime "$(FUZZ_TIME)"
 
 verify-native: build ui vnc-auth-helper ui-test
 	$(CLANG_FORMAT) --dry-run --Werror ui/*.c ui/*.h ui/tests/*.c
@@ -231,10 +231,3 @@ WESTON_TEST_RUNNER ?=
 verify-weston-vnc: vnc-auth-helper
 	go test -c -o $(BUILD_DIR)/weston-vnc.test ./internal/agent
 	$(WESTON_TEST_RUNNER) scripts/check-weston-vnc.sh $(BUILD_DIR)/weston-vnc.test $(BUILD_DIR)/neodse-vnc-auth
-
-WIREGUARD_TEST_RUNNER ?=
-.PHONY: verify-wireguard-sockets
-verify-wireguard-sockets:
-	mkdir -p "$(BUILD_DIR)"
-	go test -c -o "$(BUILD_DIR)/wireguard-sockets.test" ./internal/config
-	$(WIREGUARD_TEST_RUNNER) scripts/check-wireguard-sockets.sh "$(BUILD_DIR)/wireguard-sockets.test"

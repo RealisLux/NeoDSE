@@ -2,7 +2,7 @@
 
 [All documentation](README.md)
 
-The controller runs the API server, transport and content proxy. Each display
+The controller runs the API server and content proxy. Each display
 runs an agent and a GTK/WebKit renderer under Weston. The controller stores the
 desired state; agents apply it and execute commands. The
 [README](../README.md#how-it-works) gives a component overview.
@@ -19,7 +19,7 @@ flowchart LR
 
   subgraph ControllerHost["Controller host"]
     Server["Controller / HTTPS API"]
-    Transport["WebSocket transport"]
+
     Proxy["Content proxy"]
   end
 
@@ -31,28 +31,22 @@ flowchart LR
   end
 
   Operator -->|HTTPS requests| Server
-  Server -->|Opens WebSocket session| Transport
-  Agent -->|Opens WebSocket session| Transport
+  Agent -->|Opens mutual-TLS control WebSocket| Server
   Agent -->|Unix IPC requests| UI
   UI -->|Wayland connection| Weston
   UI -->|HTTP proxy connection| Relay
-  Relay -->|HTTP proxy connection| Proxy
+  Relay -->|Authenticated content WebSocket| Server
+  Server -->|Loopback HTTP proxy stream| Proxy
   Proxy -->|HTTPS authorization requests| Server
   Proxy -->|HTTP requests or HTTPS CONNECT| Content
   Agent -->|Read-only loopback VNC over TLS| Weston
 
   Weston -.->|Captured framebuffer| Agent
-  Agent -.->|Authenticated JPEG frames| Transport
-  Transport -.->|Relayed JPEG frames| Server
+  Agent -.->|Authenticated JPEG frames| Server
   Server -.->|Framed JPEG response stream| Operator
 ```
 
-The controller and agents each open a WebSocket connection to the transport:
-the controller at `/v1/controller`, signed with `server.transport_psk`, and
-each agent at `/v1/agents/{agentId}`, which the controller authenticates end to
-end. Commands travel toward agents; status, receipts and live-view frames return
-to the controller. The transport never opens connections to displays.
-Non-loopback plaintext links use WireGuard.
+The agent opens one control WebSocket directly to the controller. Commands travel toward displays. Status, receipts and live images return on the same connection. The separate agent listener exposes three routes under `/v2`. Management endpoints use their own HTTP mux and listener.
 
 The agent sends content and UI commands through the renderer's Unix socket.
 WebKit reaches web content through the agent's loopback relay and the controller's
@@ -62,20 +56,13 @@ requires the token derived from `proxy.internal_psk`. Responses follow the same
 path, including secure WebSocket traffic inside HTTPS CONNECT tunnels.
 
 For live viewing, the operator opens an HTTPS stream. The agent reads Weston's
-loopback VNC output, encodes it as JPEG frames and sends them through the
-transport and controller. It sends VNC protocol requests, but no keyboard or mouse
+loopback VNC output, encodes it as JPEG frames and sends them directly to the controller. It sends VNC protocol requests, but no keyboard or mouse
 input.
 
 ## State and delivery
 
-SQLite stores agents, credentials, accounts, desired content, schedules, events,
-receipts and proxy policy. By default, AES-256-XTS encrypts the database, its WAL
-and its journal. The controller opens an encrypted database after root supplies
-the passphrase that unseals its key. See
-[unlocking the controller](OPERATIONS.md#unlocking-the-controller).
-New installations can select plaintext storage at bootstrap.
+SQLite stores public-key fingerprints, invitation and operator token digests, desired content, schedules, receipts and proxy policy. Database encryption is opt-in at bootstrap. Encrypted databases require a local root unlock after startup. Device private keys stay on displays.
 
-The transport routes bounded frames without agent pre-shared keys (PSKs) or durable state.
 Agents manage sessions, hardware and the UI relay. The renderer keeps temporary
 GTK/WebKit state under private `/run/neodse-ui`. Weston and the renderer share
 the PAM-managed `/run/user/<uid>` runtime directory and user bus; `/run/neodse`
@@ -137,77 +124,19 @@ serial commands. See [configuration](CONFIGURATION.md#sound-and-peripherals).
 
 ## Enrollment
 
-An administrator enrolls a bootstrapped display through a local exchange with the
-controller. The display keeps its private WireGuard key; the controller supplies
-separate WireGuard and application PSKs. Transfer that response through an
-authenticated, confidential channel.
+A root administrator issues a short-lived single-use invitation bound to an agent ID. The display generates a P-256 key and a client certificate. TLS proves possession of that key. The invitation authorizes recording its public-key fingerprint. The controller commits the identity, initial state and invitation consumption in one transaction. A replacement invitation also binds the previous fingerprint. See [enrollment](DEPLOYMENT.md#provision-displays).
 
-Generated blocks use one `KEY=VALUE` per line, at most nine fields, and lines
-shorter than 4 KiB. Unknown or duplicate fields are rejected without echoing
-values. See [provisioning](DEPLOYMENT.md#provision-displays) for the procedure.
+## Protocol v2
 
-## Protocol v1
+| Agent route | Admission and lifetime |
+| --- | --- |
+| `/v2/enroll/{id}` | Present a client certificate and redeem the invitation on a bounded, short-lived WebSocket. |
+| `/v2/control/{id}` | Match the TLS peer's public key against the enrolled identity before claiming a display slot. Hello and welcome establish a fresh session ID. |
+| `/v2/content/{id}` | Present the enrolled key and current control session ID. Each binary WebSocket bridges one browser connection to the configured loopback proxy. |
 
-The key-derivation domain is `neodse/v1`; message signatures use
-`neodse/protocol/v1` followed by the message domain. Both derive from the shared
-protocol version constant; other protocol versions are rejected.
+TLS 1.3 exporter material from the control connection seeds the existing purpose-specific HKDF keys. The control protocol checks timestamps, session IDs, ordered sequences and command expiry. Its proxy credential exists only in memory. The controller checks durable identity before accepting authenticated operations. Removing or replacing a key ends its authority. Content streams close with their owning control session.
 
-1. Hello/welcome authenticates identity, version, timestamps and fresh nonces.
-2. HKDF-SHA-256 derives purpose-specific session keys from the agent PSK,
-   identity and nonces.
-3. Messages bind to a session, purpose and strictly increasing sequence number.
-4. Receivers validate shape, freshness/expiry and MAC before advancing counters.
-5. The controller reconciles desired state, then sends committed updates and
-   expiring commands.
-
-Rotating or removing a credential revokes its session. Plain WebSockets require
-loopback or an effective route through the configured IPv4 WireGuard interface.
-Non-loopback plaintext sockets bind to that interface before connecting or
-listening, preventing fallback to another interface. Frames, queues, bodies and
-deadlines are bounded. Random connection IDs keep stale frames away from
-replacement connections.
-
-Enrollment records each display's WireGuard address, and WireGuard authenticates
-packet source addresses. The transport reports each connection's source address
-to the controller, which closes a connection whose source differs from the
-enrolled address of the agent it claims. Loopback sources are local to the
-controller and are not checked.
-
-### Transport admission and resource limits
-
-The transport permits one initial opaque frame of at most 2 KiB through a
-separate 16-reader handshake pool. It waits for the trusted controller's first
-reply before admitting that connection to the active receive pool. Unapproved
-partial or pipelined frames cannot consume active receive slots; the ten-second
-handshake deadline closes unapproved peers. At most two unapproved connections
-per source address wait at once, so one host cannot fill the handshake pool.
-Rejected peers have one second to acknowledge the WebSocket close. Shutdown
-can interrupt that wait and release the underlying TCP connection immediately.
-
-Each connection accepts one hello. The controller retains at most 128 hello
-nonces per agent and 8192 overall, until each nonce's timestamp leaves the
-two-minute clock-skew window (up to four minutes after arrival for future
-timestamps). An agent exceeding its quota must wait for retained nonces to expire.
-
-Slow agents cannot block routing:
-
-- The transport decodes at most 16 approved agent messages at once. A connection
-  reserves a slot before allocating a frame and keeps it until the frame is
-  forwarded; if no slot frees up within one second, that connection closes and
-  the agent reconnects. The short wait absorbs brief CPU contention. Idle sockets
-  hold no slot, and the controller's connection has its own reader.
-- The agent reads WebSocket control traffic separately from ordered commands, so
-  hardware/UI waits cannot delay keepalive replies. Its inbound queue allows
-  128 frames and 8 MiB of encoded messages. Saturation closes the session and
-  requires fresh authenticated reconciliation.
-- Large outbound messages use 16 KiB WebSocket fragments so a pong can pass
-  during a display transfer. Keepalive retries share one deadline while an
-  application write holds the connection's writer.
-- Controller queues belong to individual agent connections. Disconnecting frees
-  buffered bytes immediately. Active handlers count toward the 4096-worker and
-  shared 64 MiB inbound payload limits until they finish. A replacement session
-  for the same display waits for its predecessor; capacity rejection closes only
-  that agent's route.
+Connection admission begins below TLS. Enrollment and content streams have independent quotas. Control reads have time, frame-size and concurrent decoding limits. Addresses shared by devices behind NAT never grant identity.
 
 ## Live display
 
@@ -234,8 +163,7 @@ once over `/run/neodse-vnc-auth/auth.sock`; both sides check Unix peer identitie
 Credentials expire after 30 seconds. No Unix account password or custom PAM
 module is used.
 
-Display frames use a separate session key in the ordered sequence space. Agent
-PSKs are revalidated before accepting or sending frames. The controller keeps only
+Display frames use a separate session key in the ordered sequence space. Enrolled public keys are revalidated before accepting or sending frames. The controller keeps only
 the API token ID/digest and checks account, expiry and scope before streaming and
 every five seconds. Revocation or unavailable authority closes the relay; see
 [security](../SECURITY.md) for deadlines. Startup failures return JSON; failures
@@ -302,15 +230,15 @@ For individual files, including nested assets and vendored files, run
 | `scripts/` | Build/release validators, package lifecycle hooks, display runtime helpers and demo rendering |
 | `selinux/` | Enterprise Linux server policy and file contexts |
 | `sudoers/` | Narrow agent hardware and system-action privileges |
-| `systemd/` | Server, transport, proxy, agent, renderer and Weston service units |
+| `systemd/` | Server, proxy, agent, renderer and Weston service units |
 | `udev/` | Display hotplug rule that starts the compositor when a monitor is connected after boot |
 | `ui/` | C renderer, browser policy, Unix IPC, overlays and native tests |
 
 | Go code | Responsibility |
 | --- | --- |
-| `cmd/neodse-server`, `cmd/neodse-transport`, `cmd/neodse-proxy`, `cmd/neodse-agent` | Service entry points |
+| `cmd/neodse-server`, `cmd/neodse-proxy`, `cmd/neodse-agent` | Service entry points |
 | `cmd/neodse-vnc-auth` | One-use VNC/PAM credential validation helper |
-| `internal/server`, `internal/transport`, `internal/proxy`, `internal/agent` | Controller, routing, content proxy and display services |
+| `internal/server`, `internal/proxy`, `internal/agent` | Controller, content proxy and display services |
 | `internal/config`, `internal/identity`, `internal/instruction` | Configuration, agent identity and command validation |
 | `internal/protocol`, `internal/keyderivation`, `internal/replay` | Authenticated sessions, key separation and replay protection |
 | `internal/store` | SQLite storage, database encryption, schema, migrations, transactions and retention |

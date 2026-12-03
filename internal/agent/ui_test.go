@@ -15,7 +15,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/RealisLux/NeoDSE/internal/config"
 	"github.com/RealisLux/NeoDSE/internal/instruction"
 )
 
@@ -141,7 +140,7 @@ func TestInitializeUIConnectionStates(t *testing.T) {
 			}
 			agent.config.Agent.ID = "display-01"
 			agent.config.Agent.UISocket = filepath.Join(t.TempDir(), "ui.sock")
-			agent.config.Proxy.URL = "http://192.0.2.1:3128"
+
 			agent.proxyRelayURL = "http://127.0.0.1:33407"
 			agent.transportConnected.Store(scenario.connected)
 			agent.transportConnectedOnce.Store(scenario.previouslyOnline)
@@ -277,15 +276,5 @@ func TestDecodeUIResponse(t *testing.T) {
 				t.Fatalf("status = %q, want accepted", response.Status)
 			}
 		})
-	}
-}
-
-// TestNotifyBootstrapUIReportsUnavailableRenderer verifies UI failures remain observable to bootstrap.
-func TestNotifyBootstrapUIReportsUnavailableRenderer(t *testing.T) {
-	cfg := config.Agent{}
-	cfg.Agent.ID = "display-001"
-	cfg.Agent.UISocket = filepath.Join(t.TempDir(), "missing.sock")
-	if err := notifyBootstrapUI(cfg); err == nil {
-		t.Fatal("unavailable renderer was reported as refreshed")
 	}
 }

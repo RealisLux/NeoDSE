@@ -36,7 +36,7 @@ func lockedTestController(t *testing.T) (*Server, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := database.PutAgent(context.Background(), "display", strings.Repeat("ab", 32), "10.99.0.2", false, time.Now().UTC()); err != nil {
+	if err := database.PutAgent(context.Background(), "display", strings.Repeat("ab", 32), false, time.Now().UTC()); err != nil {
 		t.Fatal(err)
 	}
 	if err := database.Close(); err != nil {
@@ -367,7 +367,7 @@ func TestPlaintextControllerLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	psk := strings.Repeat("ab", 32)
-	if err := created.PutAgent(ctx, "display", psk, "10.99.0.2", false, time.Now()); err != nil {
+	if err := created.PutAgent(ctx, "display", psk, false, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if err := created.Close(); err != nil {
@@ -396,7 +396,7 @@ func TestPlaintextControllerLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer maintenance.store.Close()
-	if got, err := maintenance.store.AgentPSK(ctx, "display"); err != nil || got != psk {
+	if got, err := maintenance.store.AgentKey(ctx, "display"); err != nil || got != psk {
 		t.Fatalf("read back agent credential: %v", err)
 	}
 	if remaining, err := io.ReadAll(input); err != nil || string(remaining) != "provisioning request\n" || output.Len() != 0 {

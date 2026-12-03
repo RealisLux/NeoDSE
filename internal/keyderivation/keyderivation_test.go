@@ -32,7 +32,7 @@ func TestDerivationUsesNegotiatedVersion(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		info := fmt.Sprintf("neodse/v1\x00%s\x00display\x00%s", kind, TransportCommand)
+		info := fmt.Sprintf("neodse/v2\x00%s\x00display\x00%s", kind, TransportCommand)
 		expected, err := hkdf.Key(sha256.New, psk, salt, info, KeyBytes)
 		if err != nil || !bytes.Equal(actual, expected) {
 			t.Fatalf("%s derivation differs from negotiated protocol domain: %v", kind, err)

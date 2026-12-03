@@ -49,6 +49,6 @@ require_total replay 95
 require_total netlimit 90
 require_total provisioning 65
 require_total proxy 74
-require_total transport 65
+require_total device 80
 require_total agent 30
 require_total server 50

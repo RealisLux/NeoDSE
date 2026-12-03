@@ -174,7 +174,7 @@ func TestProxySessionAuthority(t *testing.T) {
 				}
 				s.sessions[id] = &agentSession{id: "replacement", credential: old.credential, keys: keys}
 			case "rotate":
-				if err := s.store.PutAgent(ctx, id, strings.Repeat("ef", 32), "10.99.0.2", true, time.Now()); err != nil {
+				if err := s.store.PutAgent(ctx, id, strings.Repeat("ef", 32), true, time.Now()); err != nil {
 					t.Fatal(err)
 				}
 			case "delete":

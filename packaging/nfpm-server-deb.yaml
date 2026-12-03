@@ -4,9 +4,9 @@ arch: ${ARCH}
 platform: linux
 version: ${VERSION}
 maintainer: "RealisLux <realislux@users.noreply.github.com>"
-description: NeoDSE controller, WebSocket transport, and explicit proxy
+description: NeoDSE controller, WebSocket agent listener and content proxy
 license: MIT
-depends: [ca-certificates, iproute2, systemd, wireguard-tools]
+depends: [ca-certificates, systemd]
 deb:
   # Account-creation tools are needed by preinst before ordinary dependencies.
   predepends: [passwd]
@@ -29,9 +29,6 @@ contents:
   - src: build/neodse-server
     dst: /usr/bin/neodse-server
     file_info: { mode: 0755 }
-  - src: build/neodse-transport
-    dst: /usr/bin/neodse-transport
-    file_info: { mode: 0755 }
   - src: build/neodse-proxy
     dst: /usr/bin/neodse-proxy
     file_info: { mode: 0755 }
@@ -40,9 +37,6 @@ contents:
     file_info: { mode: 0644, owner: root, group: root }
   - src: systemd/neodse-proxy.service
     dst: /usr/lib/systemd/system/neodse-proxy.service
-    file_info: { mode: 0644, owner: root, group: root }
-  - src: systemd/neodse-transport.service
-    dst: /usr/lib/systemd/system/neodse-transport.service
     file_info: { mode: 0644, owner: root, group: root }
 scripts:
   preinstall: scripts/preinstall-server.sh

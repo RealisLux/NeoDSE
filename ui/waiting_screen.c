@@ -333,8 +333,8 @@ void show_waiting_screen(void)
 }
 
 /* update_waiting_screen updates native waiting-screen widgets with text only. */
-void update_waiting_screen(const char* agent_name, const char* agent_ip, const char* tunnel_ip,
-    const char* severity, const char* message)
+void update_waiting_screen(
+    const char* agent_name, const char* agent_ip, const char* severity, const char* message)
 {
     RendererState* state = renderer_state();
     gtk_label_set_text(
@@ -342,10 +342,9 @@ void update_waiting_screen(const char* agent_name, const char* agent_ip, const c
     update_waiting_logo(severity);
     if (state->show_device_info)
     {
-        char* info = g_strdup_printf("%s    •    LAN: %s    •    VPN: %s",
+        char* info = g_strdup_printf("%s    •    LAN: %s",
             agent_name && *agent_name ? agent_name : "Unknown agent",
-            agent_ip && *agent_ip ? agent_ip : "IP unavailable",
-            tunnel_ip && *tunnel_ip ? tunnel_ip : "unavailable");
+            agent_ip && *agent_ip ? agent_ip : "IP unavailable");
         gtk_label_set_text(GTK_LABEL(state->waiting_info), info);
         g_free(info);
     }

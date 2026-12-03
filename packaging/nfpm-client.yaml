@@ -6,7 +6,7 @@ version: ${VERSION}
 maintainer: "RealisLux <realislux@users.noreply.github.com>"
 description: NeoDSE display agent and GTK/WebKit renderer
 license: MIT
-depends: [ca-certificates, iproute2, systemd, sudo, openssl, weston, dbus-user-session, dbus-bin, libpam-modules, libgtk-4-1, libwebkitgtk-6.0-4, libjson-glib-1.0-0, alsa-utils, wireguard-tools]
+depends: [ca-certificates, systemd, sudo, openssl, weston, dbus-user-session, dbus-bin, libpam-modules, libgtk-4-1, libwebkitgtk-6.0-4, libjson-glib-1.0-0, alsa-utils]
 deb:
   # Account-creation tools are needed by preinst before ordinary dependencies.
   predepends: [passwd]

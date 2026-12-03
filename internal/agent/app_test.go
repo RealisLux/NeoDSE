@@ -14,7 +14,6 @@ import (
 	"fmt"
 	"log"
 	"net"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -22,7 +21,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/RealisLux/NeoDSE/internal/config"
 	"github.com/RealisLux/NeoDSE/internal/instruction"
 	"github.com/RealisLux/NeoDSE/internal/keyderivation"
 	"github.com/RealisLux/NeoDSE/internal/protocol"
@@ -84,7 +82,7 @@ func TestWelcomeReplayCannotResetSequence(t *testing.T) {
 	agent.clearSession()
 	clientNonce, serverNonce := strings.Repeat("11", 32), strings.Repeat("22", 32)
 	hello := protocol.Hello{ClientNonce: clientNonce}
-	handshake, err := keyderivation.Derive(agent.psk, agent.config.Agent.ID, keyderivation.TransportHandshake)
+	handshake, err := keyderivation.Derive(agent.channelKey, agent.config.Agent.ID, keyderivation.TransportHandshake)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -146,21 +144,6 @@ func TestAgentDiagnosticLogLevels(t *testing.T) {
 func TestRunHelpDoesNotStartAgent(t *testing.T) {
 	if err := Run(context.Background(), []string{"-help"}, "test-version"); !errors.Is(err, flag.ErrHelp) {
 		t.Fatalf("Run(-help) error = %v, want flag.ErrHelp", err)
-	}
-}
-
-// TestTransportDialerIgnoresEnvironmentProxies keeps plaintext control traffic on WireGuard.
-func TestTransportDialerIgnoresEnvironmentProxies(t *testing.T) {
-	for _, name := range []string{"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"} {
-		t.Setenv(name, "http://attacker.invalid:8080")
-	}
-	client := config.PlaintextWebSocketClient("", transportDialTimeout)
-	transport := client.Transport.(*http.Transport)
-	if transport.Proxy != nil {
-		t.Fatal("agent WebSocket dialer inherited an environment proxy")
-	}
-	if client.Timeout != transportDialTimeout || transport.DialContext == nil {
-		t.Fatal("agent WebSocket dialer is missing explicit network timeouts")
 	}
 }
 
@@ -487,19 +470,6 @@ func TestRestartDefersRendererReconciliation(t *testing.T) {
 	}
 }
 
-// TestIsWireGuardInterface verifies is wire guard interface.
-func TestIsWireGuardInterface(t *testing.T) {
-	var agentConfig Config
-	agentConfig.Agent.WireGuardInterface = "neodse"
-	agent := &Agent{config: agentConfig}
-	if !agent.isWireGuardInterface("neodse") {
-		t.Fatal("configured WireGuard interface was not recognized")
-	}
-	if agent.isWireGuardInterface("eth0") {
-		t.Fatal("non-WireGuard interface was recognized")
-	}
-}
-
 // newSessionAgent returns an agent with deterministic session keys for authentication tests.
 func newSessionAgent(t *testing.T) (*Agent, []byte) {
 	t.Helper()
@@ -509,7 +479,7 @@ func newSessionAgent(t *testing.T) (*Agent, []byte) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	agent := &Agent{config: cfg, psk: psk, commandKeys: replay.New(2*time.Minute, 128)}
+	agent := &Agent{config: cfg, channelKey: psk, commandKeys: replay.New(2*time.Minute, 128)}
 	clientNonce := strings.Repeat("11", 32)
 	serverNonce := strings.Repeat("22", 32)
 	if err := agent.installSession("session-1", clientNonce, serverNonce); err != nil {

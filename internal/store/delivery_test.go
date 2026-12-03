@@ -152,7 +152,7 @@ func TestClaimSurvivesReopen(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Now().UTC()
-	if err := db.PutAgent(ctx, "display", strings.Repeat("ab", 32), "10.99.0.2", false, now); err != nil {
+	if err := db.PutAgent(ctx, "display", strings.Repeat("ab", 32), false, now); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.CreateCommand(ctx, "event", "test", []string{"display"}, instruction.NewCommand(instruction.RebootCommand{}), now, now.Add(time.Minute)); err != nil {

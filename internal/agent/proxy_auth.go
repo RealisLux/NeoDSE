@@ -16,9 +16,6 @@ import (
 
 // sendProxyAuthToUI replaces volatile WebKit proxy authentication data.
 func (a *Agent) sendProxyAuthToUI() error {
-	if strings.TrimSpace(a.config.Proxy.URL) == "" {
-		return nil
-	}
 	a.sessionMu.Lock()
 	key := a.sessionKeys[keyderivation.ProxyClient]
 	token := hex.EncodeToString(key)

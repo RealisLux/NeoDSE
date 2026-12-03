@@ -11,11 +11,12 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"net/url"
+	"net/http"
+	"strings"
 	"time"
 
-	"github.com/RealisLux/NeoDSE/internal/config"
 	"github.com/RealisLux/NeoDSE/internal/relay"
+	"github.com/coder/websocket"
 )
 
 const (
@@ -28,10 +29,6 @@ const (
 // forwards bytes to the configured explicit proxy; authorization and destination
 // policy remain enforced by the server-side proxy.
 func (a *Agent) startProxyRelay(ctx context.Context) error {
-	proxyURL, err := url.Parse(a.config.Proxy.URL)
-	if err != nil || proxyURL.Scheme != "http" || proxyURL.Host == "" {
-		return errors.New("configured proxy is not a plain HTTP endpoint")
-	}
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		return fmt.Errorf("start local proxy relay: %w", err)
@@ -43,7 +40,7 @@ func (a *Agent) startProxyRelay(ctx context.Context) error {
 		_ = listener.Close()
 	})
 	a.workers.Go(func() { a.publishProxyRelayStatus(ctx) })
-	a.workers.Go(func() { a.serveProxyRelay(ctx, listener, proxyURL.Host) })
+	a.workers.Go(func() { a.serveProxyRelay(ctx, listener, a.config.Transport.URL) })
 	return nil
 }
 
@@ -74,8 +71,16 @@ func (a *Agent) serveProxyRelay(ctx context.Context, listener net.Listener, upst
 // relayProxyConnection copies one bounded connection to the configured remote proxy.
 func (a *Agent) relayProxyConnection(ctx context.Context, client net.Conn, upstreamAddress string) {
 	defer client.Close()
-	dialer := &net.Dialer{Timeout: proxyRelayDialTimeout, KeepAlive: 30 * time.Second, Control: config.PlaintextSocketControl(a.config.Agent.WireGuardInterface)}
-	upstream, err := dialer.DialContext(ctx, "tcp4", upstreamAddress)
+	a.sessionMu.Lock()
+	sessionID := a.sessionID
+	a.sessionMu.Unlock()
+	if sessionID == "" {
+		return
+	}
+	dialCtx, cancel := context.WithTimeout(ctx, proxyRelayDialTimeout)
+	opts := &websocket.DialOptions{HTTPClient: a.client, HTTPHeader: http.Header{"X-NeoDSE-Session": {sessionID}}}
+	ws, _, err := websocket.Dial(dialCtx, strings.TrimRight(upstreamAddress, "/")+"/v2/content/"+a.config.Agent.ID, opts)
+	cancel()
 	if err != nil {
 		if ctx.Err() == nil {
 			a.logProxyRelayFailure("upstream_dial", err)
@@ -83,6 +88,9 @@ func (a *Agent) relayProxyConnection(ctx context.Context, client net.Conn, upstr
 		}
 		return
 	}
+	upstream := websocket.NetConn(ctx, ws, websocket.MessageBinary)
+	ws.SetReadLimit(64 << 10)
+	defer ws.CloseNow()
 	a.setProxyRelayAvailability(true)
 	defer upstream.Close()
 	stopClose := context.AfterFunc(ctx, func() { _ = client.Close(); _ = upstream.Close() })

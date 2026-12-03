@@ -17,11 +17,9 @@ import (
 	"image"
 	"image/jpeg"
 	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"path/filepath"
 	"runtime"
 	"runtime/debug"
 	"strconv"
@@ -31,11 +29,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/RealisLux/NeoDSE/internal/config"
+	"github.com/RealisLux/NeoDSE/internal/device"
 	"github.com/RealisLux/NeoDSE/internal/keyderivation"
 	"github.com/RealisLux/NeoDSE/internal/protocol"
 	"github.com/RealisLux/NeoDSE/internal/store"
-	"github.com/RealisLux/NeoDSE/internal/transport"
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
 )
@@ -44,7 +41,7 @@ type fleetDisplay struct {
 	id, endpoint string
 	mu           sync.Mutex
 	conn         *websocket.Conn
-	credential   string
+	client       *http.Client
 	started      time.Time
 	slow         bool
 	applied      atomic.Uint64
@@ -127,12 +124,12 @@ func fleetSend(conn *websocket.Conn, kind string, value any) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	return wsjson.Write(ctx, conn, frame)
+	return conn.Write(ctx, websocket.MessageText, frame)
 }
 
 // fleetRead decodes a bounded application frame from the transport's opaque payload.
 func fleetRead(ctx context.Context, conn *websocket.Conn) (protocol.Frame, error) {
-	var payload []byte
+	var payload json.RawMessage
 	if err := wsjson.Read(ctx, conn, &payload); err != nil {
 		return protocol.Frame{}, err
 	}
@@ -143,7 +140,10 @@ func fleetRead(ctx context.Context, conn *websocket.Conn) (protocol.Frame, error
 
 // session authenticates both endpoints and acknowledges only verified, ordered operations.
 func (d *fleetDisplay) session(ctx context.Context) error {
-	conn, _, err := websocket.Dial(ctx, d.endpoint+"/v1/agents/"+d.id, nil)
+	d.mu.Lock()
+	client := d.client
+	d.mu.Unlock()
+	conn, resp, err := websocket.Dial(ctx, d.endpoint+"/v2/control/"+d.id, &websocket.DialOptions{HTTPClient: client})
 	if err != nil {
 		return err
 	}
@@ -153,9 +153,12 @@ func (d *fleetDisplay) session(ctx context.Context) error {
 	defer stop()
 	d.mu.Lock()
 	d.conn = conn
-	credential := d.credential
+
 	d.mu.Unlock()
-	psk, _ := keyderivation.ParsePSK(credential)
+	psk, err := device.ChannelKey(resp.TLS)
+	if err != nil {
+		return err
+	}
 	handshake, _ := keyderivation.Derive(psk, d.id, keyderivation.TransportHandshake)
 	nonce := make([]byte, 32)
 	if _, err := rand.Read(nonce); err != nil {
@@ -330,37 +333,8 @@ func TestFleetIntegration(t *testing.T) {
 	t.Logf("fleet workload duration=%s pause_between_bursts=%s displays=100 healthy=99 race=%t", duration, interval, raceEnabled)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	listener, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	address := listener.Addr().String()
-	_ = listener.Close()
-	path := filepath.Join(t.TempDir(), "transport.yaml")
-	secret := strings.Repeat("cd", 32)
-	if err := os.WriteFile(path, fmt.Appendf(nil, "transport:\n  listen: %s\n  controller_psk: %s\n", address, secret), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	transportDone := make(chan error, 1)
-	go func() { transportDone <- transport.Run(ctx, []string{"--config", path}, "integration") }()
-	t.Cleanup(func() {
-		cancel()
-		select {
-		case err := <-transportDone:
-			if err != nil {
-				t.Error(err)
-			}
-		case <-time.After(10 * time.Second):
-			t.Error("transport workers did not stop")
-		}
-	})
-	cfg := Config{Server: config.ServerSettings{TransportURL: "ws://" + address, TransportPSK: secret, EventRetentionDays: 1}}
-	credentials := make(map[string]string, 100)
-	for i := range 100 {
-		credentials[fmt.Sprintf("display-%03d", i)] = ""
-	}
-	controller := testServerWithAgents(t, cfg, credentials)
-	controller.clearSessions()
+	controller := testServerWithAgents(t, Config{}, nil)
+	edge := testDeviceListener(t, controller)
 	controller.startBackgroundServices(ctx)
 	t.Cleanup(func() { cancel(); controller.workers.Wait() })
 	handler, token := testAPI(t, controller)
@@ -391,7 +365,9 @@ func TestFleetIntegration(t *testing.T) {
 	}
 	var workers sync.WaitGroup
 	for i := range displays {
-		d := &fleetDisplay{id: fmt.Sprintf("display-%03d", i), endpoint: cfg.Server.TransportURL, credential: strings.Repeat("ab", 32), started: time.Now(), slow: i == 99, seen: make(map[string]struct{}), failures: failures, jpeg: encoded.Bytes()}
+		id := fmt.Sprintf("display-%03d", i)
+		cfg, client := enrollFixture(t, controller, edge, id, false)
+		d := &fleetDisplay{id: id, endpoint: cfg.Transport.URL, client: client, started: time.Now(), slow: i == 99, seen: make(map[string]struct{}), failures: failures, jpeg: encoded.Bytes()}
 		displays[i] = d
 		workers.Go(func() { d.run(ctx) })
 	}
@@ -436,20 +412,13 @@ func TestFleetIntegration(t *testing.T) {
 		}
 		if cycles%18 == 0 {
 			d := displays[(cycles/18)%99]
-			key := make([]byte, keyderivation.PSKBytes)
-			if _, err := rand.Read(key); err != nil {
-				t.Fatal(err)
-			}
-			credential := hex.EncodeToString(key)
-			if err := controller.store.PutAgent(ctx, d.id, credential, "10.99.0.2", true, time.Now()); err != nil {
-				t.Fatal(err)
-			}
+			_, client := enrollFixture(t, controller, edge, d.id, true)
 			if controller.sessionFor(d.id) != nil {
 				t.Fatal("rotated credential retained session authority")
 			}
 			applied := d.applied.Load()
 			d.mu.Lock()
-			d.credential = credential
+			d.client = client
 			if d.conn != nil {
 				_ = d.conn.CloseNow()
 			}
@@ -461,11 +430,8 @@ func TestFleetIntegration(t *testing.T) {
 		}
 		if cycles > 0 && cycles%24 == 0 {
 			reconciled := fleetReconciliation(controller, displays[:99])
-			controller.link.mu.RLock()
-			connection := controller.link.conn
-			controller.link.mu.RUnlock()
-			if connection != nil {
-				_ = connection.CloseNow()
+			for _, d := range displays {
+				d.disconnect()
 			}
 			fleetWait(t, failures, 15*time.Second, reconciled)
 		}

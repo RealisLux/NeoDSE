@@ -7,267 +7,21 @@ package server
 
 import (
 	"context"
-	"crypto/hmac"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
-	"net/http"
-	"net/url"
-	"strings"
-	"sync"
-	"sync/atomic"
 	"time"
 
-	"github.com/RealisLux/NeoDSE/internal/config"
 	"github.com/RealisLux/NeoDSE/internal/identity"
 	"github.com/RealisLux/NeoDSE/internal/keyderivation"
 	"github.com/RealisLux/NeoDSE/internal/protocol"
-	"github.com/RealisLux/NeoDSE/internal/wire"
-	"github.com/RealisLux/NeoDSE/internal/wsconn"
-	"github.com/coder/websocket"
 )
 
-type routedFrame = wire.RoutedFrame
-type controllerLink struct {
-	s        *Server
-	url, psk string
-	mu       sync.RWMutex
-	conn     *websocket.Conn
-	routes   map[string]string
-	writeMu  sync.Mutex
-	received atomic.Uint64
-}
-
-const (
-	controllerMaxMessageBytes  = wire.MaxFrameBytes
-	controllerRetryMax         = time.Minute
-	controllerDialTimeout      = 10 * time.Second
-	controllerKeepaliveTimeout = 45 * time.Second
-	controllerWriteTimeout     = 15 * time.Second
-	stableTransportSession     = time.Minute
-	// A reconnecting agent may retain at most this many fresh hello nonces.
-	// Entries live until their timestamps leave the two-minute skew window;
-	// future timestamps can therefore retain capacity for four minutes.
-	helloReplayPerAgent = 128
-)
-
-// newControllerLink constructs the controller's single reconnecting transport client.
-func newControllerLink(s *Server, u, p string) *controllerLink {
-	return &controllerLink{s: s, url: u, psk: p}
-}
-
-// Run reconnects with bounded backoff until the controller context is cancelled.
-func (l *controllerLink) Run(ctx context.Context) {
-	backoff := time.Second
-	for ctx.Err() == nil {
-		started := time.Now()
-		received := l.received.Load()
-		if err := l.session(ctx); err != nil && ctx.Err() == nil {
-			log.Printf("! Transport connection: %v", err)
-		}
-		backoff = resetControllerBackoff(backoff, time.Since(started), l.received.Load() != received)
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(backoff):
-		}
-		if backoff < controllerRetryMax {
-			backoff *= 2
-			if backoff > controllerRetryMax {
-				backoff = controllerRetryMax
-			}
-		}
-	}
-}
-
-// resetControllerBackoff restores prompt retries after useful routed traffic or
-// a stable connection; failed attempts without progress retain bounded backoff.
-func resetControllerBackoff(current, sessionDuration time.Duration, progressed bool) time.Duration {
-	if progressed || sessionDuration >= stableTransportSession {
-		return time.Second
-	}
-	return current
-}
-
-// session authenticates one transport WebSocket and routes frames until it closes.
-func (l *controllerLink) session(ctx context.Context) error {
-	key, err := keyderivation.ParsePSK(l.psk)
-	if err != nil {
-		return fmt.Errorf("transport credential: %w", err)
-	}
-	u, err := url.Parse(l.url)
-	if err != nil {
-		return err
-	}
-	u.Path = strings.TrimRight(u.Path, "/") + "/v1/controller"
-	ts := time.Now().UTC().Format(time.RFC3339)
-	mac := hmac.New(sha256.New, key)
-	nonce := identity.RandomHex(32)
-	_, _ = mac.Write([]byte("neodse/transport/v1\x00" + ts + "\x00" + nonce))
-	header := http.Header{"Authorization": []string{"NeoDSE " + ts + ":" + hex.EncodeToString(mac.Sum(nil))}}
-	header.Set("X-NeoDSE-Nonce", nonce)
-	var keepalive *time.Timer
-	opts := &websocket.DialOptions{
-		HTTPClient: config.PlaintextWebSocketClient(l.s.config.Server.WireGuardInterface, controllerDialTimeout),
-		HTTPHeader: header,
-		OnPingReceived: func(context.Context, []byte) bool {
-			keepalive.Reset(controllerKeepaliveTimeout)
-			return true
-		},
-	}
-	ws, _, err := websocket.Dial(ctx, u.String(), opts)
-	if err != nil {
-		return err
-	}
-	defer ws.CloseNow()
-	readCtx, cancelRead := context.WithCancel(ctx)
-	defer cancelRead()
-	keepalive = time.AfterFunc(controllerKeepaliveTimeout, cancelRead)
-	defer keepalive.Stop()
-	ws.SetReadLimit(controllerMaxMessageBytes)
-	l.mu.Lock()
-	l.conn = ws
-	l.routes = make(map[string]string)
-	l.mu.Unlock()
-	l.s.clearSessions()
-	log.Printf("| Transport connected")
-	workCtx, cancel := context.WithCancel(ctx)
-	var group sync.WaitGroup
-	var queuedBytes atomic.Int64
-	agentWorkers := newAgentFrameWorkers(workCtx, l, &group, &queuedBytes)
-	defer func() {
-		cancel()
-		agentWorkers.stop()
-		_ = ws.CloseNow()
-		l.mu.Lock()
-		if l.conn == ws {
-			l.conn = nil
-		}
-		l.mu.Unlock()
-		l.s.clearSessions()
-		group.Wait()
-	}()
-	var reader wsconn.JSONReader
-	for {
-		var f routedFrame
-		if err := reader.Read(readCtx, ws, &f); err != nil {
-			return err
-		}
-		accepted, err := l.acceptRoute(f)
-		if err != nil {
-			return err
-		}
-		agentWorkers.lifecycle(f)
-		if !accepted {
-			agentWorkers.reap()
-			continue
-		}
-		l.received.Add(1)
-		if err := agentWorkers.enqueue(f); err != nil {
-			// Both active and draining workers consume bounded capacity. A new
-			// or saturated route cannot force healthy displays to reconnect.
-			l.forgetRoute(f.AgentID, f.ConnectionID)
-			agentWorkers.retire(f.AgentID, f.ConnectionID)
-			if err := l.disconnect(f.AgentID, f.ConnectionID, err.Error()); err != nil {
-				return err
-			}
-		}
-	}
-}
-
-// send writes one agent envelope under exclusive connection ownership.
-func (l *controllerLink) send(agentID, connectionID string, frame protocol.Frame) error {
-	payload, err := json.Marshal(frame)
-	if err != nil {
-		return err
-	}
-	l.mu.RLock()
-	c := l.conn
-	current := connectionID != "" && l.routes[agentID] == connectionID
-	l.mu.RUnlock()
-	if c == nil || !current {
-		return context.DeadlineExceeded
-	}
-	l.writeMu.Lock()
-	defer l.writeMu.Unlock()
-	ctx, cancel := context.WithTimeout(context.Background(), controllerWriteTimeout)
-	defer cancel()
-	return wsconn.WriteJSON(ctx, c, routedFrame{Type: "to_agent", AgentID: agentID, ConnectionID: connectionID, Payload: payload})
-}
-
-// disconnect asks the transport to terminate one compromised or inconsistent agent session.
-func (l *controllerLink) disconnect(agentID, connectionID, reason string) error {
-	l.mu.RLock()
-	connection := l.conn
-	l.mu.RUnlock()
-	if connection == nil {
-		return context.DeadlineExceeded
-	}
-	l.writeMu.Lock()
-	defer l.writeMu.Unlock()
-	ctx, cancel := context.WithTimeout(context.Background(), controllerWriteTimeout)
-	defer cancel()
-	return wsconn.WriteJSON(ctx, connection, routedFrame{Type: "disconnect", AgentID: agentID, ConnectionID: connectionID, Reason: reason})
-}
-
-// connected reports whether the controller currently owns a transport WebSocket.
-func (l *controllerLink) connected() bool {
-	l.mu.RLock()
-	defer l.mu.RUnlock()
-	return l.conn != nil
-}
-
-// handleAgentFrame authenticates handshake traffic and dispatches bounded typed inbound frames.
-func (s *Server) handleAgentFrame(agentID, connectionID string, raw []byte) {
-	var f protocol.Frame
-	if err := protocol.Decode(raw, &f); err != nil {
-		s.rejectAgentFrame(agentID, connectionID, "malformed protocol frame")
-		return
-	}
-	switch f.Type {
-	case "hello":
-		storeContext, cancel := boundedStoreContext()
-		defer cancel()
-		pskValue, ok := s.agentPSKValue(storeContext, agentID)
-		if !ok {
-			s.rejectAgentFrame(agentID, connectionID, "agent is not provisioned in the authority database")
-			return
-		}
-		psk, err := keyderivation.ParsePSK(pskValue)
-		if err != nil {
-			s.rejectAgentFrame(agentID, connectionID, "stored agent credential is invalid")
-			return
-		}
-		key, err := keyderivation.Derive(psk, agentID, keyderivation.TransportHandshake)
-		if err != nil {
-			s.rejectAgentFrame(agentID, connectionID, "could not derive handshake authority")
-			return
-		}
-		if err := s.handleHello(agentID, connectionID, f.Payload, psk, key); err != nil {
-			s.rejectAgentFrame(agentID, connectionID, err.Error())
-		}
-	case "status":
-		if !s.handleStatus(agentID, f.Payload) {
-			s.rejectAgentFrame(agentID, connectionID, "invalid authenticated status")
-		}
-	case "receipt":
-		if err := s.handleReceipt(agentID, f.Payload); err != nil {
-			s.rejectAgentFrame(agentID, connectionID, "invalid authenticated receipt: "+err.Error())
-		}
-	case "display":
-		if err := s.handleDisplayFrame(agentID, f.Payload); err != nil {
-			s.rejectAgentFrame(agentID, connectionID, "invalid authenticated display relay frame: "+err.Error())
-		}
-	default:
-		s.rejectAgentFrame(agentID, connectionID, "unsupported protocol frame type")
-	}
-}
+const helloReplayPerAgent = 128
 
 // handleHello authenticates a fresh handshake and installs its purpose-separated session keys.
-func (s *Server) handleHello(agentID, connectionID string, payload, psk, handshakeKey []byte) error {
+func (s *Server) handleHello(agentID, connectionID string, payload, channelKey, handshakeKey []byte, fingerprint string) error {
 	s.mu.RLock()
 	installed := s.sessions[agentID] != nil
 	s.mu.RUnlock()
@@ -297,11 +51,11 @@ func (s *Server) handleHello(agentID, connectionID string, payload, psk, handsha
 	}
 	serverNonce := identity.RandomHex(32)
 	sessionID := identity.RandomHex(16)
-	keys, err := keyderivation.DeriveSessionKeys(psk, agentID, hello.ClientNonce, serverNonce)
+	keys, err := keyderivation.DeriveSessionKeys(channelKey, agentID, hello.ClientNonce, serverNonce)
 	if err != nil {
 		return fmt.Errorf("derive session keys: %w", err)
 	}
-	session := &agentSession{id: sessionID, connectionID: connectionID, credential: sha256.Sum256(psk), keys: keys}
+	session := &agentSession{id: sessionID, connectionID: connectionID, credential: fingerprint, done: make(chan struct{}), keys: keys}
 	welcome := protocol.Welcome{Protocol: protocol.Version, AgentID: agentID, ClientNonce: hello.ClientNonce, ServerNonce: serverNonce, SessionID: sessionID, Timestamp: time.Now().UTC().Format(time.RFC3339Nano)}
 	welcome.Signature, err = protocol.SignWelcome(welcome, handshakeKey)
 	if err != nil {
@@ -347,22 +101,6 @@ func (s *Server) sendFrame(agentID, connectionID, kind string, value any) error 
 	return s.link.send(agentID, connectionID, frame)
 }
 
-// agentConnected removes stale authority before a transport connection performs a fresh handshake.
-func (s *Server) agentConnected(id string) {
-	s.mu.Lock()
-	s.removeSessionLocked(id)
-	s.mu.Unlock()
-}
-
-// clearSessions revokes all agent authority when the controller transport link changes.
-func (s *Server) clearSessions() {
-	s.mu.Lock()
-	for id := range s.sessions {
-		s.removeSessionLocked(id)
-	}
-	s.mu.Unlock()
-}
-
 // clearSession removes a session only when it is still the caller's expected instance.
 func (s *Server) clearSession(agentID string, expected *agentSession) {
 	s.mu.Lock()
@@ -374,6 +112,9 @@ func (s *Server) clearSession(agentID string, expected *agentSession) {
 
 // removeSessionLocked revokes authority and releases its viewer slot atomically.
 func (s *Server) removeSessionLocked(agentID string) {
+	if sess := s.sessions[agentID]; sess != nil && sess.done != nil {
+		close(sess.done)
+	}
 	delete(s.sessions, agentID)
 	if relay := s.displayRelays[agentID]; relay != nil {
 		delete(s.displayRelays, agentID)
@@ -408,15 +149,14 @@ func (s *Server) authenticatedSession(ctx context.Context, agentID string) *agen
 		s.clearSession(agentID, session)
 		return nil
 	}
-	current, lookupErr := s.store.AgentPSK(ctx, agentID)
+	current, lookupErr := s.store.AgentKey(ctx, agentID)
 	// A cancelled caller cannot establish authority, but its request lifetime
 	// must not revoke an unrelated agent connection or another viewer's relay.
 	// The next call still checks SQLite before using the retained session.
 	if errors.Is(lookupErr, context.Canceled) || errors.Is(lookupErr, context.DeadlineExceeded) {
 		return nil
 	}
-	key, err := keyderivation.ParsePSK(current)
-	if lookupErr != nil || err != nil || sha256.Sum256(key) != session.credential {
+	if lookupErr != nil || current != session.credential {
 		s.clearSession(agentID, session)
 		return nil
 	}
@@ -426,50 +166,4 @@ func (s *Server) authenticatedSession(ctx context.Context, agentID string) *agen
 		return nil
 	}
 	return session
-}
-
-// processAgentFrames preserves per-agent order without blocking unrelated peers.
-func (l *controllerLink) processAgentFrames(ctx context.Context, queue <-chan routedFrame, budget *atomic.Int64) {
-	defer func() {
-		for {
-			select {
-			case frame, ok := <-queue:
-				if !ok {
-					return
-				}
-				budget.Add(-int64(len(frame.Payload)))
-			default:
-				return
-			}
-		}
-	}()
-	for ctx.Err() == nil {
-		select {
-		case <-ctx.Done():
-			return
-		case f, ok := <-queue:
-			if !ok {
-				return
-			}
-			l.processAgentFrame(f, budget)
-		}
-	}
-}
-
-// processAgentFrame retains the inbound byte reservation while decoding or
-// waiting on storage, so active handlers share the same bound as queued frames.
-func (l *controllerLink) processAgentFrame(frame routedFrame, budget *atomic.Int64) {
-	defer budget.Add(-int64(len(frame.Payload)))
-	if !l.currentRoute(frame.AgentID, frame.ConnectionID) {
-		return
-	}
-	if frame.Type == "connected" {
-		if reason := l.s.connectionSourceRejection(frame.AgentID, frame.RemoteAddress); reason != "" {
-			// Forgetting the route drops anything this connection already sent.
-			l.forgetRoute(frame.AgentID, frame.ConnectionID)
-			l.s.rejectAgentFrame(frame.AgentID, frame.ConnectionID, reason)
-		}
-		return
-	}
-	l.s.handleAgentFrame(frame.AgentID, frame.ConnectionID, frame.Payload)
 }

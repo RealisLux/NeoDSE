@@ -8,14 +8,14 @@ set -Eeuo pipefail
 
 if [[ -f /usr/share/selinux/packages/neodse.pp ]] && command -v selinuxenabled >/dev/null 2>&1 && selinuxenabled; then
     semodule -i /usr/share/selinux/packages/neodse.pp
-    restorecon -RF /usr/bin/neodse-server /usr/bin/neodse-transport /usr/bin/neodse-proxy /etc/neodse /var/lib/neodse
+    restorecon -RF /usr/bin/neodse-server /usr/bin/neodse-proxy /etc/neodse /var/lib/neodse
 fi
 
 if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
     systemctl daemon-reload
     if [[ -f /etc/neodse/server.yaml ]]; then
-        systemctl enable neodse-transport.service neodse-server.service neodse-proxy.service
-        systemctl restart neodse-transport.service neodse-server.service neodse-proxy.service
+        systemctl enable neodse-server.service neodse-proxy.service
+        systemctl restart neodse-server.service neodse-proxy.service
         printf '%s\n' 'For an encrypted controller database, run sudo neodse-server unlock after this restart.'
     else
         printf '%s\n' 'Run neodse-server bootstrap before enabling NeoDSE services.'

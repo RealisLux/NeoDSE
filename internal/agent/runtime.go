@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"log"
 	"net"
+	"net/http"
 	"os"
 	"sync"
 	"sync/atomic"
@@ -37,7 +38,8 @@ type Agent struct {
 	ctx                    context.Context
 	workers                sync.WaitGroup
 	config                 Config
-	psk                    []byte
+	channelKey             []byte
+	client                 *http.Client
 	commandKeys            *replay.Cache
 	started                time.Time
 	lastEventID            string
@@ -92,7 +94,7 @@ type Agent struct {
 
 // installSession derives purpose-separated keys and resets both sequence directions.
 func (a *Agent) installSession(sessionID, clientNonce, serverNonce string) error {
-	keys, err := keyderivation.DeriveSessionKeys(a.psk, a.config.Agent.ID, clientNonce, serverNonce)
+	keys, err := keyderivation.DeriveSessionKeys(a.channelKey, a.config.Agent.ID, clientNonce, serverNonce)
 	if err != nil {
 		return err
 	}
@@ -206,7 +208,7 @@ func (a *Agent) debugf(format string, values ...any) {
 	}
 }
 
-// purposeKey derives a long-term purpose-separated key from the agent PSK.
+// purposeKey derives a purpose-separated key from the control connection.
 func (a *Agent) purposeKey(purpose keyderivation.Purpose) ([]byte, error) {
-	return keyderivation.Derive(a.psk, a.config.Agent.ID, purpose)
+	return keyderivation.Derive(a.channelKey, a.config.Agent.ID, purpose)
 }

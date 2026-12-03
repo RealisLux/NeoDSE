@@ -184,7 +184,7 @@ jobs:
         run: |
           case "${{ matrix.component }}" in
             client) binaries=(build/neodse-agent build/neodse-ui build/neodse-vnc-auth) ;;
-            server) binaries=(build/neodse-server build/neodse-transport build/neodse-proxy) ;;
+            server) binaries=(build/neodse-server build/neodse-proxy) ;;
             *) echo 'Unknown package component' >&2; exit 1 ;;
           esac
           for binary in "${binaries[@]}"; do

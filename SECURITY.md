@@ -9,8 +9,7 @@ fixes cover the latest production release only.
 
 ## Security model
 
-NeoDSE runs on Linux hosts managed by an administrator and connected through
-WireGuard. The controller holds credentials, accounts, desired state, schedules
+NeoDSE runs on Linux hosts managed by an administrator and connected through direct agent-initiated WSS. The controller holds credentials, accounts, desired state, schedules
 and proxy policy. Displays retain enrollment configuration and a local VNC TLS
 identity. Browser state is temporary, under `/run/neodse-ui`.
 
@@ -18,9 +17,9 @@ identity. Browser state is temporary, under `/run/neodse-ui`.
 | --- | --- |
 | Operator API | HTTPS, scoped bearer tokens, optional expiry, hashed token storage and redacted mutation/denial auditing at `verbose` or `debug` |
 | Administrator | Global account-management authority, including access grants to any agent; use other roles for scoped delegation. An administrator cannot remove its own access; root on the controller can restore one with `neodse-server recover-admin` |
-| Database at rest | By default AES-256-XTS encrypts the SQLite file, WAL and journal with a random key; only an AES-256-GCM copy sealed under an Argon2id key from the administrator passphrase is stored. The controller starts locked; root unlocks it over a Unix socket that checks the peer UID. New installations can explicitly select plaintext at bootstrap, exposing stored agent PSKs to readers of the database, journals or backups. |
-| Agent messages | Unique 256-bit pre-shared keys (PSKs), purpose-separated session keys, session IDs, sequences and expiry |
-| Network | Plain `ws://` requires loopback or an effective IPv4 WireGuard route; nonloopback plaintext sockets bind to that interface; agent connections from other hosts must come from the enrolled tunnel address; never expose port 8081 publicly |
+| Database at rest | Default SQLite stores public-key fingerprints, token digests, playlists and operational data. Optional AES-256-XTS encryption covers SQLite, WAL and journal. A passphrase-derived Argon2id key protects the database key with AES-256-GCM. Encrypted controllers require a local root unlock. |
+| Agent messages | Enrolled P-256 client key, TLS 1.3 channel-bound keys, session IDs, sequence and expiry checks. |
+| Network | An agent-only WSS listener accepts enrollment, control and session-bound proxy streams. The management API uses a separate private listener and the content proxy binds to loopback. |
 | Connection admission | TCP socket limits apply before HTTP/TLS parsing, use the actual source address, and count upgraded connections until close. Management API traffic has a separate budget from local proxy authorization; per-display proxy quotas apply only after authentication |
 | Web content | WebKit uses a loopback relay; the proxy checks each destination, resolves IPv4 and rejects prohibited address classes |
 | Local control | Restricted Unix sockets, peer credentials, fixed executables/arguments and narrow sudo rules |
@@ -32,7 +31,7 @@ after capture starts and every five seconds. Revocation or a failed authorizatio
 lookup ends the stream. A frame write can delay a periodic check by up to its
 15-second deadline; authorization lookups time out after six seconds.
 
-The transport is stateless and never receives agent PSKs. A disconnected display
+A disconnected display
 can continue its in-memory content; after restart it waits for authenticated
 reconciliation.
 
@@ -65,14 +64,14 @@ including controller swap and configuration-secret protection, still apply.
 
 Configuration loading rejects symlinks, unexpected ownership, overly broad
 permissions and unknown fields. Keep tokens, PSKs, signatures, nonces and
-provisioning blocks out of source code, command arguments, logs and support records.
+enrollment invitations out of source code, command arguments, logs and support records.
 NeoDSE's Go services, maintenance commands and VNC authentication helper disable
 process core dumps before loading secrets. Host swap protection remains
 necessary for maintenance commands, as described under
 [residual risks](#residual-risks).
 
 - Rotate service-account tokens through the API.
-- Re-enroll an agent with server-side `provision-agent --force`.
+- Re-enroll an agent with a replacement invitation from `neodse-server invite-agent --id ID --replace`.
 - Rotate internal service PSKs during a maintenance window and restart both peers.
 - Rotate the local VNC TLS identity using the [display configuration procedure](docs/CONFIGURATION.md#weston-drm-and-vnc-outputs); protect its private key in backups.
 - The bootstrap certificate is valid for three years. Renew it before expiry with `neodse-server renew-certificate` as described in [certificate renewal](docs/OPERATIONS.md#certificate-renewal), then redistribute trust. Prefer an organizational CA in production.
@@ -94,12 +93,13 @@ web policy, then `neodse-agent remove-config` locally.
 
 ## Residual risks
 
+- The public agent listener runs in the controller process with access to the open fleet database.
 - A compromised controller, root account or release path can control the fleet.
-- Endpoint compromise and traffic analysis remain possible despite WireGuard.
-- Public WireGuard UDP remains exposed to packet-rate and bandwidth flooding. Application socket limits do not protect an upstream link from saturation; use suitable upstream protection or explicitly accept that availability risk.
+- Endpoint compromise and traffic analysis remain possible on encrypted links.
+- The public WSS listener remains exposed to packet-rate and bandwidth flooding. Application socket limits do not protect an upstream link from saturation; use suitable upstream protection or explicitly accept that availability risk.
 - Browser, graphics-driver and displayed-content vulnerabilities remain possible.
 - HTTPS CONNECT allows an approved host and port. The proxy does not inspect TLS SNI or the encrypted HTTP Host header, so it cannot separate virtual hosts sharing that endpoint. Use dedicated trusted upstreams when you need this separation, and never approve an endpoint that provides an unrestricted relay.
-- A copied database and keyslot are only as strong as the passphrase. The running controller holds the database key in memory, so root or memory access on that host exposes the data. Its unit disables swap and core dumps for that reason; do not override them. Root maintenance commands handle the same secrets outside the service's swap limit, so keep controller swap disabled or encrypted. NeoDSE does not encrypt the configuration secrets, TLS key or WireGuard keys under `/etc`; protect them with disk encryption.
+- A copied database and keyslot are only as strong as the passphrase. The running controller holds the database key in memory, so root or memory access on that host exposes the data. Its unit disables swap and core dumps for that reason; do not override them. Root maintenance commands handle the same secrets outside the service's swap limit, so keep controller swap disabled or encrypted. NeoDSE does not encrypt the configuration secrets, controller and device TLS keys under `/etc`; protect them with disk encryption.
 - XTS encryption hides contents but does not detect tampering, and copies taken at different times reveal which 512-byte sectors changed. Restoring an older database and keyslot can bring back revoked authority.
 - CEC, serial, audio, DNS and upstream content extend the trust boundary.
 

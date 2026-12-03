@@ -1,6 +1,6 @@
 [Unit]
 Description=NeoDSE Control Agent
-After=network.target wg-quick@neodse.service systemd-tmpfiles-setup.service
+After=network.target systemd-tmpfiles-setup.service
 ConditionPathExists=/etc/neodse/agent.yaml
 
 [Service]
@@ -24,7 +24,7 @@ ProtectControlGroups=true
 RestrictNamespaces=true
 RestrictSUIDSGID=true
 RemoveIPC=true
-RestrictAddressFamilies=AF_INET AF_UNIX AF_NETLINK
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
 LockPersonality=true
 ProtectClock=true
 ProtectHostname=true

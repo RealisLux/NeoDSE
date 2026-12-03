@@ -84,13 +84,13 @@ func TestNativePackageRebuildsManifestPayload(t *testing.T) {
 				"scripts/build-local-packages.sh": script,
 				"os-release":                      "ID=debian\nVERSION_ID=13\n",
 				"Makefile": `BUILD_DIR ?= build
-.PHONY: package-local packaging-tools server transport proxy
+.PHONY: package-local packaging-tools server proxy
 package-local:
 	bash scripts/build-local-packages.sh --skip-tests --version 1.2.3 --component server --format deb
 packaging-tools:
 	mkdir -p build/tools
 	cp "$${PACKAGE_TEST_NFPM}" build/tools/nfpm
-server transport proxy:
+server proxy:
 	mkdir -p "$(BUILD_DIR)"
 	printf '%s\n' 'fresh 1.2.3' > "$(BUILD_DIR)/neodse-$@"
 `,
@@ -121,7 +121,7 @@ while [ "$#" -gt 0 ]; do
  if [ "$1" = --target ]; then shift; target=$1; fi
  shift
 done
-cat build/neodse-server build/neodse-transport build/neodse-proxy > "$target"
+cat build/neodse-server build/neodse-proxy > "$target"
 `,
 			}
 			for name, contents := range files {
@@ -129,7 +129,7 @@ cat build/neodse-server build/neodse-transport build/neodse-proxy > "$target"
 					t.Fatal(err)
 				}
 			}
-			for _, name := range []string{"server", "transport", "proxy"} {
+			for _, name := range []string{"server", "proxy"} {
 				if err := os.WriteFile(filepath.Join(directory, "build", "neodse-"+name), []byte("stale build\n"), 0o600); err != nil {
 					t.Fatal(err)
 				}
@@ -149,7 +149,7 @@ cat build/neodse-server build/neodse-transport build/neodse-proxy > "$target"
 				t.Fatalf("build package with inherited directory: %v\n%s", err, output)
 			}
 			payload, err := os.ReadFile(filepath.Join(directory, "dist", "NeoDSE-server_1.2.3_debian13_amd64.deb"))
-			if err != nil || string(payload) != strings.Repeat("fresh 1.2.3\n", 3) {
+			if err != nil || string(payload) != strings.Repeat("fresh 1.2.3\n", 2) {
 				t.Fatalf("package used stale payload: %q, error=%v", payload, err)
 			}
 			if _, err := os.Stat(filepath.Join(directory, "custom-output")); !os.IsNotExist(err) {

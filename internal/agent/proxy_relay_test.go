@@ -7,45 +7,43 @@ package agent
 
 import (
 	"bytes"
-	"context"
 	"errors"
 	"io"
 	"log"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/coder/websocket"
 )
 
 // TestProxyRelayForwardsOnlyToConfiguredProxy verifies proxy relay forwards only to configured proxy.
 func TestProxyRelayForwardsOnlyToConfiguredProxy(t *testing.T) {
-	upstream, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v2/content/display" || r.Header.Get("X-NeoDSE-Session") != "session" {
+			http.Error(w, "unauthorized", http.StatusForbidden)
+			return
+		}
+		ws, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer ws.CloseNow()
+		kind, data, err := ws.Read(r.Context())
+		if err == nil {
+			_ = ws.Write(r.Context(), kind, data)
+		}
+	}))
 	defer upstream.Close()
-	upstreamDone := make(chan error, 1)
-	go func() {
-		connection, acceptErr := upstream.Accept()
-		if acceptErr != nil {
-			upstreamDone <- acceptErr
-			return
-		}
-		defer connection.Close()
-		buffer := make([]byte, 4)
-		if _, readErr := io.ReadFull(connection, buffer); readErr != nil {
-			upstreamDone <- readErr
-			return
-		}
-		_, writeErr := connection.Write(buffer)
-		upstreamDone <- writeErr
-	}()
-
 	ctx := t.Context()
-	agent := &Agent{}
-	agent.config.Proxy.URL = "http://" + upstream.Addr().String()
+	agent := &Agent{client: upstream.Client(), sessionID: "session"}
+	agent.config.Agent.ID = "display"
+	agent.config.Transport.URL = "wss" + strings.TrimPrefix(upstream.URL, "https")
 	if err := agent.startProxyRelay(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -68,20 +66,7 @@ func TestProxyRelayForwardsOnlyToConfiguredProxy(t *testing.T) {
 	if string(response) != "ping" {
 		t.Fatalf("relay response = %q", response)
 	}
-	if err := <-upstreamDone; err != nil {
-		t.Fatal(err)
-	}
-}
 
-// TestProxyRelayRejectsEncryptedOrMissingEndpoint verifies proxy relay rejects encrypted or missing endpoint.
-func TestProxyRelayRejectsEncryptedOrMissingEndpoint(t *testing.T) {
-	for _, endpoint := range []string{"", "https://127.0.0.1:3128", "not-a-url"} {
-		agent := &Agent{}
-		agent.config.Proxy.URL = endpoint
-		if err := agent.startProxyRelay(context.Background()); err == nil {
-			t.Fatalf("endpoint %q was accepted", endpoint)
-		}
-	}
 }
 
 // TestProxyRelayFailureLoggingIsRateLimited verifies proxy relay failure logging is rate limited.

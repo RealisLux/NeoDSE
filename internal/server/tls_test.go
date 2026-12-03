@@ -99,7 +99,7 @@ func TestCertificateReplacementRejectsConcurrentWriter(t *testing.T) {
 }
 
 // TestCertificateReplacementReusesBootstrapLock permits custom bootstrap paths
-// in the already locked WireGuard directory without releasing the caller's lock.
+// in the already locked configuration directory without releasing the caller's lock.
 func TestCertificateReplacementReusesBootstrapLock(t *testing.T) {
 	directory := t.TempDir()
 	lock, err := provisioning.LockDirectory(directory)

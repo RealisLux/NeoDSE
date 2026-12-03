@@ -50,7 +50,7 @@ func TestHandleHelloAcceptsMatchingEnrollmentCredential(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := controller.handleHello(agentID, "", mustJSON(t, hello), psk, handshakeKey); err != nil {
+	if err := controller.handleHello(agentID, "", mustJSON(t, hello), psk, handshakeKey, enrolledKey(t, controller, agentID)); err != nil {
 		t.Fatal(err)
 	}
 	if len(sent) < 1 || sent[0].Type != "welcome" {
@@ -68,7 +68,7 @@ func TestHandleHelloClassifiesCredentialMismatch(t *testing.T) {
 	hello := protocol.Hello{Protocol: protocol.Version, AgentID: agentID, Version: "1.0.0", ClientNonce: strings.Repeat("12", 32), Timestamp: time.Now().UTC().Format(time.RFC3339Nano)}
 	hello.Signature, _ = protocol.SignHello(hello, agentKey)
 	controller := newServer(Config{}, "test")
-	if err := controller.handleHello(agentID, "", mustJSON(t, hello), controllerPSK, controllerKey); err == nil || !strings.Contains(err.Error(), "credentials do not match") {
+	if err := controller.handleHello(agentID, "", mustJSON(t, hello), controllerPSK, controllerKey, ""); err == nil || !strings.Contains(err.Error(), "credentials do not match") {
 		t.Fatalf("credential mismatch classification = %v", err)
 	}
 }
@@ -91,7 +91,7 @@ func TestHandleHelloRejectsActiveSession(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return controller.handleHello(agentID, connectionID, mustJSON(t, message), psk, key)
+		return controller.handleHello(agentID, connectionID, mustJSON(t, message), psk, key, enrolledKey(t, controller, agentID))
 	}
 	if err := hello("display-01", "connection-01", "11"); err != nil {
 		t.Fatal(err)
@@ -122,7 +122,7 @@ func TestHandleHelloAcceptsFreshConnection(t *testing.T) {
 		connectionID := "connection-" + nonce
 		message := protocol.Hello{Protocol: protocol.Version, AgentID: agentID, Version: "1.0.0", ClientNonce: strings.Repeat(nonce, 32), Timestamp: time.Now().UTC().Format(time.RFC3339Nano)}
 		message.Signature, _ = protocol.SignHello(message, key)
-		if err := controller.handleHello(agentID, connectionID, mustJSON(t, message), psk, key); err != nil {
+		if err := controller.handleHello(agentID, connectionID, mustJSON(t, message), psk, key, enrolledKey(t, controller, agentID)); err != nil {
 			t.Fatalf("connection %d: %v", index, err)
 		}
 		current := controller.sessionFor(agentID)
@@ -154,7 +154,7 @@ func TestHandleHelloIsolatesReplayCapacity(t *testing.T) {
 			t.Fatal(err)
 		}
 		connectionID := fmt.Sprintf("connection-%d", index)
-		err = controller.handleHello(agentID, connectionID, mustJSON(t, message), psk, key)
+		err = controller.handleHello(agentID, connectionID, mustJSON(t, message), psk, key, enrolledKey(t, controller, agentID))
 		controller.clearRouteSession(agentID, connectionID)
 		return err
 	}
@@ -169,4 +169,20 @@ func TestHandleHelloIsolatesReplayCapacity(t *testing.T) {
 	if err := hello("display-02", 0); err != nil {
 		t.Fatalf("another identity lost handshake capacity: %v", err)
 	}
+}
+
+// agentConnected removes stale authority before a transport connection performs a fresh handshake.
+func (s *Server) agentConnected(id string) {
+	s.mu.Lock()
+	s.removeSessionLocked(id)
+	s.mu.Unlock()
+}
+
+// clearSessions revokes all agent authority when the controller transport link changes.
+func (s *Server) clearSessions() {
+	s.mu.Lock()
+	for id := range s.sessions {
+		s.removeSessionLocked(id)
+	}
+	s.mu.Unlock()
 }
