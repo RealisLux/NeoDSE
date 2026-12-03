@@ -429,37 +429,31 @@ aside together, preserving their ownership and permissions. For the default
 paths, these are `/var/lib/neodse/controller.db` and its sidecars. Run
 `neodse-server bootstrap --encrypt-database` on a fresh controller, unlock
 the new controller, and re-enroll every display. Bootstrap generates new secrets,
-an administrator token and a certificate; redistribute certificate trust to API
-clients and browsers.
+an administrator token and both listener certificates. Redistribute trust to API
+clients and browsers and verify the new agent listener fingerprint during enrollment.
 
 ## Certificate renewal
 
-Bootstrap generates a self-signed HTTPS certificate valid for three years. The
-proxy rejects an expired controller certificate, which stops web content on every
-display, so renew it before it expires. The controller logs the expiry date at
-startup and warns daily during the last 30 days:
+Bootstrap creates independent API and agent listener certificates valid for three years. The controller logs each expiry at startup and warns daily during the last 30 days. An expired API certificate disrupts proxy authorization. An expired agent listener certificate disrupts enrollment and agent connections.
+
+| Generated certificate | Renewal command | Who needs the new public certificate |
+| --- | --- | --- |
+| Management API (`server.crt`) | `sudo neodse-server renew-certificate --listener api` | API clients and browsers that trust the leaf directly. The local proxy reads its configured trust file on restart. |
+| Agent WSS (`agent-listener.crt`) | `sudo neodse-server renew-certificate --listener agent` | Displays that pinned the old leaf. Run `sudo neodse-agent trust-server` on each and verify the new fingerprint through a trusted channel. |
+
+During a maintenance window, stop `neodse-server`, run the command for the selected listener, then start the service. For API renewal, also stop and start `neodse-proxy`. An encrypted database requires `sudo neodse-server unlock` after starting the controller. Both listeners briefly go offline during a controller restart.
+
+API renewal defaults to the existing IPv4 addresses and loopback. Use `--address` to change the management IP. Agent renewal takes its hostname or IP from `server.agent_url`. Read its fingerprint on the controller with:
 
 ```bash
-sudo openssl x509 -in /etc/neodse/server.crt -noout -enddate
-sudo journalctl -u neodse-server | grep 'HTTPS certificate'
+openssl x509 -in /etc/neodse/agent-listener.crt -noout -fingerprint -sha256
 ```
 
-Renew during a maintenance window. The new certificate keeps the addresses of
-the current one; pass `--address` only to change the controller address:
-
-```bash
-sudo systemctl stop neodse-proxy neodse-server &&
-  sudo neodse-server renew-certificate &&
-  sudo systemctl start neodse-server neodse-proxy
-```
-
-If the database is encrypted, [unlock it](#unlocking-the-controller) with
-`sudo neodse-server unlock`. Then distribute the new public certificate to API
-clients and browsers that trust it directly. On every display that pinned the previous certificate, run `sudo neodse-agent trust-server` and compare the new fingerprint with `openssl x509 -in /etc/neodse/server.crt -noout -fingerprint -sha256` on the controller. CA-trusting displays reconnect automatically after ordinary renewal. A
-certificate issued by an organizational CA is renewed by that CA;
-`renew-certificate` refuses to replace it unless `--address` is given.
+For a CA-issued certificate, obtain the renewed chain and matching key from your PKI, install them at the selected listener's configured paths and restart as above. Clients trusting that CA reconnect automatically when the chain and hostname still validate.
 
 ## Upgrades
+
+A controller configured with one shared certificate needs a dedicated WSS certificate and key before upgrading. Set `server.agent_tls_cert` and `server.agent_tls_key` to those files and verify the new leaf on displays that pinned the shared certificate.
 
 WireGuard-era installations require clean replacement hosts and fresh enrollment. For upgrades within the direct-WSS series, rehearse on an isolated copy, then use a maintenance window. Release notes must
 explicitly support upgrading from your installed release. Update all components

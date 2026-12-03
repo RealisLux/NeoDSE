@@ -21,11 +21,13 @@ func bootstrapTestPaths(t *testing.T) bootstrapOptions {
 	t.Helper()
 	directory := t.TempDir()
 	return bootstrapOptions{
-		databasePath: filepath.Join(directory, "controller.db"),
-		configPath:   filepath.Join(directory, "server.yaml"),
-		proxyPath:    filepath.Join(directory, "proxy.yaml"),
-		certPath:     filepath.Join(directory, "server.crt"),
-		keyPath:      filepath.Join(directory, "server.key"),
+		agentCertPath: filepath.Join(directory, "agent-listener.crt"),
+		agentKeyPath:  filepath.Join(directory, "agent-listener.key"),
+		databasePath:  filepath.Join(directory, "controller.db"),
+		configPath:    filepath.Join(directory, "server.yaml"),
+		proxyPath:     filepath.Join(directory, "proxy.yaml"),
+		certPath:      filepath.Join(directory, "server.crt"),
+		keyPath:       filepath.Join(directory, "server.key"),
 	}
 }
 
@@ -133,7 +135,7 @@ func TestBootstrapRefusesNonregularTargets(t *testing.T) {
 // TestBootstrapRechecksTargets models another command completing while the
 // first command is still waiting for its passphrase.
 func TestBootstrapRechecksTargets(t *testing.T) {
-	for _, target := range []string{"database", "keyslot", "wal", "shm", "journal", "config", "proxy", "certificate", "private-key"} {
+	for _, target := range []string{"database", "keyslot", "wal", "shm", "journal", "config", "proxy", "certificate", "private-key", "agent-certificate", "agent-key"} {
 		t.Run(target, func(t *testing.T) {
 			options := bootstrapTestPaths(t)
 			if err := checkBootstrapTargets(options); err != nil {
@@ -144,6 +146,7 @@ func TestBootstrapRechecksTargets(t *testing.T) {
 				"wal": options.databasePath + "-wal", "shm": options.databasePath + "-shm", "journal": options.databasePath + "-journal",
 				"config": options.configPath, "proxy": options.proxyPath,
 				"certificate": options.certPath, "private-key": options.keyPath,
+				"agent-certificate": options.agentCertPath, "agent-key": options.agentKeyPath,
 			}
 			path := paths[target]
 			if err := os.WriteFile(path, []byte("completed by another command"), 0o600); err != nil {

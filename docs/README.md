@@ -79,7 +79,7 @@ For other symptoms, see [deployment troubleshooting](DEPLOYMENT.md#troubleshooti
   displays, then validate one display before updating the rest. [Upgrade procedure](OPERATIONS.md#upgrades)
 - **Restore after a failed upgrade.** Restore the previous packages with their
   matching database, keyslot and configuration. [Restoration procedure](OPERATIONS.md#restore-after-failure)
-- **Maintain credentials.** [Renew the controller certificate](OPERATIONS.md#certificate-renewal),
+- **Maintain credentials.** [Renew the controller listener certificates](OPERATIONS.md#certificate-renewal),
   [rotate secrets](../SECURITY.md#secrets-and-rotation) or
   [replace or remove a display's credentials](DEPLOYMENT.md#rotate-or-remove-a-display).
 - **Review deployment security.** Check the [security model](../SECURITY.md#security-model),

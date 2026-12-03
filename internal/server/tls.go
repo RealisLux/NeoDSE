@@ -6,9 +6,11 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"fmt"
 	"time"
 
@@ -47,16 +49,34 @@ func prepareServerCertificate(certPath, keyPath, configPath string) (*tls.Certif
 	return &certificate, nil
 }
 
+// listenerTLSConfigs loads both identities before either socket accepts connections.
+func listenerTLSConfigs(settings config.ServerSettings, configPath string) (api, agent *tls.Config, err error) {
+	apiCert, err := prepareServerCertificate(settings.TLSCert, settings.TLSKey, configPath)
+	if err != nil {
+		return nil, nil, fmt.Errorf("API TLS setup: %w", err)
+	}
+	agentCert, err := prepareServerCertificate(settings.AgentTLSCert, settings.AgentTLSKey, configPath)
+	if err != nil {
+		return nil, nil, fmt.Errorf("agent TLS setup: %w", err)
+	}
+	if bytes.Equal(apiCert.Leaf.RawSubjectPublicKeyInfo, agentCert.Leaf.RawSubjectPublicKeyInfo) {
+		return nil, nil, errors.New("API and agent TLS listeners require distinct private keys")
+	}
+	api = &tls.Config{Certificates: []tls.Certificate{*apiCert}, MinVersion: tls.VersionTLS13}
+	agent = &tls.Config{Certificates: []tls.Certificate{*agentCert}, MinVersion: tls.VersionTLS13, ClientAuth: tls.RequestClientCert, SessionTicketsDisabled: true}
+	return api, agent, nil
+}
+
 // certificateExpiryWarning returns the journal warning for a certificate that
 // has expired or expires within the renewal window, or an empty string.
-func certificateExpiryWarning(notAfter, now time.Time) string {
+func certificateExpiryWarning(listener string, notAfter, now time.Time) string {
 	remaining := notAfter.Sub(now)
 	expiry := notAfter.UTC().Format(time.DateOnly)
 	switch {
 	case remaining <= 0:
-		return fmt.Sprintf("! HTTPS certificate expired on %s; displays cannot load web content until it is renewed with neodse-server renew-certificate", expiry)
+		return fmt.Sprintf("! %s certificate expired on %s; for generated certificates use neodse-server renew-certificate --listener %s", listener, expiry, listener)
 	case remaining <= certificateRenewalWarning:
-		return fmt.Sprintf("! HTTPS certificate expires on %s (%d days); renew it with neodse-server renew-certificate", expiry, int(remaining.Hours()/24))
+		return fmt.Sprintf("! %s certificate expires on %s (%d days); for generated certificates use neodse-server renew-certificate --listener %s", listener, expiry, int(remaining.Hours()/24), listener)
 	default:
 		return ""
 	}
@@ -64,10 +84,10 @@ func certificateExpiryWarning(notAfter, now time.Time) string {
 
 // reportCertificateExpiry logs the certificate lifetime at startup and checks
 // it daily, because a controller can run for longer than the renewal window.
-func reportCertificateExpiry(ctx context.Context, notAfter time.Time, now func() time.Time, report func(string, ...any)) {
-	report("| HTTPS certificate valid until %s", notAfter.UTC().Format(time.DateOnly))
+func reportCertificateExpiry(ctx context.Context, listener string, notAfter time.Time, now func() time.Time, report func(string, ...any)) {
+	report("| %s certificate valid until %s", listener, notAfter.UTC().Format(time.DateOnly))
 	check := func() {
-		if warning := certificateExpiryWarning(notAfter, now()); warning != "" {
+		if warning := certificateExpiryWarning(listener, notAfter, now()); warning != "" {
 			report("%s", warning)
 		}
 	}

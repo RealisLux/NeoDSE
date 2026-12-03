@@ -101,6 +101,8 @@ type Server struct {
 type ServerSettings struct {
 	ContentProxy      string `yaml:"content_proxy,omitempty"`
 	AgentListen       string `yaml:"agent_listen"`
+	AgentTLSCert      string `yaml:"agent_tls_cert"`
+	AgentTLSKey       string `yaml:"agent_tls_key"`
 	AgentURL          string `yaml:"agent_url"`
 	Listen            string `yaml:"listen"`
 	TLSCert           string `yaml:"tls_cert"`
@@ -221,11 +223,16 @@ func LoadServer(path string) (Server, error) {
 	if _, err := privateAddrPort(cfg.Server.Listen); err != nil {
 		return cfg, fmt.Errorf("server.listen: %w", err)
 	}
-	if cfg.Server.TLSCert == "" || cfg.Server.TLSKey == "" {
-		return cfg, errors.New("server.tls_cert and server.tls_key are required")
+	tlsPaths := []string{cfg.Server.TLSCert, cfg.Server.TLSKey, cfg.Server.AgentTLSCert, cfg.Server.AgentTLSKey}
+	seen := make(map[string]bool, len(tlsPaths))
+	for _, path := range tlsPaths {
+		if !isAbsoluteLinuxPath(path) || seen[path] {
+			return cfg, errors.New("server.tls_cert, tls_key, agent_tls_cert and agent_tls_key require four distinct absolute paths")
+		}
+		seen[path] = true
 	}
-	if !isAbsoluteLinuxPath(cfg.Server.TLSCert) || !isAbsoluteLinuxPath(cfg.Server.TLSKey) || !isAbsoluteLinuxPath(cfg.Server.Database) {
-		return cfg, errors.New("server TLS and database paths must be absolute")
+	if !isAbsoluteLinuxPath(cfg.Server.Database) {
+		return cfg, errors.New("server database path must be absolute")
 	}
 	if cfg.Server.ContentProxy == "" {
 		cfg.Server.ContentProxy = "127.0.0.1:3128"

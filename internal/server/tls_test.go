@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"math/big"
 	"net"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -278,7 +279,7 @@ func TestCertificateExpiryWarning(t *testing.T) {
 		{now.Add(10*24*time.Hour + time.Hour), "expires on 2029-09-11 (10 days)"},
 		{now.Add(-time.Hour), "expired on 2029-09-01"},
 	} {
-		warning := certificateExpiryWarning(test.notAfter, now)
+		warning := certificateExpiryWarning("agent", test.notAfter, now)
 		if (test.want == "") != (warning == "") || !strings.Contains(warning, test.want) {
 			t.Errorf("expiry %s warning = %q, want %q", test.notAfter, warning, test.want)
 		}
@@ -286,10 +287,10 @@ func TestCertificateExpiryWarning(t *testing.T) {
 	var reports []string
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	reportCertificateExpiry(ctx, now.Add(-time.Hour), func() time.Time { return now }, func(format string, values ...any) {
+	reportCertificateExpiry(ctx, "agent", now.Add(-time.Hour), func() time.Time { return now }, func(format string, values ...any) {
 		reports = append(reports, fmt.Sprintf(format, values...))
 	})
-	if len(reports) != 2 || !strings.Contains(reports[0], "valid until 2029-09-01") || !strings.Contains(reports[1], "renew-certificate") {
+	if len(reports) != 2 || !strings.Contains(reports[0], "valid until 2029-09-01") || !strings.Contains(reports[1], "renew-certificate --listener agent") {
 		t.Fatalf("startup certificate reports = %q", reports)
 	}
 }
@@ -314,10 +315,10 @@ func TestRenewalKeepsGeneratedCertificateAddresses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if addresses, err := renewableCertificateAddresses(write("lan.crt", lan)); err != nil || len(addresses) != 1 || !addresses[0].Equal(net.ParseIP("192.168.50.10")) {
+	if addresses, err := renewableCertificateAddresses(write("lan.crt", lan), serverCertificateCommonName); err != nil || len(addresses) != 1 || !addresses[0].Equal(net.ParseIP("192.168.50.10")) {
 		t.Fatalf("LAN certificate addresses = %v, %v", addresses, err)
 	}
-	if addresses, err := renewableCertificateAddresses(write("loopback.crt", loopback)); err != nil || len(addresses) != 0 {
+	if addresses, err := renewableCertificateAddresses(write("loopback.crt", loopback), serverCertificateCommonName); err != nil || len(addresses) != 0 {
 		t.Fatalf("loopback certificate addresses = %v, %v", addresses, err)
 	}
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -332,8 +333,127 @@ func TestRenewalKeepsGeneratedCertificateAddresses(t *testing.T) {
 	}
 	organizational := write("organizational.crt", pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
 	for _, path := range []string{organizational, write("invalid.crt", []byte("not a certificate")), filepath.Join(directory, "missing.crt")} {
-		if _, err := renewableCertificateAddresses(path); err == nil {
+		if _, err := renewableCertificateAddresses(path, serverCertificateCommonName); err == nil {
 			t.Errorf("%s was accepted for implicit renewal", filepath.Base(path))
 		}
+	}
+}
+
+func listenerTestFiles(t *testing.T) (bootstrapOptions, bootstrapPlan) {
+	t.Helper()
+	options := bootstrapTestPaths(t)
+	options.endpoint = "wss://devices.example:9443"
+	plan, err := buildBootstrapPlan(options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for path, data := range map[string][]byte{
+		options.certPath: plan.certPEM, options.keyPath: plan.keyPEM,
+		options.agentCertPath: plan.agentCertPEM, options.agentKeyPath: plan.agentKeyPEM,
+	} {
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return options, plan
+}
+
+// TestListenerTLSIdentities exercises the bootstrap credentials and production
+// TLS policies on actual connections, including enrollment's certificate probe.
+func TestListenerTLSIdentities(t *testing.T) {
+	options, plan := listenerTestFiles(t)
+	if plan.proxyConfig.Proxy.TLSCA != options.certPath {
+		t.Fatal("proxy trust does not point to management certificate")
+	}
+	api, agent, err := listenerTLSConfigs(plan.serverConfig.Server, options.configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, hostname    string
+		config            *tls.Config
+		trust, other      []byte
+		wantClientRequest bool
+	}{
+		{"api", "127.0.0.1", api, plan.certPEM, plan.agentCertPEM, false},
+		{"agent", "devices.example", agent, plan.agentCertPEM, plan.certPEM, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewUnstartedServer(nil)
+			server.TLS = tc.config
+			server.StartTLS()
+			defer server.Close()
+			for _, valid := range []bool{true, false} {
+				roots := x509.NewCertPool()
+				trust := tc.trust
+				if !valid {
+					trust = tc.other
+				}
+				if !roots.AppendCertsFromPEM(trust) {
+					t.Fatal("invalid trust PEM")
+				}
+				requested := false
+				client := &tls.Config{MinVersion: tls.VersionTLS13, ServerName: tc.hostname, RootCAs: roots,
+					GetClientCertificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
+						requested = true
+						return &tls.Certificate{}, nil
+					},
+				}
+				conn, err := tls.Dial("tcp", server.Listener.Addr().String(), client)
+				if err == nil {
+					conn.Close()
+				}
+				if (err == nil) != valid {
+					t.Fatalf("own certificate = %v, handshake error = %v", valid, err)
+				}
+				if valid && requested != tc.wantClientRequest {
+					t.Fatalf("requested client certificate = %v", requested)
+				}
+			}
+		})
+	}
+	// A copied key pair must also be rejected when all four paths are distinct.
+	if err := os.WriteFile(options.agentCertPath, plan.certPEM, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(options.agentKeyPath, plan.keyPEM, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := listenerTLSConfigs(plan.serverConfig.Server, options.configPath); err == nil {
+		t.Fatal("accepted shared API and agent key")
+	}
+}
+
+func TestRenewSelectedListener(t *testing.T) {
+	options, plan := listenerTestFiles(t)
+	settings := plan.serverConfig.Server
+	settings.AgentURL = "wss://192.0.2.42:9443"
+	write := func(path string, data []byte, mode os.FileMode, _, _ string) error {
+		return provisioning.AtomicWrite(path, data, mode)
+	}
+	beforeAPI, beforeAgent, err := listenerTLSConfigs(settings, options.configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, role := range []string{"agent", "api"} {
+		if err := replaceListenerCertificate(settings, role, "", write); err != nil {
+			t.Fatal(err)
+		}
+		api, agent, err := listenerTLSConfigs(settings, options.configPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		apiChanged := !api.Certificates[0].Leaf.Equal(beforeAPI.Certificates[0].Leaf)
+		agentChanged := !agent.Certificates[0].Leaf.Equal(beforeAgent.Certificates[0].Leaf)
+		if apiChanged != (role == "api") || agentChanged != (role == "agent") {
+			t.Fatalf("%s renewal changed wrong credentials", role)
+		}
+		if err := agent.Certificates[0].Leaf.VerifyHostname("192.0.2.42"); err != nil {
+			t.Fatal(err)
+		}
+		if api.Certificates[0].Leaf.VerifyHostname("192.0.2.42") == nil {
+			t.Fatal("API certificate includes agent address")
+		}
+		beforeAPI, beforeAgent = api, agent
 	}
 }

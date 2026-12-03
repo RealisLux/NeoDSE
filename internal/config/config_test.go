@@ -247,6 +247,8 @@ server:
   tls_cert: /tmp/server.crt
   tls_key: /tmp/server.key
   proxy_internal_psk: "` + strings.Repeat("ab", 32) + `"
+  agent_tls_cert: /tmp/agent-listener.crt
+  agent_tls_key: /tmp/agent-listener.key
   agent_listen: 0.0.0.0:9443
   agent_url: wss://127.0.0.1:8081
 `
@@ -264,6 +266,16 @@ server:
 	}
 	if cfg.Server.LogLevel != "info" {
 		t.Fatalf("default server log level = %q, want info", cfg.Server.LogLevel)
+	}
+
+	for _, invalid := range []string{
+		strings.Replace(base, "  agent_tls_cert: /tmp/agent-listener.crt", "", 1),
+		strings.Replace(base, "/tmp/agent-listener.key", "/tmp/server.key", 1),
+		strings.Replace(base, "/tmp/agent-listener.crt", "relative.crt", 1),
+	} {
+		if _, err := LoadServer(writeConfig(t, invalid)); err == nil {
+			t.Fatal("accepted missing, shared or relative listener credential path")
+		}
 	}
 
 	invalid := strings.Replace(base, "  listen:", "  log_level: trace\n  listen:", 1)
@@ -467,6 +479,8 @@ server:
   tls_key: %q
   database: %q
   proxy_internal_psk: %q
+  agent_tls_cert: /tmp/agent-listener.crt
+  agent_tls_key: /tmp/agent-listener.key
   agent_listen: 0.0.0.0:9443
   agent_url: %q
   event_retention_days: %d

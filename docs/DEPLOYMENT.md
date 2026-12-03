@@ -189,7 +189,7 @@ Use a clean host and a hostname reachable by every display. The agent listener d
 sudo neodse-server bootstrap --agent-url wss://signage.example.net:9443
 ```
 
-Save the administrator token printed once. Bootstrap generates the controller certificate with the endpoint hostname or IP and a loopback IP for the local proxy. SQLite starts unattended by default. To encrypt SQLite, supply `--encrypt-database` at bootstrap, choose a passphrase and run `sudo neodse-server unlock` after each start. Legacy installations require a fresh host and new enrollments.
+Save the administrator token printed once. Bootstrap generates two self-signed certificates with independent keys. The management certificate covers the loopback IP for the local proxy. The agent listener certificate covers the hostname or IP in `--agent-url`. Either listener can use a certificate from your own CA. SQLite starts unattended by default. To encrypt SQLite, supply `--encrypt-database` at bootstrap, choose a passphrase and run `sudo neodse-server unlock` after each start. Legacy installations require a fresh host and new enrollments.
 
 ### Controller firewall
 
@@ -225,7 +225,7 @@ and [content access](ARCHITECTURE.md#content-access) for the full rules.
 
 ## Provision displays
 
-On the controller, issue a 15-minute invitation for the display ID. Deliver the secret and the printed SHA-256 certificate fingerprint to the installer through an authenticated, confidential channel.
+On the controller, issue a 15-minute invitation for the display ID. Deliver the secret and the printed SHA-256 fingerprint of the agent listener certificate to the installer through an authenticated, confidential channel.
 
 ```bash
 sudo neodse-server invite-agent --id display-001

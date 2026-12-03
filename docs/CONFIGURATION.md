@@ -16,8 +16,8 @@ files, unexpected ownership and excessive permissions.
 | --- | --- |
 | `/etc/neodse/server.yaml` | `root:neodse-server` `0640` |
 | `/etc/neodse/proxy.yaml` | `root:neodse-proxy` `0640` |
-| `/etc/neodse/server.crt` | `root:root` `0644` |
-| `/etc/neodse/server.key` | `root:neodse-server` `0640` |
+| `/etc/neodse/server.crt`, `/etc/neodse/agent-listener.crt` | `root:root` `0644` |
+| `/etc/neodse/server.key`, `/etc/neodse/agent-listener.key` | `root:neodse-server` `0640` |
 | `/var/lib/neodse/controller.db`, its `.keyslot` (when encrypted) and SQLite sidecars | `neodse-server:neodse-server` `0600` |
 | `/etc/neodse/agent.yaml` | `root:neodse-agent` `0640` |
 | `/etc/neodse/display.env` | `root:root` `0600` |
@@ -282,14 +282,17 @@ failed pages must recover or be replaced.
 | --- | --- |
 | `server.listen` | Private management listener, normally `127.0.0.1:8443`. |
 | `server.agent_listen` | IP and TCP port for direct device WebSockets, normally `0.0.0.0:9443`. |
-| `server.agent_url` | WSS origin advertised to installers. Include this hostname or IP in the certificate SAN. |
+| `server.agent_url` | WSS origin advertised to installers. Include this hostname or IP in the agent listener certificate SAN. |
 | `server.content_proxy` | Fixed loopback upstream for authenticated content streams, default `127.0.0.1:3128`. Match `proxy.listen`. |
-| `server.tls_cert`, `server.tls_key` | Absolute paths to the certificate chain and private key for both listeners. |
+| `server.tls_cert`, `server.tls_key` | Absolute paths to the management HTTPS certificate chain and key. Bootstrap writes `server.crt` and `server.key`. |
+| `server.agent_tls_cert`, `server.agent_tls_key` | Required absolute paths to the agent-facing WSS certificate chain and key. Bootstrap writes `agent-listener.crt` and `agent-listener.key`. Use a distinct private key even when both certificates have the same issuer. |
 | `server.database` | SQLite path, default `/var/lib/neodse/controller.db`. |
 | `server.plaintext_database` | Defaults to true. Bootstrap with `--encrypt-database` to create an encrypted database and keyslot. Changing the setting does not convert an existing database. |
 | `server.proxy_internal_psk` | Local service credential matching `proxy.internal_psk`. |
 | `server.event_retention_days` | Event retention from 1 to 3650 days, default 30. |
 | `server.log_level` | `info`, `verbose` or `debug`. |
+
+With a shared issuing CA, give the API and agent endpoint distinct DNS names and scope each certificate to its own names. TLS hostname verification does not distinguish ports. Displays using a private CA can select its trust bundle with `--ca-file` during enrollment.
 
 ### LAN API access
 
@@ -330,7 +333,7 @@ LAN interface.
    organizational CA, install the matching pair at `server.tls_cert` and
    `server.tls_key`, then restart both services. Include the LAN IP, `127.0.0.1`
    for the proxy and any user-facing DNS names; `proxy.tls_ca` or system trust
-   must validate it. The renewal command includes the hostname from `server.agent_url`. Displays with a pinned certificate require local verification after replacement.
+   must validate it. API renewal preserves the agent listener certificate and its display pins.
 
    With encryption enabled, the controller starts locked after either procedure. Run
    `sudo neodse-server unlock` before verifying access; see
@@ -487,7 +490,7 @@ matching type:
 
 | Custom file | SELinux type |
 | --- | --- |
-| Service configuration, `server.tls_cert` and `server.tls_key` | `neodse_etc_t` |
+| Service configuration and both listener certificate/key pairs | `neodse_etc_t` |
 | `server.database` directory | `neodse_server_var_lib_t` |
 | `proxy.tls_ca` | `neodse_etc_t` or the system `cert_t` |
 

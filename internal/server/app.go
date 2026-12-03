@@ -132,12 +132,16 @@ func (s *Server) controllerHandler() http.Handler {
 func (s *Server) serveHTTPS(ctx context.Context, configPath string) error {
 	requestContext, cancelRequests := context.WithCancel(ctx)
 	defer cancelRequests()
-	certificate, err := prepareServerCertificate(s.config.Server.TLSCert, s.config.Server.TLSKey, configPath)
+	tlsConfig, agentTLS, err := listenerTLSConfigs(s.config.Server, configPath)
 	if err != nil {
-		return fmt.Errorf("API TLS setup: %w", err)
+		return err
 	}
-	notAfter := certificate.Leaf.NotAfter
-	s.workers.Go(func() { reportCertificateExpiry(requestContext, notAfter, time.Now, log.Printf) })
+	s.workers.Go(func() {
+		reportCertificateExpiry(requestContext, "api", tlsConfig.Certificates[0].Leaf.NotAfter, time.Now, log.Printf)
+	})
+	s.workers.Go(func() {
+		reportCertificateExpiry(requestContext, "agent", agentTLS.Certificates[0].Leaf.NotAfter, time.Now, log.Printf)
+	})
 	listenAddresses, err := serverListenAddresses(s.config.Server.Listen)
 	if err != nil {
 		return fmt.Errorf("API listener setup: %w", err)
@@ -178,16 +182,12 @@ func (s *Server) serveHTTPS(ctx context.Context, configPath string) error {
 			_ = listener.Close()
 		}
 	}()
-	tlsConfig := &tls.Config{Certificates: []tls.Certificate{*certificate}, MinVersion: tls.VersionTLS13}
 	serveErrors := make(chan error, len(listeners)+1)
 	agentListener, err := net.Listen("tcp", s.config.Server.AgentListen)
 	if err != nil {
 		return fmt.Errorf("agent listener: %w", err)
 	}
 	defer agentListener.Close()
-	agentTLS := tlsConfig.Clone()
-	agentTLS.ClientAuth = tls.RequestClientCert
-	agentTLS.SessionTicketsDisabled = true
 	agentHTTP := &http.Server{
 		Handler:           s.ownHTTP(s.agentHandler()),
 		BaseContext:       func(net.Listener) context.Context { return requestContext },

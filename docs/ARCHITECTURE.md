@@ -48,6 +48,12 @@ flowchart LR
 
 The agent opens one control WebSocket directly to the controller. Commands travel toward displays. Status, receipts and live images return on the same connection. The separate agent listener exposes three routes under `/v2`. Management endpoints use their own HTTP mux and listener.
 
+Each listener has its own server certificate, private key, routes and TCP connection limits. The management API authenticates operators with bearer tokens. The agent listener requests a client certificate during the TLS handshake and checks its public key against the invitation or enrolled identity for each device route.
+
+Both listeners run in `neodse-server`. Enrollment, revocation and command delivery use the same controller state, and the control session derives key material from the agent's TLS connection. A separate TLS-terminating gateway would need an authenticated interface for device identity, session ownership and revocation. A TCP load balancer can pass TLS through to the controller.
+
+A separate service becomes worthwhile if an agent-facing DMZ must have no access to the API private key, or if connection handling needs independent scaling or restarts. In the current process, both keys are accessible to the same service account. Planned local breakout changes where a display opens content connections. Enrollment and control can continue over the existing WSS listener.
+
 The agent sends content and UI commands through the renderer's Unix socket.
 WebKit reaches web content through the agent's loopback relay and the controller's
 proxy. The proxy asks the controller for authorization before opening an upstream

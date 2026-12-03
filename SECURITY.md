@@ -74,7 +74,7 @@ necessary for maintenance commands, as described under
 - Re-enroll an agent with a replacement invitation from `neodse-server invite-agent --id ID --replace`.
 - Rotate internal service PSKs during a maintenance window and restart both peers.
 - Rotate the local VNC TLS identity using the [display configuration procedure](docs/CONFIGURATION.md#weston-drm-and-vnc-outputs); protect its private key in backups.
-- The bootstrap certificate is valid for three years. Renew it before expiry with `neodse-server renew-certificate` as described in [certificate renewal](docs/OPERATIONS.md#certificate-renewal), then redistribute trust. Prefer an organizational CA in production.
+- The API and agent WSS bootstrap certificates have separate keys and are valid for three years. Renew the selected pair with `neodse-server renew-certificate --listener api` or `--listener agent` as described in [certificate renewal](docs/OPERATIONS.md#certificate-renewal), then redistribute trust. Prefer an organizational CA in production.
 - If every administrator token is lost or disabled, run `neodse-server recover-admin` on the controller; it issues a new token and invalidates the earlier tokens of that account.
 - Change the database passphrase with `neodse-server change-passphrase`, as described in [unlocking the controller](docs/OPERATIONS.md#unlocking-the-controller). The database key stays the same, so an older keyslot backup still opens with its old passphrase.
 

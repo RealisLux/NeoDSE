@@ -13,7 +13,7 @@ advisory scope changes.
 
 ### EXC-SHARED-CONFIG-DIRECTORY
 
-Controller bootstrap creates a missing configuration directory with mode `0711` so the controller and proxy service accounts can traverse it. Each service reads its own root-owned `0640` configuration. The controller certificate is public and the private key is readable only by root and the controller group. This exception covers gosec `G301` in `internal/server/bootstrap.go`. The certificate replacement tests check key and certificate modes.
+Controller bootstrap creates a missing configuration directory with mode `0711` so the controller and proxy service accounts can traverse it. Each service reads its own root-owned `0640` configuration. Both controller listener certificates are public. Their separate private keys are readable only by root and the controller group. This exception covers gosec `G301` in `internal/server/bootstrap.go`. The certificate replacement tests check key and certificate modes.
 
 ### EXC-VNC-AUTH-SOCKET-GROUP
 

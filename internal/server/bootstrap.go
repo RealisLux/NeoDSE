@@ -64,6 +64,7 @@ func bootstrapServer(ctx context.Context, args []string) (err error) {
 		return err
 	}
 	defer clear(plan.keyPEM)
+	defer clear(plan.agentKeyPEM)
 	published, err := writeBootstrapPlan(options, plan)
 	// Only undo files published by this attempt, and only before database creation commits.
 	// Once the database exists an operator can recover with the printed token or recover-admin.
@@ -112,15 +113,17 @@ type bootstrapOptions struct {
 	endpoint          string
 	adminName         string
 
-	databasePath string
-	certPath     string
-	keyPath      string
+	databasePath                string
+	certPath                    string
+	keyPath                     string
+	agentCertPath, agentKeyPath string
 }
 
 type bootstrapPlan struct {
-	serverConfig    config.Server
-	proxyConfig     config.Proxy
-	certPEM, keyPEM []byte
+	serverConfig              config.Server
+	proxyConfig               config.Proxy
+	certPEM, keyPEM           []byte
+	agentCertPEM, agentKeyPEM []byte
 }
 
 // parseBootstrapOptions validates privileged flags and refuses unsafe replacement targets.
@@ -152,6 +155,8 @@ func parseBootstrapOptions(args []string) (bootstrapOptions, error) {
 	options.databasePath = filepath.Join(config.DefaultStateDir, "controller.db")
 	options.certPath = filepath.Join(filepath.Dir(options.configPath), "server.crt")
 	options.keyPath = filepath.Join(filepath.Dir(options.configPath), "server.key")
+	options.agentCertPath = filepath.Join(filepath.Dir(options.configPath), "agent-listener.crt")
+	options.agentKeyPath = filepath.Join(filepath.Dir(options.configPath), "agent-listener.key")
 	return options, checkBootstrapTargets(options)
 }
 
@@ -202,7 +207,7 @@ func checkBootstrapTargets(options bootstrapOptions) error {
 	// Distinct flags can still name the same file through ../ or a symlinked
 	// parent. Refuse aliases before one output can overwrite another format.
 	paths := []string{options.databasePath, storekey.Path(options.databasePath), options.databasePath + "-wal", options.databasePath + "-shm", options.databasePath + "-journal",
-		options.configPath, options.proxyPath, options.certPath, options.keyPath}
+		options.configPath, options.proxyPath, options.certPath, options.keyPath, options.agentCertPath, options.agentKeyPath}
 	seen := make(map[string]string, len(paths))
 	for _, path := range paths {
 		canonical, err := bootstrapTargetPath(path)
@@ -219,7 +224,7 @@ func checkBootstrapTargets(options bootstrapOptions) error {
 	if err := checkBootstrapAuthorityPath(options.databasePath); err != nil {
 		return err
 	}
-	for _, path := range []string{options.configPath, options.proxyPath, options.certPath, options.keyPath} {
+	for _, path := range []string{options.configPath, options.proxyPath, options.certPath, options.keyPath, options.agentCertPath, options.agentKeyPath} {
 		if info, err := os.Lstat(path); err == nil {
 			if !info.Mode().IsRegular() {
 				return fmt.Errorf("bootstrap target %s is not a regular file", path)
@@ -260,14 +265,18 @@ func bootstrapTargetPath(path string) (string, error) {
 	}
 }
 
-// buildBootstrapPlan generates one local proxy credential and the controller TLS pair.
+// buildBootstrapPlan generates one local proxy credential and independent listener TLS pairs.
 func buildBootstrapPlan(options bootstrapOptions) (bootstrapPlan, error) {
 	proxyPSK := provisioning.RandomPSK()
 	origin, err := config.WSSOrigin(options.endpoint)
 	if err != nil {
 		return bootstrapPlan{}, err
 	}
-	certPEM, keyPEM, err := generateEndpointCertificate(origin.Hostname(), nil)
+	certPEM, keyPEM, err := generateServerCertificate(nil)
+	if err != nil {
+		return bootstrapPlan{}, err
+	}
+	agentCertPEM, agentKeyPEM, err := generateEndpointCertificate(origin.Hostname())
 	if err != nil {
 		return bootstrapPlan{}, err
 	}
@@ -276,6 +285,7 @@ func buildBootstrapPlan(options bootstrapOptions) (bootstrapPlan, error) {
 	serverConfig.Server.AgentListen = options.agentListen
 	serverConfig.Server.Listen = "127.0.0.1:8443"
 	serverConfig.Server.TLSCert, serverConfig.Server.TLSKey = options.certPath, options.keyPath
+	serverConfig.Server.AgentTLSCert, serverConfig.Server.AgentTLSKey = options.agentCertPath, options.agentKeyPath
 	serverConfig.Server.ProxyInternalPSK = proxyPSK
 	serverConfig.Server.LogLevel = "info"
 	serverConfig.Server.Database = options.databasePath
@@ -290,7 +300,7 @@ func buildBootstrapPlan(options bootstrapOptions) (bootstrapPlan, error) {
 	proxyConfig.Proxy.MaxConnections = config.DefaultProxyConnections
 	proxyConfig.Proxy.MaxAgentConnections = config.DefaultProxyAgentConnections
 	proxyConfig.Proxy.LogLevel = "info"
-	return bootstrapPlan{serverConfig: serverConfig, proxyConfig: proxyConfig, certPEM: certPEM, keyPEM: keyPEM}, nil
+	return bootstrapPlan{serverConfig: serverConfig, proxyConfig: proxyConfig, certPEM: certPEM, keyPEM: keyPEM, agentCertPEM: agentCertPEM, agentKeyPEM: agentKeyPEM}, nil
 }
 
 // writeBootstrapPlan creates each output exclusively and reports the paths it published.
@@ -311,6 +321,8 @@ func writeBootstrapPlan(options bootstrapOptions, plan bootstrapPlan) ([]string,
 	}{
 		{options.certPath, plan.certPEM, 0o644, "root"},
 		{options.keyPath, plan.keyPEM, 0o640, "neodse-server"},
+		{options.agentCertPath, plan.agentCertPEM, 0o644, "root"},
+		{options.agentKeyPath, plan.agentKeyPEM, 0o640, "neodse-server"},
 		{options.proxyPath, proxyYAML, 0o640, "neodse-proxy"},
 		{options.configPath, serverYAML, 0o640, "neodse-server"},
 	}
@@ -385,18 +397,23 @@ func initializeBootstrapAuthority(ctx context.Context, options bootstrapOptions,
 // content: renew it with neodse-server renew-certificate before then.
 const (
 	serverCertificateCommonName = "NeoDSE controller"
+	agentListenerCommonName     = "NeoDSE agent listener"
 	serverCertificateYears      = 3
 )
 
 // generateServerCertificate creates a browser-compatible self-signed ECDSA certificate.
-func generateServerCertificate(additionalAddresses []net.IP, dnsNames ...string) ([]byte, []byte, error) {
-	ipAddresses := []net.IP{net.ParseIP("127.0.0.1")}
-	for _, address := range additionalAddresses {
-		if address == nil {
-			return nil, nil, errors.New("certificate address must be an IP address")
-		}
-		ipAddresses = append(ipAddresses, address)
+func generateServerCertificate(additionalAddresses []net.IP) ([]byte, []byte, error) {
+	return generateListenerCertificate(serverCertificateCommonName, append([]net.IP{net.IPv4(127, 0, 0, 1)}, additionalAddresses...), nil)
+}
+
+func generateEndpointCertificate(hostname string) ([]byte, []byte, error) {
+	if ip := net.ParseIP(hostname); ip != nil {
+		return generateListenerCertificate(agentListenerCommonName, []net.IP{ip}, nil)
 	}
+	return generateListenerCertificate(agentListenerCommonName, nil, []string{hostname})
+}
+
+func generateListenerCertificate(commonName string, ipAddresses []net.IP, dnsNames []string) ([]byte, []byte, error) {
 	privateKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		return nil, nil, err
@@ -407,7 +424,7 @@ func generateServerCertificate(additionalAddresses []net.IP, dnsNames ...string)
 		return nil, nil, err
 	}
 	now := time.Now().UTC()
-	template := x509.Certificate{SerialNumber: serial, Subject: pkix.Name{CommonName: serverCertificateCommonName}, NotBefore: now.Add(-5 * time.Minute), NotAfter: now.AddDate(serverCertificateYears, 0, 0), KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, BasicConstraintsValid: true, IPAddresses: ipAddresses, DNSNames: dnsNames}
+	template := x509.Certificate{SerialNumber: serial, Subject: pkix.Name{CommonName: commonName}, NotBefore: now.Add(-5 * time.Minute), NotAfter: now.AddDate(serverCertificateYears, 0, 0), KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, BasicConstraintsValid: true, IPAddresses: ipAddresses, DNSNames: dnsNames}
 	der, err := x509.CreateCertificate(rand.Reader, &template, &template, &privateKey.PublicKey, privateKey)
 	if err != nil {
 		return nil, nil, err
@@ -417,25 +434,6 @@ func generateServerCertificate(additionalAddresses []net.IP, dnsNames ...string)
 		return nil, nil, err
 	}
 	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER}), nil
-}
-
-func generateEndpointCertificate(hostname string, addresses []net.IP) ([]byte, []byte, error) {
-	var dns []string
-	if ip := net.ParseIP(hostname); ip != nil {
-		addresses = append(addresses, ip)
-	} else {
-		dns = []string{hostname}
-	}
-	return generateServerCertificate(addresses, dns...)
-}
-
-func writeEndpointCertificate(certPath, keyPath, hostname string, addresses []net.IP) error {
-	cert, key, err := generateEndpointCertificate(hostname, addresses)
-	if err != nil {
-		return err
-	}
-	defer clear(key)
-	return replaceCertificateFilesWithLock(certPath, keyPath, cert, key, provisioning.WriteServiceFile, nil)
 }
 
 // replaceCertificateFilesWithLock restores the previous pair if either durable
