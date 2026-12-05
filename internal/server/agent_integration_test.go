@@ -12,6 +12,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -23,6 +24,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -74,6 +76,9 @@ func newAgentUIFixtureAt(t *testing.T, path string) *agentUIFixture {
 				defer conn.Close()
 				_ = conn.SetDeadline(time.Now().Add(2 * time.Second))
 				data, err := io.ReadAll(io.LimitReader(conn, (1<<20)+1))
+				if err == nil && len(data) == 0 {
+					return // The agent canceled before sending a request.
+				}
 				if err != nil || len(data) > 1<<20 || !bytes.HasSuffix(data, []byte("\n")) {
 					t.Error("agent sent invalid IPC framing")
 					return
@@ -113,8 +118,10 @@ func newAgentUIFixtureAt(t *testing.T, path string) *agentUIFixture {
 					ui.updates++
 					ui.mu.Unlock()
 				}
-				if err := json.NewEncoder(conn).Encode(response); err != nil {
-					t.Error(err)
+				// Agent shutdown can close the socket while a reply is pending.
+				if err := json.NewEncoder(conn).Encode(response); err != nil &&
+					!errors.Is(err, syscall.EPIPE) && !errors.Is(err, syscall.ECONNRESET) {
+					t.Errorf("reply to renderer command %q: %v", request.Command, err)
 				}
 			}()
 		}
@@ -130,6 +137,30 @@ func (ui *agentUIFixture) displaying(url string) bool {
 	ui.mu.Lock()
 	defer ui.mu.Unlock()
 	return ui.mode == "playlist" && len(ui.urls) == 1 && ui.urls[0] == url
+}
+
+func TestAgentUIFixtureHandlesAbandonedReply(t *testing.T) {
+	ui := newAgentUIFixture(t)
+	conn, err := net.DialUnix("unix", nil, &net.UnixAddr{Name: ui.path, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if err := conn.CloseRead(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(conn, "{\"cmd\":\"reload\"}\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
+	fleetWait(t, nil, 5*time.Second, func() bool {
+		ui.mu.Lock()
+		defer ui.mu.Unlock()
+		return ui.updates == 1
+	})
+	ui.stop()
 }
 
 // TestRealAgentIntegration covers authenticated application, receipt semantics,
