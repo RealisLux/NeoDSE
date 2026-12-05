@@ -12,6 +12,11 @@
 
 #define RUNTIME_SOCKET_PREFIX "/run/neodse/"
 
+const char* neodse_env_setting_name(const char* name, const char* legacy_name)
+{
+    return g_getenv(name) != NULL ? name : legacy_name;
+}
+
 double neodse_env_scale(const char* name)
 {
     const char* value = g_getenv(name);
@@ -47,6 +52,25 @@ gboolean neodse_env_visibility(const char* name, gboolean fallback)
         g_printerr("[UI] ! Invalid %s; using %s\n", name, fallback ? "show" : "hide");
     }
     return fallback;
+}
+
+guint neodse_env_disconnect_grace_seconds(void)
+{
+    const char* name = "NEODSE_UI_DISCONNECT_GRACE_SECONDS";
+    const guint fallback = 5;
+    const char* value = g_getenv(name);
+    if (value == NULL || *value == '\0')
+    {
+        return fallback;
+    }
+
+    guint64 seconds;
+    if (!g_ascii_string_to_unsigned(value, 10, 0, 3600, &seconds, NULL))
+    {
+        g_printerr("[UI] ! Invalid %s; using %u\n", name, fallback);
+        return fallback;
+    }
+    return (guint)seconds;
 }
 
 static GUri* parse_bounded_uri(const char* value, size_t maximum)

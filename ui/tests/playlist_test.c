@@ -67,6 +67,13 @@ guint __wrap_g_timeout_add_seconds(guint interval, GSourceFunc callback, gpointe
     return id;
 }
 
+guint __wrap_g_timeout_add(guint interval, GSourceFunc callback, gpointer data)
+{
+    /* The grace timer takes milliseconds, but the configured duration is in whole seconds. */
+    g_assert_cmpuint(interval % 1000, ==, 0);
+    return __wrap_g_timeout_add_seconds(interval / 1000, callback, data);
+}
+
 /* __wrap_g_source_remove makes cancellation observable without a GLib event loop. */
 gboolean __wrap_g_source_remove(guint id)
 {
@@ -201,6 +208,7 @@ static void reset_fixture(void)
     created_views = removed_views = loaded_views = reloaded_views = 0;
     state.stack = (GtkWidget*)&stack_marker;
     state.waiting_view = (GtkWidget*)&waiting_marker;
+    state.disconnect_grace_seconds = 5;
 }
 
 /* apply_playlist exercises the public production entry point with distinct documents. */
@@ -233,6 +241,118 @@ static void finish_fixture(void)
         g_assert_false(timers[i].active);
     }
     g_assert_cmpint(created_views, ==, removed_views);
+}
+
+static void test_default_preserves_connection_health(void)
+{
+    reset_fixture();
+    apply_playlist(1, 0, 0);
+    state.control_state = CONTROL_DISCONNECTED;
+    state.proxy_relay_failure = TRUE;
+    state.proxy_content_failures = 1;
+
+    finish_fixture();
+    g_assert_cmpint(state.control_state, ==, CONTROL_DISCONNECTED);
+    g_assert_true(state.proxy_relay_failure);
+    g_assert_cmpuint(state.proxy_content_failures, ==, 0);
+}
+
+static void test_disconnect_grace_preserves_views(void)
+{
+    reset_fixture();
+    apply_playlist(3, 10, 1000);
+    WebKitWebView* views[MAX_VIEWS];
+    memcpy(views, state.views, sizeof(views));
+
+    state.control_state = CONTROL_DISCONNECTED;
+    playlist_connection_changed();
+    guint grace = state.disconnect_timer;
+    g_assert_cmpuint(grace, >, 0);
+    assert_visible(0);
+
+    wall_clock = 1020;
+    advance_timers(4);
+    assert_visible(2);
+    state.proxy_relay_failure = TRUE;
+    playlist_connection_changed();
+    state.control_state = CONTROL_CONNECTED;
+    playlist_connection_changed();
+    g_assert_cmpuint(state.disconnect_timer, ==, grace);
+
+    advance_timers(1);
+    g_assert_true(visible_view == state.waiting_view);
+    g_assert_true(state.playlist.started);
+    wall_clock = 1040;
+    advance_timers(3);
+    g_assert_true(visible_view == state.waiting_view);
+
+    state.proxy_relay_failure = FALSE;
+    playlist_connection_changed();
+    assert_visible(1);
+    g_assert_cmpmem(views, sizeof(views), state.views, sizeof(state.views));
+    g_assert_cmpint(loaded_views, ==, 3);
+    g_assert_cmpint(removed_views, ==, 0);
+    finish_fixture();
+}
+
+static void test_disconnect_grace_cancellation(void)
+{
+    reset_fixture();
+    apply_playlist(1, 0, 1000);
+
+    state.proxy_relay_failure = TRUE;
+    playlist_connection_changed();
+    guint grace = state.disconnect_timer;
+    g_assert_cmpuint(grace, >, 0);
+    advance_timers(4);
+
+    state.proxy_relay_failure = FALSE;
+    playlist_connection_changed();
+    g_assert_false(timers[grace - 1].active);
+    advance_timers(10);
+    assert_visible(0);
+
+    state.proxy_relay_failure = TRUE;
+    playlist_connection_changed();
+    g_assert_cmpuint(state.disconnect_timer, >, 0);
+    finish_fixture();
+    advance_timers(5);
+    assert_visible(-1);
+}
+
+static void test_disconnect_without_grace(void)
+{
+    reset_fixture();
+    state.disconnect_grace_seconds = 0;
+    apply_playlist(1, 0, 1000);
+    state.control_state = CONTROL_DISCONNECTED;
+    playlist_connection_changed();
+    g_assert_true(visible_view == state.waiting_view);
+    g_assert_cmpuint(state.disconnect_timer, ==, 0);
+    state.control_state = CONTROL_CONNECTED;
+    playlist_connection_changed();
+    assert_visible(0);
+    finish_fixture();
+}
+
+static void test_scheduled_playlist_waits_for_reconnection(void)
+{
+    reset_fixture();
+    apply_playlist(1, 0, 1005);
+    state.control_state = CONTROL_DISCONNECTED;
+    playlist_connection_changed();
+    assert_visible(-1);
+    g_assert_cmpuint(state.disconnect_timer, ==, 0);
+
+    wall_clock = 1010;
+    advance_timers(1);
+    g_assert_true(visible_view == state.waiting_view);
+    g_assert_true(state.playlist.started);
+
+    state.control_state = CONTROL_CONNECTED;
+    playlist_connection_changed();
+    assert_visible(0);
+    finish_fixture();
 }
 
 /* Forward and backward corrections while waiting must be observed on the next tick. */
@@ -470,6 +590,14 @@ static void test_independent_page_recovery(void)
 int main(int argc, char** argv)
 {
     g_test_init(&argc, &argv, NULL);
+    g_test_add_func(
+        "/playlist/default-preserves-connection-health", test_default_preserves_connection_health);
+    g_test_add_func(
+        "/playlist/disconnect-grace-preserves-views", test_disconnect_grace_preserves_views);
+    g_test_add_func("/playlist/disconnect-grace-cancellation", test_disconnect_grace_cancellation);
+    g_test_add_func("/playlist/disconnect-without-grace", test_disconnect_without_grace);
+    g_test_add_func("/playlist/scheduled-playlist-waits-for-reconnection",
+        test_scheduled_playlist_waits_for_reconnection);
     g_test_add_func("/playlist/waiting-clock-steps", test_waiting_clock_steps);
     g_test_add_func("/playlist/backward-step-deadline", test_backward_step_past_original_deadline);
     g_test_add_func("/playlist/active-clock-rollback", test_active_clock_rollback);

@@ -311,11 +311,6 @@ func (s *Server) contentStream(w http.ResponseWriter, r *http.Request) {
 		}
 		l.mu.Unlock()
 	}()
-	ws, err := websocket.Accept(w, r, nil)
-	if err != nil {
-		return
-	}
-	defer ws.CloseNow()
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 	go func() {
@@ -328,9 +323,17 @@ func (s *Server) contentStream(w http.ResponseWriter, r *http.Request) {
 	d := net.Dialer{Timeout: 5 * time.Second}
 	upstream, err := d.DialContext(ctx, "tcp4", s.config.Server.ContentProxy)
 	if err != nil {
+		// Upgrade only after reaching the proxy so the agent can distinguish
+		// an unavailable proxy from a content stream that closed normally.
+		http.Error(w, "content proxy unavailable", http.StatusBadGateway)
 		return
 	}
 	defer upstream.Close()
+	ws, err := websocket.Accept(w, r, nil)
+	if err != nil {
+		return
+	}
+	defer ws.CloseNow()
 	stream := websocket.NetConn(ctx, ws, websocket.MessageBinary)
 	ws.SetReadLimit(64 << 10)
 	stop := context.AfterFunc(ctx, func() {

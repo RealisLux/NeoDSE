@@ -60,6 +60,7 @@ void playlist_clear(void)
 {
     RendererState* state = renderer_state();
     g_clear_handle_id(&state->rotation_timer, g_source_remove);
+    g_clear_handle_id(&state->disconnect_timer, g_source_remove);
     /* Ignore final signals emitted synchronously when a discarded view stops loading. */
     int count = state->playlist.count;
     state->playlist = (Playlist) { 0 };
@@ -80,9 +81,18 @@ static gboolean update_from_clock(gpointer data)
     (void)data;
     RendererState* state = renderer_state();
     Playlist* playlist = &state->playlist;
+    if (playlist->count == 0)
+    {
+        return G_SOURCE_REMOVE;
+    }
+
     time_t now = time(NULL);
     playlist->started = now >= playlist->start_time;
     if (!playlist->started)
+    {
+        g_clear_handle_id(&state->disconnect_timer, g_source_remove);
+    }
+    if (!playlist->started || (state->playlist_disconnected && state->disconnect_timer == 0))
     {
         show_waiting_screen();
         return G_SOURCE_CONTINUE;
@@ -98,6 +108,36 @@ static gboolean update_from_clock(gpointer data)
     gtk_stack_set_visible_child(GTK_STACK(state->stack), view);
     gtk_widget_grab_focus(view);
     return G_SOURCE_CONTINUE;
+}
+
+/* Show the outage without removing any of the loaded playlist widgets. */
+static gboolean expire_disconnect_grace(gpointer data)
+{
+    renderer_state()->disconnect_timer = 0;
+    update_from_clock(data);
+    return G_SOURCE_REMOVE;
+}
+
+void playlist_connection_changed(void)
+{
+    RendererState* state = renderer_state();
+    gboolean disconnected
+        = state->control_state == CONTROL_DISCONNECTED || state->proxy_relay_failure;
+    if (state->playlist_disconnected == disconnected)
+    {
+        return;
+    }
+
+    /* One grace period covers every uninterrupted outage, even if its cause changes. */
+    state->playlist_disconnected = disconnected;
+    if (disconnected && state->playlist.started && state->disconnect_grace_seconds > 0)
+    {
+        state->disconnect_timer
+            = g_timeout_add(state->disconnect_grace_seconds * 1000, expire_disconnect_grace, NULL);
+        return;
+    }
+    g_clear_handle_id(&state->disconnect_timer, g_source_remove);
+    update_from_clock(NULL);
 }
 
 void playlist_sync(int interval, time_t start_time)
@@ -149,7 +189,6 @@ void webview_restore_default(void)
 {
     RendererState* state = renderer_state();
     playlist_clear();
-    state->proxy_relay_failure = FALSE;
     g_clear_handle_id(&state->custom_banner_timer, g_source_remove);
     update_overlays();
     show_waiting_screen();

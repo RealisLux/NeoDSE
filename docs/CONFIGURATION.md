@@ -221,16 +221,16 @@ Weston and the UI read `/etc/neodse/display.env` through systemd's
 sudoedit /etc/neodse/display.env
 ```
 
-For example, increase banner and logo sizes on a 4K display and show device
-information on the waiting screen:
+This example increases the banner and status illustration sizes on a 4K display
+and shows device information on status screens.
 
 ```ini
 NEODSE_BANNER_SCALE=2.0
-NEODSE_WAITING_LOGO_SCALE=3.0
+NEODSE_UI_STATUS_ARTWORK_SCALE=3.0
 NEODSE_UI_DEVICE_INFO=show
 ```
 
-Restart the UI to apply appearance changes; this briefly interrupts the display:
+Restart the UI to apply display settings. This briefly interrupts the display.
 
 ```sh
 sudo systemctl restart neodse-ui.service
@@ -250,31 +250,50 @@ the defaults below.
 
 | Environment variable | Default | Effect |
 | --- | --- | --- |
-| `NEODSE_WAITING_LOGO_SCALE` | `1.0` | Waiting-screen logo scale; `3.0` is its native 2048 × 682 size, reduced to fit smaller screens |
-| `NEODSE_STATUS_LOGO_SCALE` | `1.0` | Bottom-right playlist status N scale; approximately 48 × 32 pixels at `1.0` |
+| `NEODSE_UI_DISCONNECT_GRACE_SECONDS` | `5` | Whole seconds of continuous controller or content-proxy outage before switching from playback to the disconnection screen. Use `0` to switch immediately. Accepted range is `0`–`3600`. |
+| `NEODSE_UI_STATUS_ARTWORK_SCALE` | `1.0` | Status-screen illustration scale, limited to fit the display |
+| `NEODSE_STATUS_LOGO_SCALE` | `1.0` | Bottom-right status N scale; approximately 48 × 32 pixels at `1.0` |
 | `NEODSE_FRIENDLY_NAME_SCALE` | `1.0` | Top-left display-name scale |
 | `NEODSE_CLOCK_SCALE` | `1.0` | Top-right clock scale |
 | `NEODSE_BANNER_SCALE` | `1.0` | Notification-banner scale |
 | `NEODSE_BORDER_WIDTH` | `6` | Screen-border width in GTK logical pixels, integer `1`–`64`; invalid values use the default. Colors follow the banner palette: info blue, warning orange, critical red |
 | `NEODSE_BORDER_FLASH` | `off` | Set to `on` to flash the screen border: 500 ms visible, 500 ms hidden. Each new request starts visible; expiry and waiting-screen visibility follow the banner rules. Invalid values use `off` |
 | `NEODSE_UI_ZOOM` | `1.0` | WebKit content scale |
-| `NEODSE_UI_LOGO_ANIMATION` | `show` | Animated N; `hide` leaves the completed N visible |
-| `NEODSE_UI_STATUS_LOGO` | `show` | Static colored N indicating connection health during playlist playback |
+| `NEODSE_UI_STATUS_ANIMATION` | `show` | Animate the activity dots on status screens. With `hide` or GTK animations disabled, the dots stay still |
+| `NEODSE_UI_STATUS_LOGO` | `show` | Static colored N indicating connection health on status screens and during playlist playback |
 | `NEODSE_UI_FRIENDLY_NAME` | `show` | Display-name overlay when `agent.friendly_name` is configured |
 | `NEODSE_UI_CLOCK` | `show` | Current device-local time in 24-hour `HH:MM:SS` format |
-| `NEODSE_UI_DEVICE_INFO` | `hide` | Agent name and LAN address on the waiting screen |
-| `NEODSE_UI_STATUS_MESSAGE` | `hide` | Latest status message below the waiting-screen logo |
-| `NEODSE_UI_WAITING_OVERLAYS` | `hide` | Allow banners, screen borders, display name and clock on the waiting screen; individual visibility settings still apply. Playlist overlays are unaffected |
+| `NEODSE_UI_DEVICE_INFO` | `hide` | Agent name and LAN address on status screens |
+| `NEODSE_UI_STATUS_MESSAGE` | `hide` | Show additional agent diagnostics below the status-screen illustration and heading |
+| `NEODSE_UI_STATUS_OVERLAYS` | `hide` | Allow banners, screen borders, display name and clock on status screens, subject to their individual visibility settings |
 
-The waiting screen is native GTK on a black background. Its logo indicates the
-latest severity: blue for information, green for success, amber for warning and
-red for critical. GTK's disabled-animation preference also makes the N static.
+Existing display configurations can still use these aliases. The current key
+takes precedence when both are set.
+
+| Earlier key | Current key |
+| --- | --- |
+| `NEODSE_WAITING_LOGO_SCALE` | `NEODSE_UI_STATUS_ARTWORK_SCALE` |
+| `NEODSE_UI_LOGO_ANIMATION` | `NEODSE_UI_STATUS_ANIMATION` |
+| `NEODSE_UI_WAITING_OVERLAYS` | `NEODSE_UI_STATUS_OVERLAYS` |
+
+Native GTK status screens cover display startup, connecting to the controller,
+waiting for a playlist assignment or scheduled start, and loss of controller
+or content-proxy connectivity. The heading and illustration identify the current
+state, and the corner N matches the illustration's status color. Device
+identifiers and detailed agent messages are optional.
 Set these in the [display configuration file](#display-configuration-file).
 
-During playlist playback, transport or proxy-relay failures make the status logo
-red. Otherwise, it stays amber while any playlist page has a load or proxy
-failure. A successful background page does not clear another page's warning;
-failed pages must recover or be replaced.
+When the agent loses its controller connection or the relay encounters an
+unavailable content proxy, the corner N turns red. An active playlist stays
+visible during the grace period. A continuous outage then switches the display
+to the disconnection screen while the WebKit views stay loaded. Playback returns
+to the playlist position for the current time after connectivity recovers.
+If no playlist is playing, the disconnection screen appears as soon as the
+failure is reported.
+
+An individual page load or proxy error turns the corner N amber when the
+controller and proxy connections are healthy. A page's warning clears when
+that page recovers or is replaced.
 
 ## Server and transport
 

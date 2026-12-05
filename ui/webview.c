@@ -13,6 +13,8 @@
 
 static RendererState* current_renderer;
 
+static void configure_network_proxy(void);
+
 RendererState* renderer_state(void)
 {
     if (current_renderer == NULL || current_renderer->owner != g_thread_self())
@@ -122,6 +124,12 @@ static gboolean proxy_authenticate_cb(
 WebKitWebView* create_web_view(int index)
 {
     RendererState* state = renderer_state();
+    if (state->network_session == NULL)
+    {
+        state->network_session = webkit_network_session_new_ephemeral();
+        browser_configure_session(state->network_session);
+        configure_network_proxy();
+    }
     WebKitWebView* view = WEBKIT_WEB_VIEW(
         g_object_new(WEBKIT_TYPE_WEB_VIEW, "network-session", state->network_session, NULL));
     WebKitSettings* settings = webkit_web_view_get_settings(view);
@@ -177,10 +185,8 @@ void webview_init(GMainLoop* main_loop)
     RendererState* state = g_new0(RendererState, 1);
     current_renderer = state;
     state->owner = g_thread_self();
-    state->network_session = webkit_network_session_new_ephemeral();
-    browser_configure_session(state->network_session);
-    configure_network_proxy();
     state->webview_zoom_level = neodse_env_scale("NEODSE_UI_ZOOM");
+    state->disconnect_grace_seconds = neodse_env_disconnect_grace_seconds();
     state->show_status_logo = neodse_env_visibility("NEODSE_UI_STATUS_LOGO", TRUE);
     state->status_logo_scale = neodse_env_scale("NEODSE_STATUS_LOGO_SCALE");
 
@@ -204,13 +210,16 @@ void webview_init(GMainLoop* main_loop)
     gtk_widget_set_cursor_from_name(state->waiting_view, "none");
     g_signal_connect(
         state->window, "close-request", G_CALLBACK(window_close_request_cb), main_loop);
-    update_waiting_screen(NULL, NULL, NULL, NULL);
 }
 
 void webview_set_proxy_config(const char* url)
 {
-    g_set_str(&renderer_state()->proxy_url, url);
-    configure_network_proxy();
+    RendererState* state = renderer_state();
+    g_set_str(&state->proxy_url, url);
+    if (state->network_session != NULL)
+    {
+        configure_network_proxy();
+    }
     ipc_proxy_state_changed();
     update_overlays();
 }
@@ -230,20 +239,9 @@ void webview_set_default_status(const char* agent_name, const char* friendly_nam
     }
     g_print("[UI] Waiting status stage=%s severity=%s\n", stage, severity);
 
-    if (g_str_equal(stage, "proxy_connection_lost"))
-    {
-        state->proxy_relay_failure = TRUE;
-    }
-    else if (g_str_equal(stage, "proxy_connection_restored"))
-    {
-        state->proxy_relay_failure = FALSE;
-    }
-    else
-    {
-        state->transport_failure = neodse_transport_failure_stage(stage);
-    }
+    update_waiting_status(agent_name, agent_ip, stage, message);
+    playlist_connection_changed();
     update_overlays();
-    update_waiting_screen(agent_name, agent_ip, severity, message);
 }
 
 void webview_set_proxy_auth(const char* agent_id, const char* token)
@@ -267,9 +265,9 @@ void webview_destroy(void)
     RendererState* state = renderer_state();
     playlist_clear();
     destroy_overlays();
+    gtk_window_destroy(GTK_WINDOW(state->window));
     destroy_waiting_screen();
     g_clear_pointer(&state->status_logo_mask, cairo_surface_destroy);
-    gtk_window_destroy(GTK_WINDOW(state->window));
     g_free(state->proxy_url);
     g_free(state->proxy_agent_id);
     g_free(state->proxy_auth_token);

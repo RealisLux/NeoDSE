@@ -41,6 +41,7 @@ func (a *Agent) heartbeat(ctx context.Context) {
 		if err := a.sendStatus(); err != nil {
 			a.verbosef("! Transport status update failed: %v", err)
 		}
+		a.probeProxyRelayRecovery(ctx)
 	}
 }
 

@@ -125,8 +125,11 @@ With several pages, `interval` is required: the time each page stays visible,
 from 10 to 86400 seconds. A single page stays displayed and takes no `interval`.
 `start_at` is the Unix time when rotation starts, and the waiting screen remains
 until then; omit it or use `0` to start immediately. Displays rotate by
-wall-clock time, so playlists with the same timing stay in step. Offline
-displays receive saved changes when they reconnect.
+wall-clock time, so playlists with the same timing stay in step. During a
+sustained connection loss the display shows a disconnection screen and keeps
+the playlist views loaded. Offline displays receive saved changes when they
+reconnect. See [UI settings](CONFIGURATION.md#ui-appearance-settings) for the
+disconnect grace period.
 
 <details>
 <summary>Reload pages, restore the waiting screen or revoke web access</summary>
@@ -206,7 +209,7 @@ Banners hold up to 256 Unicode characters on one line, truncated with an
 ellipsis when too wide, and last 1–300 seconds at `info`, `warning` or
 `critical` severity. A new custom banner replaces the previous one and appears
 below the display name and clock. The waiting screen hides banners unless
-`NEODSE_UI_WAITING_OVERLAYS=show` is set.
+`NEODSE_UI_STATUS_OVERLAYS=show` is set.
 
 The bottom-right N shows connection health during playlist playback. Its
 visibility and size, and waiting-screen status messages, are controlled by the
@@ -229,7 +232,7 @@ Like a banner, the border lasts 1–300 seconds and expires automatically. A new
 replaces its color and restarts its timer. It surrounds the full viewport without
 resizing the page or intercepting input, stays visible across playlist changes,
 and follows the banner's waiting-screen setting: it is hidden unless
-`NEODSE_UI_WAITING_OVERLAYS=show`. Its timer continues while hidden.
+`NEODSE_UI_STATUS_OVERLAYS=show`. Its timer continues while hidden.
 A UI restart clears it. Set `NEODSE_BORDER_WIDTH` in `display.env` to adjust its
 width. Set `NEODSE_BORDER_FLASH=on` to alternate 500 ms visible and 500 ms hidden;
 the default is a steady border (`off`). Each new request starts visible. When a

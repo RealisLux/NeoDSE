@@ -22,6 +22,7 @@ import (
 const (
 	proxyRelayConnections        = 64
 	proxyRelayDialTimeout        = 10 * time.Second
+	proxyRelayProbeTimeout       = 3 * time.Second
 	proxyRelayFailureLogInterval = 30 * time.Second
 )
 
@@ -78,13 +79,14 @@ func (a *Agent) relayProxyConnection(ctx context.Context, client net.Conn, upstr
 		return
 	}
 	dialCtx, cancel := context.WithTimeout(ctx, proxyRelayDialTimeout)
-	opts := &websocket.DialOptions{HTTPClient: a.client, HTTPHeader: http.Header{"X-NeoDSE-Session": {sessionID}}}
-	ws, _, err := websocket.Dial(dialCtx, strings.TrimRight(upstreamAddress, "/")+"/v2/content/"+a.config.Agent.ID, opts)
+	ws, response, err := a.dialProxyRelay(dialCtx, upstreamAddress, sessionID)
 	cancel()
 	if err != nil {
 		if ctx.Err() == nil {
 			a.logProxyRelayFailure("upstream_dial", err)
-			a.setProxyRelayAvailability(false)
+			if response == nil || response.StatusCode == http.StatusBadGateway {
+				a.setProxyRelayAvailability(false)
+			}
 		}
 		return
 	}
@@ -100,6 +102,41 @@ func (a *Agent) relayProxyConnection(ctx context.Context, client net.Conn, upstr
 	if ctx.Err() == nil && !expectedProxyRelayClosure(firstErr) {
 		a.logProxyRelayFailure("transfer", firstErr)
 		a.setProxyRelayAvailability(false)
+	}
+}
+
+func (a *Agent) dialProxyRelay(ctx context.Context, upstreamAddress, sessionID string) (*websocket.Conn, *http.Response, error) {
+	opts := &websocket.DialOptions{HTTPClient: a.client, HTTPHeader: http.Header{"X-NeoDSE-Session": {sessionID}}}
+	return websocket.Dial(ctx, strings.TrimRight(upstreamAddress, "/")+"/v2/content/"+a.config.Agent.ID, opts)
+}
+
+// probeProxyRelayRecovery runs only after a reported proxy failure. It lets
+// the renderer recover even if a hidden page sends no further requests.
+func (a *Agent) probeProxyRelayRecovery(ctx context.Context) {
+	a.proxyRelayStateMu.Lock()
+	failed := a.proxyRelayFailed
+	a.proxyRelayStateMu.Unlock()
+	if !failed {
+		return
+	}
+
+	a.sessionMu.Lock()
+	sessionID := a.sessionID
+	a.sessionMu.Unlock()
+	if sessionID == "" {
+		return
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, proxyRelayProbeTimeout)
+	defer cancel()
+	ws, _, err := a.dialProxyRelay(probeCtx, a.config.Transport.URL, sessionID)
+	if err != nil {
+		return
+	}
+	_ = ws.CloseNow()
+	a.sessionMu.Lock()
+	defer a.sessionMu.Unlock()
+	if a.sessionID == sessionID {
+		a.setProxyRelayAvailability(true)
 	}
 }
 

@@ -70,11 +70,8 @@ contents:
     dst: /etc/sudoers.d/neodse-agent
     type: config
     file_info: { mode: 0440 }
-  - src: assets/images/logo-wordmark.png
-    dst: /usr/share/neodse/logo-wordmark.png
-    file_info: { mode: 0644, owner: root, group: root }
-  - src: assets/images/logo-animation-atlas.png
-    dst: /usr/share/neodse/logo-animation-atlas.png
+  - src: assets/images/logo-status-mask.png
+    dst: /usr/share/neodse/logo-status-mask.png
     file_info: { mode: 0644, owner: root, group: root }
   - src: assets/sounds/info.wav
     dst: /usr/share/neodse/info.wav

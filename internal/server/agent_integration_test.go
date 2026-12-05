@@ -45,6 +45,7 @@ type agentUIFixture struct {
 	urls         []string
 	proxyToken   string
 	proxyURL     string
+	proxyStage   string
 	credentials  int
 	updates      int
 	failPlaylist atomic.Bool
@@ -88,6 +89,7 @@ func newAgentUIFixtureAt(t *testing.T, path string) *agentUIFixture {
 					URL     string   `json:"url"`
 					Token   string   `json:"token"`
 					URLs    []string `json:"urls"`
+					Stage   string   `json:"stage"`
 				}
 				if err := json.Unmarshal(data, &request); err != nil {
 					t.Error("agent sent invalid IPC JSON")
@@ -104,6 +106,12 @@ func newAgentUIFixtureAt(t *testing.T, path string) *agentUIFixture {
 					ui.proxyToken = request.Token
 					ui.credentials++
 					ui.mu.Unlock()
+				case "status":
+					if strings.HasPrefix(request.Stage, "proxy_connection_") {
+						ui.mu.Lock()
+						ui.proxyStage = request.Stage
+						ui.mu.Unlock()
+					}
 				case "playlist", "default":
 					if request.Command == "playlist" && ui.failPlaylist.Swap(false) {
 						response = map[string]string{"status": "failed", "error": "simulated renderer failure"}
@@ -172,7 +180,7 @@ func TestRealAgentIntegration(t *testing.T) {
 	settings.Server.ContentLimits = config.ConnectionLimits{MaxConnections: 1, MaxAgentConnections: 1}
 	controller := testServerWithAgents(t, settings)
 	streamEnded := make(chan struct{})
-	content := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	proxyHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.String() == "http://content.example/hold" {
 			w.WriteHeader(http.StatusOK)
 			w.(http.Flusher).Flush()
@@ -185,9 +193,11 @@ func TestRealAgentIntegration(t *testing.T) {
 			return
 		}
 		io.WriteString(w, "proxied page")
-	}))
+	})
+	content := httptest.NewServer(proxyHandler)
 	t.Cleanup(content.Close)
-	controller.config.Server.ContentProxy = content.Listener.Addr().String()
+	proxyAddress := content.Listener.Addr().String()
+	controller.config.Server.ContentProxy = proxyAddress
 	edge := testDeviceListener(t, controller)
 	controller.startBackgroundServices(ctx)
 	t.Cleanup(func() { cancel(); controller.workers.Wait() })
@@ -267,6 +277,34 @@ func TestRealAgentIntegration(t *testing.T) {
 	if err != nil || resp.StatusCode != http.StatusOK || string(body) != "proxied page" {
 		t.Fatalf("content stream: HTTP %d, %q, %v", resp.StatusCode, body, err)
 	}
+
+	// The proxy can fail independently of the control session. Once the UI
+	// receives the outage, recovery must work without another page request.
+	content.Close()
+	browser.CloseIdleConnections()
+	if resp, err := browser.Get("http://content.example/page"); err == nil {
+		resp.Body.Close()
+		t.Fatal("content request succeeded without a proxy")
+	}
+	fleetWait(t, failures, 5*time.Second, func() bool {
+		ui.mu.Lock()
+		defer ui.mu.Unlock()
+		return ui.proxyStage == "proxy_connection_lost"
+	})
+	restored := httptest.NewUnstartedServer(proxyHandler)
+	_ = restored.Listener.Close()
+	restored.Listener, err = net.Listen("tcp4", proxyAddress)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored.Start()
+	t.Cleanup(restored.Close)
+	fleetWait(t, failures, 20*time.Second, func() bool {
+		ui.mu.Lock()
+		defer ui.mu.Unlock()
+		return ui.proxyStage == "proxy_connection_restored"
+	})
+
 	for path, want := range map[string]int{"/v2/content/real-display": 403, "/v2/control/another-display": 403, "/internal/v1/proxy/authorize": 404, "/api/v1/agents": 404} {
 		resp, err := enrolledClient.Get(edge.URL + path)
 		if err != nil {

@@ -1,5 +1,5 @@
 /*
- * File purpose: Builds the native waiting screen and manages its logo animation and status.
+ * File purpose: Renders native status scenes while no playlist page is visible.
  * Copyright (c) 2026 RealisLux
  * SPDX-License-Identifier: MIT
  * Project: https://github.com/RealisLux/NeoDSE
@@ -8,422 +8,470 @@
 #include "renderer_state.h"
 #include "validation.h"
 
-/* NEODSE_WAITING_LOGO_SCALE at which the logo has its native size. */
-#define LOGO_NATIVE_SCALE 3.0
-#define LOGO_NATIVE_WIDTH 2048
-#define LOGO_NATIVE_HEIGHT 682
-/* Position of the animated cell over the wordmark at native size. */
-#define LOGO_ATLAS_CELL_X 40
-#define LOGO_ATLAS_CELL_Y 100
+#define ART_WIDTH 336.0
+#define ART_HEIGHT 144.0
+#define ACTIVITY_INTERVAL_MS 250
+#define SCREEN_MARGIN 16
 
-/* configure_waiting_screen reads waiting-logo and waiting-text settings. */
-static void configure_waiting_screen(void)
+typedef enum
 {
-    RendererState* state = renderer_state();
-    state->waiting_logo_scale = neodse_env_scale("NEODSE_WAITING_LOGO_SCALE");
-    /* Hiding the animation leaves the completed N visible. */
-    state->waiting_logo_enabled = neodse_env_visibility("NEODSE_UI_LOGO_ANIMATION", TRUE);
-    /* Device identifiers and status text are opt-in. */
-    state->show_device_info = neodse_env_visibility("NEODSE_UI_DEVICE_INFO", FALSE);
-    state->show_status_message = neodse_env_visibility("NEODSE_UI_STATUS_MESSAGE", FALSE);
+    SCENE_STARTING,
+    SCENE_CONNECTING,
+    SCENE_WAITING,
+    SCENE_SCHEDULED,
+    SCENE_DISCONNECTED,
+    SCENE_PROXY_UNAVAILABLE,
+} WaitingScene;
+
+static const struct
+{
+    const char* title;
+    const char* subtitle;
+    const char* severity;
+} scenes[] = {
+    [SCENE_STARTING] = { "Starting display", "Waiting for the local control agent.", "info" },
+    [SCENE_CONNECTING]
+    = { "Connecting to controller", "Waiting for a connection to the control server.", "info" },
+    [SCENE_WAITING] = { "Waiting for playlist", "Assigned content will appear here.", "success" },
+    [SCENE_SCHEDULED]
+    = { "Playlist scheduled", "Playback will begin at the configured time.", "success" },
+    [SCENE_DISCONNECTED]
+    = { "Connection lost", "Trying to reconnect to the control server.", "critical" },
+    [SCENE_PROXY_UNAVAILABLE]
+    = { "Content proxy unavailable", "Trying to reconnect to the content proxy.", "critical" },
+};
+
+struct WaitingScreen
+{
+    GtkWidget* content;
+    GtkWidget* artwork;
+    GtkWidget* title;
+    GtkWidget* subtitle;
+    GtkWidget* activity;
+    GtkWidget* details;
+    GtkWidget* device_info;
+    char* control_message;
+    char* proxy_message;
+    WaitingScene scene;
+    GdkRGBA accent;
+    double artwork_scale;
+    gboolean animation_enabled;
+    guint activity_timer;
+    guint activity_phase;
+};
+
+static WaitingScene select_scene(const RendererState* state)
+{
+    if (state->control_state == CONTROL_DISCONNECTED)
+    {
+        return SCENE_DISCONNECTED;
+    }
+    if (state->proxy_relay_failure)
+    {
+        return SCENE_PROXY_UNAVAILABLE;
+    }
+    if (state->playlist.count > 0 && !state->playlist.started)
+    {
+        return SCENE_SCHEDULED;
+    }
+    switch (state->control_state)
+    {
+    case CONTROL_STARTING:
+        return SCENE_STARTING;
+    case CONTROL_CONNECTING:
+        return SCENE_CONNECTING;
+    default:
+        return SCENE_WAITING;
+    }
 }
 
-/* Each phase advances at one rate, including the three held frames. */
-static int waiting_logo_frame(gint64 elapsed_us, guint* delay_ms)
+const char* waiting_screen_severity(const RendererState* state)
 {
-    static const struct
-    {
-        int frames;
-        int frame_ms;
-    } phases[] = {
-        { 1, 160 }, /* blank */
-        { LOGO_COMPLETED_FRAME - 1, 40 }, /* draw */
-        { 1, 840 }, /* completed N */
-        { LOGO_FRAME_COUNT - LOGO_COMPLETED_FRAME - 2, 40 }, /* dissolve */
-        { 1, 800 }, /* blank */
-    };
-    int cycle_ms = 0;
-    for (guint i = 0; i < G_N_ELEMENTS(phases); i++)
-    {
-        cycle_ms += phases[i].frames * phases[i].frame_ms;
-    }
-    int elapsed_ms = (elapsed_us / 1000) % cycle_ms;
-    int first = 0;
-    for (guint i = 0; i < G_N_ELEMENTS(phases); i++)
-    {
-        int frame_ms = phases[i].frame_ms;
-        int span = phases[i].frames * frame_ms;
-        if (elapsed_ms < span)
-        {
-            *delay_ms = frame_ms - elapsed_ms % frame_ms;
-            return first + elapsed_ms / frame_ms;
-        }
-        elapsed_ms -= span;
-        first += phases[i].frames;
-    }
-    g_assert_not_reached();
+    return scenes[select_scene(state)].severity;
 }
 
-/* draw_waiting_wordmark paints the static wordmark inside the fitted logo bounds. */
-static void draw_waiting_wordmark(
-    GtkDrawingArea* area, cairo_t* cr, int width, int height, gpointer user_data)
+static void rounded_box(cairo_t* cr, double x, double y, double width, double height, double radius)
+{
+    cairo_new_sub_path(cr);
+    cairo_arc(cr, x + width - radius, y + radius, radius, -G_PI_2, 0);
+    cairo_arc(cr, x + width - radius, y + height - radius, radius, 0, G_PI_2);
+    cairo_arc(cr, x + radius, y + height - radius, radius, G_PI_2, G_PI);
+    cairo_arc(cr, x + radius, y + radius, radius, G_PI, 3 * G_PI_2);
+    cairo_close_path(cr);
+}
+
+static void line(cairo_t* cr, double x1, double y1, double x2, double y2)
+{
+    cairo_move_to(cr, x1, y1);
+    cairo_line_to(cr, x2, y2);
+}
+
+/* GTK retains this drawing node while the separate activity widget animates. */
+static void draw_artwork(GtkDrawingArea* area, cairo_t* cr, int width, int height, gpointer data)
 {
     (void)area;
-    (void)user_data;
+    const WaitingScreen* screen = data;
+    gboolean offline
+        = screen->scene == SCENE_DISCONNECTED || screen->scene == SCENE_PROXY_UNAVAILABLE;
+    gboolean waiting = screen->scene == SCENE_WAITING || screen->scene == SCENE_SCHEDULED;
+    cairo_scale(cr, width / ART_WIDTH, height / ART_HEIGHT);
+    cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+    cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
+    cairo_set_line_width(cr, 2);
 
-    cairo_surface_t* wordmark = renderer_state()->waiting_logo_wordmark;
-    if (wordmark == NULL)
+    /* Wall shadow and the exposed mounting tabs above the panel. */
+    cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 0.45);
+    rounded_box(cr, 127, 22, 196, 110, 5);
+    cairo_fill(cr);
+    const int tabs[] = { 150, 274 };
+    cairo_set_source_rgb(cr, 0.25, 0.32, 0.42);
+    for (guint i = 0; i < G_N_ELEMENTS(tabs); i++)
     {
-        return;
+        rounded_box(cr, tabs[i], 5, 16, 16, 3);
     }
-    cairo_scale(cr, (double)width / LOGO_NATIVE_WIDTH, (double)height / LOGO_NATIVE_HEIGHT);
-    cairo_set_source_surface(cr, wordmark, 0.0, 0.0);
-    cairo_paint(cr);
+    cairo_fill(cr);
+    cairo_set_source_rgb(cr, 0.09, 0.13, 0.19);
+    for (guint i = 0; i < G_N_ELEMENTS(tabs); i++)
+    {
+        cairo_new_sub_path(cr);
+        cairo_arc(cr, tabs[i] + 8, 10, 2, 0, 2 * G_PI);
+    }
+    cairo_fill(cr);
+
+    /* Flat enclosure, narrow bezel and side cable. */
+    cairo_set_source_rgb(cr, 0.15, 0.20, 0.28);
+    rounded_box(cr, 122, 16, 196, 110, 5);
+    cairo_fill_preserve(cr);
+    cairo_set_source_rgb(cr, 0.30, 0.39, 0.50);
+    cairo_stroke(cr);
+    cairo_set_source_rgb(cr, 0.08, 0.12, 0.18);
+    rounded_box(cr, 127, 21, 186, 98, 2);
+    cairo_fill(cr);
+    cairo_set_source_rgb(cr, 0.30, 0.39, 0.50);
+    cairo_move_to(cr, 22, 115);
+    cairo_curve_to(cr, 22, 88, 37, 81, 56, 81);
+    cairo_line_to(cr, offline ? 63 : 122, 81);
+    if (offline)
+    {
+        line(cr, 101, 81, 122, 81);
+    }
+    cairo_stroke(cr);
+
+    gdk_cairo_set_source_rgba(cr, &screen->accent);
+    rounded_box(cr, 17, 111, 10, 10, 3);
+    rounded_box(cr, 116, 76, 11, 10, 2);
+    cairo_new_sub_path(cr);
+    cairo_arc(cr, 305, 122.5, 1.5, 0, 2 * G_PI);
+    cairo_fill(cr);
+    if (offline)
+    {
+        line(cr, 76, 75, 88, 87);
+        line(cr, 76, 87, 88, 75);
+        cairo_stroke(cr);
+        cairo_arc(cr, 220, 70, 22, 0, 2 * G_PI);
+        line(cr, 220, 59, 220, 71);
+        cairo_stroke(cr);
+        cairo_arc(cr, 220, 80, 1.5, 0, 2 * G_PI);
+        cairo_fill(cr);
+    }
+    else if (waiting)
+    {
+        rounded_box(cr, 185, 48, 70, 44, 6);
+        cairo_stroke(cr);
+        rounded_box(cr, 166, 54, 12, 32, 3);
+        rounded_box(cr, 262, 54, 12, 32, 3);
+        cairo_stroke(cr);
+        cairo_move_to(cr, 215, 61);
+        cairo_line_to(cr, 230, 70);
+        cairo_line_to(cr, 215, 79);
+        cairo_close_path(cr);
+        cairo_fill(cr);
+    }
+    else
+    {
+        /* Configuration sliders. */
+        for (int row = 0; row < 3; row++)
+        {
+            int y = 53 + row * 17;
+            line(cr, 190, y, 250, y);
+            cairo_stroke(cr);
+            rounded_box(cr, 200 + (row % 2) * 25, y - 5, 14, 10, 3);
+            cairo_fill(cr);
+        }
+    }
 }
 
-static void cache_waiting_logo_frames(void);
-
-/* animate_waiting_logo presents cached textures and wakes only at the next frame boundary. */
-static gboolean animate_waiting_logo(gpointer user_data)
+static void draw_activity(GtkDrawingArea* area, cairo_t* cr, int width, int height, gpointer data)
 {
-    (void)user_data;
-    RendererState* state = renderer_state();
-    state->waiting_logo_timer = 0;
-    GtkWidget* logo = state->waiting_logo_animation;
-    /* Mapping precedes allocation. Cache frames only once the logo fits. */
-    if (!gtk_widget_get_mapped(logo) || state->waiting_logo_width == 0)
+    (void)area;
+    const WaitingScreen* screen = data;
+    for (guint dot = 0; dot < 3; dot++)
     {
-        return G_SOURCE_REMOVE;
+        const GdkRGBA* color = &screen->accent;
+        cairo_set_source_rgba(
+            cr, color->red, color->green, color->blue, dot == screen->activity_phase ? 1.0 : 0.30);
+        cairo_arc(cr, width / 2.0 + ((int)dot - 1) * 13, height / 2.0, 3, 0, 2 * G_PI);
+        cairo_fill(cr);
     }
-    if (state->waiting_logo_frames_dirty)
-    {
-        cache_waiting_logo_frames();
-    }
-    if (state->waiting_logo_frames[0] == NULL)
-    {
-        return G_SOURCE_REMOVE;
-    }
-
-    gboolean enabled = TRUE;
-    g_object_get(gtk_widget_get_settings(logo), "gtk-enable-animations", &enabled, NULL);
-    int frame = LOGO_COMPLETED_FRAME;
-    if (enabled && state->waiting_logo_enabled)
-    {
-        guint delay_ms;
-        frame = waiting_logo_frame(
-            g_get_monotonic_time() - state->waiting_logo_cycle_started, &delay_ms);
-        state->waiting_logo_timer = g_timeout_add(delay_ms, animate_waiting_logo, NULL);
-    }
-    /* Keep the previous picture if an allocation interrupted the rebuild. */
-    GdkPaintable* next = GDK_PAINTABLE(state->waiting_logo_frames[frame]);
-    if (!state->waiting_logo_frames_dirty && gtk_picture_get_paintable(GTK_PICTURE(logo)) != next)
-    {
-        gtk_picture_set_paintable(GTK_PICTURE(logo), next);
-    }
-    return G_SOURCE_REMOVE;
 }
 
-/* refresh_waiting_logo replaces any pending frame timer with an immediate update. */
-static void refresh_waiting_logo(void)
+static gboolean advance_activity(gpointer data)
 {
-    RendererState* state = renderer_state();
-    g_clear_handle_id(&state->waiting_logo_timer, g_source_remove);
-    animate_waiting_logo(NULL);
+    WaitingScreen* screen = data;
+    screen->activity_phase = (screen->activity_phase + 1) % 3;
+    gtk_widget_queue_draw(screen->activity);
+    return G_SOURCE_CONTINUE;
 }
 
-/* waiting_logo_mapping_changed starts or stops the animation with visibility. */
-static void waiting_logo_mapping_changed(GtkWidget* widget, gpointer user_data)
+static void sync_activity(GtkWidget* widget, gpointer data)
 {
-    (void)widget;
-    (void)user_data;
-    refresh_waiting_logo();
+    WaitingScreen* screen = data;
+    gboolean enabled = FALSE;
+    g_object_get(gtk_widget_get_settings(widget), "gtk-enable-animations", &enabled, NULL);
+    if (enabled && screen->animation_enabled && gtk_widget_get_mapped(widget))
+    {
+        if (screen->activity_timer == 0)
+        {
+            screen->activity_timer = g_timeout_add(ACTIVITY_INTERVAL_MS, advance_activity, screen);
+        }
+    }
+    else
+    {
+        g_clear_handle_id(&screen->activity_timer, g_source_remove);
+    }
 }
 
-/* waiting_logo_settings_changed follows GTK's animation preference. */
-static void waiting_logo_settings_changed(
-    GObject* settings, GParamSpec* property, gpointer user_data)
+static void activity_preference_changed(GObject* settings, GParamSpec* property, gpointer data)
 {
     (void)settings;
     (void)property;
-    (void)user_data;
-    refresh_waiting_logo();
+    sync_activity(GTK_WIDGET(data), renderer_state()->waiting_screen);
 }
 
-static cairo_surface_t* load_logo_png(const char* path)
+static void fit_artwork(GtkDrawingArea* area, int width, int height, gpointer data)
 {
-    cairo_surface_t* image = cairo_image_surface_create_from_png(path);
-    if (cairo_surface_status(image) != CAIRO_STATUS_SUCCESS)
+    (void)area;
+    WaitingScreen* screen = data;
+    gboolean compact = width < 640 || height < 460;
+    double artwork_height = height * (height < 360 ? 0.23 : 0.34);
+    double fit_width = MIN(440.0 * screen->artwork_scale,
+        MIN(width - 2.0 * SCREEN_MARGIN, artwork_height * ART_WIDTH / ART_HEIGHT));
+    fit_width = MAX(1.0, fit_width);
+    gtk_drawing_area_set_content_width(GTK_DRAWING_AREA(screen->artwork), (int)fit_width);
+    gtk_drawing_area_set_content_height(
+        GTK_DRAWING_AREA(screen->artwork), MAX(1, (int)(fit_width * ART_HEIGHT / ART_WIDTH)));
+    gtk_box_set_spacing(GTK_BOX(screen->content), compact ? 4 : 8);
+    if (compact)
     {
-        g_printerr("[UI] ! Cannot load %s: %s\n", path,
-            cairo_status_to_string(cairo_surface_status(image)));
-        cairo_surface_destroy(image);
-        return NULL;
+        gtk_widget_add_css_class(screen->content, "compact");
     }
-    return image;
-}
+    else
+    {
+        gtk_widget_remove_css_class(screen->content, "compact");
+    }
 
-/* Both logos sample the same decoded atlas, which the waiting screen releases
- * once it has cached its display-sized masks. */
-cairo_surface_t* load_logo_mask(int frame, int width, int height)
-{
+    /* On compact outputs the optional diagnostics can sit level with the corner N. */
     RendererState* state = renderer_state();
-    if (state->logo_atlas == NULL)
+    int inset = 0;
+    if (compact && state->status_logo_mask != NULL)
     {
-        state->logo_atlas = load_logo_png(LOGO_ATLAS_PATH);
-        if (state->logo_atlas == NULL)
-        {
-            return NULL;
-        }
+        GtkWidget* logo = state->status_logo;
+        int footprint = gtk_drawing_area_get_content_width(GTK_DRAWING_AREA(logo))
+            + gtk_widget_get_margin_end(logo);
+        inset = CLAMP(footprint - SCREEN_MARGIN + 6, 0, width / 2);
     }
-    cairo_surface_t* mask = cairo_image_surface_create(CAIRO_FORMAT_A8, width, height);
-    if (cairo_surface_status(mask) != CAIRO_STATUS_SUCCESS)
+    if (screen->details != NULL)
     {
-        g_printerr("[UI] ! Cannot create logo mask: %s\n",
-            cairo_status_to_string(cairo_surface_status(mask)));
-        cairo_surface_destroy(mask);
-        return NULL;
+        gtk_widget_set_margin_end(screen->details, inset);
     }
-    cairo_t* cr = cairo_create(mask);
-    cairo_scale(cr, (double)width / LOGO_ATLAS_CELL_WIDTH, (double)height / LOGO_ATLAS_CELL_HEIGHT);
-    cairo_set_source_surface(cr, state->logo_atlas,
-        -(frame % LOGO_ATLAS_COLUMNS) * LOGO_ATLAS_CELL_WIDTH,
-        -(frame / LOGO_ATLAS_COLUMNS) * LOGO_ATLAS_CELL_HEIGHT);
-    cairo_paint(cr);
-    cairo_destroy(cr);
-    return mask;
+    if (screen->device_info != NULL)
+    {
+        gtk_widget_set_margin_end(screen->device_info, inset);
+    }
 }
 
-/* cache_waiting_logo_masks keeps only display-sized alpha masks and releases the atlas. */
-static gboolean cache_waiting_logo_masks(int width, int height)
+static void set_text(GtkWidget* label, const char* value)
 {
-    RendererState* state = renderer_state();
-    if (state->waiting_logo_mask_width == width && state->waiting_logo_mask_height == height)
+    const char* text = value != NULL ? value : "";
+    if (!g_str_equal(gtk_label_get_text(GTK_LABEL(label)), text))
     {
-        return TRUE;
+        gtk_label_set_text(GTK_LABEL(label), text);
     }
-    for (int frame = 0; frame < LOGO_FRAME_COUNT; frame++)
-    {
-        cairo_surface_t* mask = load_logo_mask(frame, width, height);
-        if (mask == NULL)
-        {
-            /* A partial replacement must be rebuilt even if the output resizes back. */
-            state->waiting_logo_mask_width = 0;
-            return FALSE;
-        }
-        g_clear_pointer(&state->waiting_logo_masks[frame], cairo_surface_destroy);
-        state->waiting_logo_masks[frame] = mask;
-    }
-    g_clear_pointer(&state->logo_atlas, cairo_surface_destroy);
-    state->waiting_logo_mask_width = width;
-    state->waiting_logo_mask_height = height;
-    return TRUE;
 }
 
-/* cache_waiting_logo_frames tints the small masks when needed, without copying pixels. */
-static void cache_waiting_logo_frames(void)
+static void refresh_scene(const RendererState* state)
 {
-    RendererState* state = renderer_state();
-    int width, height;
-    gtk_widget_get_size_request(state->waiting_logo_animation, &width, &height);
-    int scale = gtk_widget_get_scale_factor(state->waiting_logo_animation);
-    width *= scale;
-    height *= scale;
-    if (!cache_waiting_logo_masks(width, height))
+    WaitingScreen* screen = state->waiting_screen;
+    WaitingScene next = select_scene(state);
+    if (screen->scene != next)
     {
-        return;
+        screen->scene = next;
+        logo_status_color(scenes[next].severity, &screen->accent);
+        set_text(screen->title, scenes[next].title);
+        set_text(screen->subtitle, scenes[next].subtitle);
+        gtk_widget_queue_draw(screen->artwork);
+        gtk_widget_queue_draw(screen->activity);
+        update_status_logo();
     }
-    for (int frame = 0; frame < LOGO_FRAME_COUNT; frame++)
+    if (screen->details != NULL)
     {
-        cairo_surface_t* surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, width, height);
-        if (cairo_surface_status(surface) != CAIRO_STATUS_SUCCESS)
-        {
-            cairo_surface_destroy(surface);
-            return;
-        }
-        cairo_t* cr = cairo_create(surface);
-        gdk_cairo_set_source_rgba(cr, &state->waiting_logo_color);
-        cairo_mask_surface(cr, state->waiting_logo_masks[frame], 0, 0);
-        cairo_destroy(cr);
-        cairo_surface_flush(surface);
-        int stride = cairo_image_surface_get_stride(surface);
-        GBytes* bytes = g_bytes_new_with_free_func(cairo_image_surface_get_data(surface),
-            (gsize)stride * height, (GDestroyNotify)cairo_surface_destroy, surface);
-        g_clear_object(&state->waiting_logo_frames[frame]);
-        state->waiting_logo_frames[frame]
-            = gdk_memory_texture_new(width, height, GDK_MEMORY_DEFAULT, bytes, stride);
-        g_bytes_unref(bytes);
+        const char* details = next == SCENE_PROXY_UNAVAILABLE ? screen->proxy_message
+            : next == SCENE_SCHEDULED                         ? NULL
+                                                              : screen->control_message;
+        set_text(screen->details, details);
+        gtk_widget_set_visible(screen->details, details != NULL && *details != '\0');
     }
-    state->waiting_logo_frames_dirty = FALSE;
 }
 
-/* waiting_logo_scale_changed rebuilds frames for a new output scale. */
-static void waiting_logo_scale_changed(GObject* logo, GParamSpec* property, gpointer user_data)
-{
-    (void)logo;
-    (void)property;
-    (void)user_data;
-    renderer_state()->waiting_logo_frames_dirty = TRUE;
-    refresh_waiting_logo();
-}
-
-/* fit_waiting_logo shrinks the configured logo to the screen: a fullscreen window
- * wider or taller than its output is a protocol error that makes Weston drop the renderer. */
-static void fit_waiting_logo(GtkDrawingArea* screen, int width, int height, gpointer user_data)
-{
-    (void)screen;
-    (void)user_data;
-    RendererState* state = renderer_state();
-    double logo_width = LOGO_NATIVE_WIDTH * state->waiting_logo_scale / LOGO_NATIVE_SCALE;
-    double logo_height = LOGO_NATIVE_HEIGHT * state->waiting_logo_scale / LOGO_NATIVE_SCALE;
-    double fit = MIN(1.0, MIN(width / logo_width, height / logo_height));
-    int fitted_width = fit < 1.0 ? (int)(logo_width * fit) : (int)(logo_width + 0.5);
-    int fitted_height = fit < 1.0 ? (int)(logo_height * fit) : (int)(logo_height + 0.5);
-    if (fitted_width < 1 || fitted_height < 1
-        || (fitted_width == state->waiting_logo_width
-            && fitted_height == state->waiting_logo_height))
-    {
-        return;
-    }
-    if (fit < 1.0)
-    {
-        g_print("[UI] Waiting logo reduced to %dx%d for the %dx%d screen\n", fitted_width,
-            fitted_height, width, height);
-    }
-    state->waiting_logo_width = fitted_width;
-    state->waiting_logo_height = fitted_height;
-    gtk_widget_set_size_request(state->waiting_logo, fitted_width, fitted_height);
-    GtkDrawingArea* wordmark = GTK_DRAWING_AREA(state->waiting_logo_wordmark_area);
-    gtk_drawing_area_set_content_width(wordmark, fitted_width);
-    gtk_drawing_area_set_content_height(wordmark, fitted_height);
-    double logo_factor = (double)fitted_width / LOGO_NATIVE_WIDTH;
-    gtk_widget_set_size_request(state->waiting_logo_animation,
-        MAX(1, (int)(LOGO_ATLAS_CELL_WIDTH * logo_factor + 0.5)),
-        MAX(1, (int)(LOGO_ATLAS_CELL_HEIGHT * logo_factor + 0.5)));
-    gtk_fixed_move(GTK_FIXED(state->waiting_logo), state->waiting_logo_animation,
-        LOGO_ATLAS_CELL_X * logo_factor, LOGO_ATLAS_CELL_Y * logo_factor);
-    state->waiting_logo_frames_dirty = TRUE;
-    refresh_waiting_logo();
-}
-
-/* update_waiting_logo rebuilds textures and restarts only when the status color changes. */
-static void update_waiting_logo(const char* severity)
-{
-    RendererState* state = renderer_state();
-    GdkRGBA next_color;
-    logo_status_color(severity, &next_color);
-    if (gdk_rgba_equal(&state->waiting_logo_color, &next_color))
-    {
-        return;
-    }
-    state->waiting_logo_color = next_color;
-    state->waiting_logo_frames_dirty = TRUE;
-    state->waiting_logo_cycle_started = g_get_monotonic_time();
-    refresh_waiting_logo();
-}
-
-/* show_waiting_screen makes the native waiting screen visible. */
 void show_waiting_screen(void)
 {
-    if (renderer_state()->waiting_view == NULL || renderer_state()->stack == NULL)
-    {
-        return;
-    }
-
-    gtk_stack_set_visible_child(GTK_STACK(renderer_state()->stack), renderer_state()->waiting_view);
+    RendererState* state = renderer_state();
+    refresh_scene(state);
+    gtk_stack_set_visible_child(GTK_STACK(state->stack), state->waiting_view);
 }
 
-/* update_waiting_screen updates native waiting-screen widgets with text only. */
-void update_waiting_screen(
-    const char* agent_name, const char* agent_ip, const char* severity, const char* message)
+void update_waiting_status(
+    const char* agent_name, const char* agent_ip, const char* stage, const char* message)
 {
     RendererState* state = renderer_state();
-    gtk_label_set_text(
-        GTK_LABEL(state->waiting_status), message && *message ? message : DEFAULT_STATUS_MESSAGE);
-    update_waiting_logo(severity);
-    if (state->show_device_info)
+    WaitingScreen* screen = state->waiting_screen;
+    if (g_str_equal(stage, "proxy_connection_lost"))
     {
-        char* info = g_strdup_printf("%s    •    LAN: %s",
+        state->proxy_relay_failure = TRUE;
+        if (screen->details != NULL)
+        {
+            g_set_str(&screen->proxy_message, message);
+        }
+    }
+    else if (g_str_equal(stage, "proxy_connection_restored"))
+    {
+        state->proxy_relay_failure = FALSE;
+        g_clear_pointer(&screen->proxy_message, g_free);
+    }
+    else if (!g_str_equal(stage, "initializing") || state->control_state == CONTROL_STARTING)
+    {
+        /* A late local initialization update cannot supersede a connection report. */
+        if (neodse_transport_failure_stage(stage))
+        {
+            state->control_state = CONTROL_DISCONNECTED;
+        }
+        else if (g_str_equal(stage, "connecting_control"))
+        {
+            /* A restarted agent reports initial connection while its old playlist is retained. */
+            state->control_state = state->control_state == CONTROL_STARTING
+                    || state->control_state == CONTROL_CONNECTING
+                ? CONTROL_CONNECTING
+                : CONTROL_DISCONNECTED;
+        }
+        else if (g_str_equal(stage, DEFAULT_STATUS_STAGE))
+        {
+            state->control_state = CONTROL_CONNECTED;
+        }
+        if (screen->details != NULL)
+        {
+            g_set_str(&screen->control_message, message);
+        }
+    }
+
+    if (screen->device_info != NULL)
+    {
+        g_autofree char* info = g_strdup_printf("%s  •  LAN: %s",
             agent_name && *agent_name ? agent_name : "Unknown agent",
             agent_ip && *agent_ip ? agent_ip : "IP unavailable");
-        gtk_label_set_text(GTK_LABEL(state->waiting_info), info);
-        g_free(info);
+        set_text(screen->device_info, info);
+    }
+    if (gtk_stack_get_visible_child(GTK_STACK(state->stack)) == state->waiting_view)
+    {
+        refresh_scene(state);
     }
 }
 
-static GtkWidget* waiting_label(
-    GtkOverlay* overlay, const char* style, int bottom, gboolean visible)
+static GtkWidget* append_label(GtkWidget* box, const char* style, const char* text)
 {
-    GtkWidget* label = gtk_label_new("");
+    GtkWidget* label = gtk_label_new(text);
     gtk_widget_add_css_class(label, style);
-    gtk_widget_set_halign(label, GTK_ALIGN_CENTER);
-    gtk_widget_set_valign(label, GTK_ALIGN_END);
-    gtk_widget_set_margin_bottom(label, bottom);
     gtk_label_set_wrap(GTK_LABEL(label), TRUE);
+    gtk_label_set_wrap_mode(GTK_LABEL(label), PANGO_WRAP_WORD_CHAR);
     gtk_label_set_justify(GTK_LABEL(label), GTK_JUSTIFY_CENTER);
-    gtk_widget_set_visible(label, visible);
-    gtk_overlay_add_overlay(overlay, label);
+    gtk_label_set_max_width_chars(GTK_LABEL(label), 54);
+    gtk_box_append(GTK_BOX(box), label);
     return label;
 }
 
-/* create_waiting_screen builds native widgets without owning the renderer stack. */
 void create_waiting_screen(void)
 {
     RendererState* state = renderer_state();
-    configure_waiting_screen();
+    WaitingScreen* screen = g_new0(WaitingScreen, 1);
+    state->waiting_screen = screen;
+    screen->artwork_scale = neodse_env_scale(
+        neodse_env_setting_name("NEODSE_UI_STATUS_ARTWORK_SCALE", "NEODSE_WAITING_LOGO_SCALE"));
+    screen->animation_enabled = neodse_env_visibility(
+        neodse_env_setting_name("NEODSE_UI_STATUS_ANIMATION", "NEODSE_UI_LOGO_ANIMATION"), TRUE);
     state->waiting_view = gtk_overlay_new();
     gtk_widget_add_css_class(state->waiting_view, "waiting-screen");
-    /* Only this empty child sizes the screen, so the logo cannot widen the window. */
-    GtkWidget* screen = gtk_drawing_area_new();
-    g_signal_connect(screen, "resize", G_CALLBACK(fit_waiting_logo), NULL);
-    gtk_overlay_set_child(GTK_OVERLAY(state->waiting_view), screen);
-    state->waiting_logo_wordmark = load_logo_png(NEODSE_ASSET_DIR "/logo-wordmark.png");
-    /* fit_waiting_logo sizes and places these widgets at the first allocation. */
-    state->waiting_logo = gtk_fixed_new();
-    gtk_widget_add_css_class(state->waiting_logo, "waiting-logo");
-    state->waiting_logo_wordmark_area = gtk_drawing_area_new();
-    gtk_drawing_area_set_draw_func(
-        GTK_DRAWING_AREA(state->waiting_logo_wordmark_area), draw_waiting_wordmark, NULL, NULL);
-    gtk_fixed_put(GTK_FIXED(state->waiting_logo), state->waiting_logo_wordmark_area, 0.0, 0.0);
-    state->waiting_logo_animation = gtk_picture_new();
-    gtk_picture_set_can_shrink(GTK_PICTURE(state->waiting_logo_animation), TRUE);
-    g_signal_connect(
-        state->waiting_logo_animation, "map", G_CALLBACK(waiting_logo_mapping_changed), NULL);
-    g_signal_connect(
-        state->waiting_logo_animation, "unmap", G_CALLBACK(waiting_logo_mapping_changed), NULL);
-    g_signal_connect(state->waiting_logo_animation, "notify::scale-factor",
-        G_CALLBACK(waiting_logo_scale_changed), NULL);
-    g_signal_connect_object(gtk_widget_get_settings(state->waiting_logo_animation),
-        "notify::gtk-enable-animations", G_CALLBACK(waiting_logo_settings_changed),
-        state->waiting_logo_animation, 0);
-    gtk_fixed_put(GTK_FIXED(state->waiting_logo), state->waiting_logo_animation, 0, 0);
-    gtk_widget_set_halign(state->waiting_logo, GTK_ALIGN_CENTER);
-    gtk_widget_set_valign(state->waiting_logo, GTK_ALIGN_CENTER);
-    GtkOverlay* overlay = GTK_OVERLAY(state->waiting_view);
-    gtk_overlay_add_overlay(overlay, state->waiting_logo);
-    state->waiting_status
-        = waiting_label(overlay, "waiting-status", 180, state->show_status_message);
-    gtk_label_set_text(GTK_LABEL(state->waiting_status), DEFAULT_STATUS_MESSAGE);
-    gtk_label_set_max_width_chars(GTK_LABEL(state->waiting_status), 64);
-    gtk_widget_set_size_request(state->waiting_status, 640, -1);
-    state->waiting_info = waiting_label(overlay, "waiting-info", 48, state->show_device_info);
-    gtk_widget_set_margin_start(state->waiting_info, 24);
-    gtk_widget_set_margin_end(state->waiting_info, 24);
-    install_overlay_css(".waiting-screen { background: #000; }"
-                        " .waiting-logo { opacity: 1; }"
-                        " .waiting-status { color: #777f8a; font-size: 20px; font-weight: 500; }"
-                        " .waiting-info { color: #777f8a; font-size: 16px; }");
+    /* A zero-minimum-size base keeps the overlay from resizing the fullscreen window. */
+    GtkWidget* base = gtk_drawing_area_new();
+    gtk_overlay_set_child(GTK_OVERLAY(state->waiting_view), base);
+
+    screen->content = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
+    gtk_widget_set_halign(screen->content, GTK_ALIGN_CENTER);
+    gtk_widget_set_valign(screen->content, GTK_ALIGN_CENTER);
+    gtk_widget_set_margin_start(screen->content, SCREEN_MARGIN);
+    gtk_widget_set_margin_end(screen->content, SCREEN_MARGIN);
+    gtk_overlay_add_overlay(GTK_OVERLAY(state->waiting_view), screen->content);
+
+    screen->artwork = gtk_drawing_area_new();
+    gtk_widget_set_halign(screen->artwork, GTK_ALIGN_CENTER);
+    gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(screen->artwork), draw_artwork, screen, NULL);
+    gtk_box_append(GTK_BOX(screen->content), screen->artwork);
+    g_signal_connect(base, "resize", G_CALLBACK(fit_artwork), screen);
+
+    screen->title = append_label(screen->content, "waiting-title", scenes[SCENE_STARTING].title);
+    screen->subtitle
+        = append_label(screen->content, "waiting-subtitle", scenes[SCENE_STARTING].subtitle);
+    logo_status_color(scenes[SCENE_STARTING].severity, &screen->accent);
+
+    screen->activity = gtk_drawing_area_new();
+    gtk_widget_set_halign(screen->activity, GTK_ALIGN_CENTER);
+    gtk_drawing_area_set_content_width(GTK_DRAWING_AREA(screen->activity), 44);
+    gtk_drawing_area_set_content_height(GTK_DRAWING_AREA(screen->activity), 12);
+    gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(screen->activity), draw_activity, screen, NULL);
+    gtk_box_append(GTK_BOX(screen->content), screen->activity);
+    g_signal_connect(screen->activity, "map", G_CALLBACK(sync_activity), screen);
+    g_signal_connect(screen->activity, "unmap", G_CALLBACK(sync_activity), screen);
+    g_signal_connect_object(gtk_widget_get_settings(screen->activity),
+        "notify::gtk-enable-animations", G_CALLBACK(activity_preference_changed), screen->activity,
+        0);
+
+    if (neodse_env_visibility("NEODSE_UI_STATUS_MESSAGE", FALSE))
+    {
+        screen->details = append_label(screen->content, "waiting-details", "");
+        gtk_label_set_ellipsize(GTK_LABEL(screen->details), PANGO_ELLIPSIZE_END);
+        gtk_label_set_lines(GTK_LABEL(screen->details), 2);
+        gtk_widget_set_visible(screen->details, FALSE);
+    }
+    if (neodse_env_visibility("NEODSE_UI_DEVICE_INFO", FALSE))
+    {
+        screen->device_info = append_label(screen->content, "waiting-details", "");
+        gtk_label_set_ellipsize(GTK_LABEL(screen->device_info), PANGO_ELLIPSIZE_END);
+        gtk_label_set_lines(GTK_LABEL(screen->device_info), 1);
+    }
+
+    install_overlay_css(".waiting-screen { background-color: #0b1019; }"
+                        " .waiting-title { color: #f1f5fa; font-size: 54px; font-weight: 700; }"
+                        " .waiting-subtitle { color: #b8c6d7; font-size: 20px; }"
+                        " .waiting-details { color: #9db1c9; font-size: 15px; }"
+                        " .compact .waiting-title { font-size: 28px; }"
+                        " .compact .waiting-subtitle { font-size: 15px; }"
+                        " .compact .waiting-details { font-size: 13px; }");
 }
 
-/* destroy_waiting_screen releases animation timers, cached textures and masks. */
+/* The window has already unmapped and destroyed the screen widgets. */
 void destroy_waiting_screen(void)
 {
-    RendererState* state = renderer_state();
-    g_clear_handle_id(&state->waiting_logo_timer, g_source_remove);
-    for (int frame = 0; frame < LOGO_FRAME_COUNT; frame++)
-    {
-        g_clear_object(&state->waiting_logo_frames[frame]);
-        g_clear_pointer(&state->waiting_logo_masks[frame], cairo_surface_destroy);
-    }
-    g_clear_pointer(&state->waiting_logo_wordmark, cairo_surface_destroy);
-    g_clear_pointer(&state->logo_atlas, cairo_surface_destroy);
+    WaitingScreen* screen = renderer_state()->waiting_screen;
+    g_clear_handle_id(&screen->activity_timer, g_source_remove);
+    g_free(screen->control_message);
+    g_free(screen->proxy_message);
+    g_free(screen);
 }

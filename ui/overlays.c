@@ -18,8 +18,9 @@ static void configure_overlays(void)
     state->clock_scale = neodse_env_scale("NEODSE_CLOCK_SCALE");
     /* The display name is shown by default when one is configured. */
     state->show_friendly_name = neodse_env_visibility("NEODSE_UI_FRIENDLY_NAME", TRUE);
-    /* Banners, borders, display name and clock are hidden on the waiting screen by default. */
-    state->show_overlays_on_waiting = neodse_env_visibility("NEODSE_UI_WAITING_OVERLAYS", FALSE);
+    /* Banners, borders, display name and clock are hidden on status screens by default. */
+    state->show_overlays_on_waiting = neodse_env_visibility(
+        neodse_env_setting_name("NEODSE_UI_STATUS_OVERLAYS", "NEODSE_UI_WAITING_OVERLAYS"), FALSE);
 }
 
 /* update_clock reads wall-clock time so timezone and system-time changes are reflected. */
