@@ -52,7 +52,7 @@ paths:
       summary: Get server health
       description: >-
         Reports process liveness without authentication. Use `GET /api/v1/system/status` to
-        check database and transport readiness.
+        check controller database readiness.
       security: []
       responses:
         '200':
@@ -676,13 +676,20 @@ paths:
   /api/v1/system/status:
     get:
       tags: [Server states]
-      summary: Get authenticated database and transport readiness
+      summary: Get controller database readiness
       description: >-
-        Reports database availability and the controller's transport connection. Available to
-        every authenticated role. HTTP `200` can report `degraded`; readiness requires `status:
-        ready`, `database: true` and `transport: true`.
+        Available to every authenticated role. HTTP 200 can report a degraded database.
       responses:
-        '200': { description: Component readiness, content: { application/json: { schema: { type: object } } } }
+        '200':
+          description: Controller database readiness
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, database]
+                properties:
+                  status: { type: string, enum: [ready, degraded] }
+                  database: { type: boolean }
         '401': { $ref: '#/components/responses/Unauthorized' }
 components:
   securitySchemes:

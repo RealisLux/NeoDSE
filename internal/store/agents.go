@@ -36,45 +36,6 @@ type AgentStatus struct {
 	LastSeen      time.Time
 }
 
-// PutAgent records an enrolled public-key fingerprint and initializes desired state.
-func (store *Store) PutAgent(ctx context.Context, agentID, fingerprint string, replace bool, now time.Time) error {
-	tx, err := store.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if err := putAgent(ctx, tx, agentID, fingerprint, replace, now); err != nil {
-		return err
-	}
-	return tx.Commit()
-}
-
-func putAgent(ctx context.Context, tx *sql.Tx, agentID, fingerprint string, replace bool, now time.Time) error {
-	var exists int
-	err := tx.QueryRowContext(ctx, `SELECT 1 FROM agent_credentials WHERE agent_id=?`, agentID).Scan(&exists)
-	switch {
-	case err == nil && !replace:
-		return ErrConflict
-	case err != nil && !errors.Is(err, sql.ErrNoRows):
-		return err
-	case err == nil:
-		if _, err = tx.ExecContext(ctx, `UPDATE agent_credentials SET key_fingerprint=?,updated_at=? WHERE agent_id=?`, fingerprint, storeTimestamp(now), agentID); err != nil {
-			return err
-		}
-	case errors.Is(err, sql.ErrNoRows):
-		stamp := storeTimestamp(now)
-		if _, err = tx.ExecContext(ctx, `INSERT INTO agent_credentials(agent_id,key_fingerprint,created_at,updated_at) VALUES(?,?,?,?)`, agentID, fingerprint, stamp, stamp); err != nil {
-			return err
-		}
-		state := instruction.DefaultState()
-		if _, err = tx.ExecContext(ctx, `INSERT INTO desired_states(agent_id,generation,revision,content_mode,interval_seconds,start_at,updated_at) VALUES(?,?,?,?,?,?,?)`,
-			agentID, identity.RandomHex(16), 1, state.Content.Mode, 0, 0, stamp); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 // RemoveAgent deletes an agent and all dependent operational records.
 func (store *Store) RemoveAgent(ctx context.Context, agentID string) error {
 	tx, err := store.db.BeginTx(ctx, nil)
@@ -141,13 +102,24 @@ func (store *Store) Redeem(ctx context.Context, id, token, fingerprint string, n
 	if previous == fingerprint {
 		return ErrConflict
 	}
-	if err = putAgent(ctx, tx, id, fingerprint, previous != "", now); err != nil {
-		return err
+	stamp := storeTimestamp(now)
+	if previous == "" {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO agent_credentials(agent_id,key_fingerprint,created_at,updated_at) VALUES(?,?,?,?)`, id, fingerprint, stamp, stamp); err != nil {
+			return mapSQLError(err)
+		}
+		state := instruction.DefaultState()
+		_, err = tx.ExecContext(ctx, `INSERT INTO desired_states(agent_id,generation,revision,content_mode,interval_seconds,start_at,updated_at) VALUES(?,?,1,?,0,0,?)`,
+			id, identity.RandomHex(16), state.Content.Mode, stamp)
+	} else {
+		_, err = tx.ExecContext(ctx, `UPDATE agent_credentials SET key_fingerprint=?,updated_at=? WHERE agent_id=?`, fingerprint, stamp, id)
+	}
+	if err != nil {
+		return mapSQLError(err)
 	}
 	return tx.Commit()
 }
 
-// AgentExists reports whether an identifier is provisioned without exposing its secret.
+// AgentExists reports whether an identifier has an enrolled key.
 func (store *Store) AgentExists(ctx context.Context, agentID string) (bool, error) {
 	var exists bool
 	err := store.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM agent_credentials WHERE agent_id=?)`, agentID).Scan(&exists)

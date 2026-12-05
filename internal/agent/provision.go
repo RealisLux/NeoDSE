@@ -167,7 +167,7 @@ func runProvisionCommand(ctx context.Context, args []string) error {
 		return fmt.Errorf("existing configuration: %w", err)
 	}
 	if name == "remove-config" {
-		if _, err := provisioning.Run("", "systemctl", "stop", "neodse-agent.service"); err != nil {
+		if err := provisioning.Run("systemctl", "stop", "neodse-agent.service"); err != nil {
 			return err
 		}
 		return removeEnrollmentFiles(absolute, cfg.Agent)
@@ -205,8 +205,7 @@ func runProvisionCommand(ctx context.Context, args []string) error {
 		if err := writeAgentConfig(absolute, cfg); err != nil {
 			return err
 		}
-		_, err := provisioning.Run("", "systemctl", "restart", "neodse-agent.service")
-		return err
+		return provisioning.Run("systemctl", "restart", "neodse-agent.service")
 	}
 	token, err := provisioning.ReadPassphrase(ctx, os.Stdin, os.Stderr, "One-time invitation: ", 64)
 	if err != nil {
@@ -233,9 +232,9 @@ func runProvisionCommand(ctx context.Context, args []string) error {
 	if err = redeemInvitation(ctx, client, cfg, token); err != nil {
 		return err
 	}
-	_, err = provisioning.Run("", "systemctl", "enable", "neodse-agent.service")
+	err = provisioning.Run("systemctl", "enable", "neodse-agent.service")
 	if err == nil {
-		_, err = provisioning.Run("", "systemctl", "restart", "neodse-agent.service")
+		err = provisioning.Run("systemctl", "restart", "neodse-agent.service")
 	}
 	return err
 }

@@ -29,7 +29,7 @@ func TestScheduledPowerTransitionsRespectShortIntervals(t *testing.T) {
 		for _, order := range []string{"on-off", "off-on"} {
 			t.Run(fmt.Sprintf("%s/reminder=%t", order, reminder), func(t *testing.T) {
 				const agentID = "display-01"
-				server := testServerWithAgents(t, Config{}, map[string]string{agentID: ""})
+				server := testServerWithAgents(t, Config{}, agentID)
 				ctx := context.Background()
 				start := time.Date(2026, 8, 31, 16, 55, 0, 0, time.Local)
 				job := store.Schedule{ID: agentID, AgentID: agentID, Days: []string{"monday"}, PowerOn: "17:00", PowerOff: "17:02", Enabled: true, ReminderEnabled: reminder}
@@ -90,7 +90,7 @@ func TestScheduledPowerTransitionsRespectShortIntervals(t *testing.T) {
 // TestScheduledEventsAreQueryable verifies generated occurrences and scoped access through the API.
 func TestScheduledEventsAreQueryable(t *testing.T) {
 	const agentID = "display-01"
-	server := testServerWithAgents(t, Config{}, map[string]string{agentID: "", "other": ""})
+	server := testServerWithAgents(t, Config{}, agentID, "other")
 	now := time.Date(2026, 8, 31, 18, 0, 0, 0, time.Local)
 	server.now = func() time.Time { return now }
 	job := store.Schedule{ID: agentID, AgentID: agentID, Days: []string{"monday"}, PowerOff: "18:00", Enabled: true}
@@ -166,7 +166,7 @@ func TestDueTransitionsCatchesPreviousDay(t *testing.T) {
 // TestCreateScheduleReminderOverride persists the explicit banner preference.
 func TestCreateScheduleReminderOverride(t *testing.T) {
 	const agentID = "display-01"
-	server := testServerWithAgents(t, Config{}, map[string]string{agentID: ""})
+	server := testServerWithAgents(t, Config{}, agentID)
 	for _, test := range []struct {
 		name string
 		body string
@@ -291,7 +291,7 @@ func TestScheduledWarningUpdatesEveryMinute(t *testing.T) {
 	t.Cleanup(func() { time.Local = previous })
 
 	const agentID = "display-01"
-	server := testServerWithAgents(t, Config{}, map[string]string{agentID: ""})
+	server := testServerWithAgents(t, Config{}, agentID)
 	job := store.Schedule{ID: agentID, AgentID: agentID, Days: []string{"monday"}, PowerOn: "08:00", PowerOff: "18:00", Enabled: true, ReminderEnabled: true}
 	if err := server.store.UpsertSchedule(context.Background(), job); err != nil {
 		t.Fatal(err)
@@ -330,7 +330,7 @@ func TestScheduledWarningCanBeDisabled(t *testing.T) {
 	t.Cleanup(func() { time.Local = previous })
 
 	const agentID = "display-01"
-	server := testServerWithAgents(t, Config{}, map[string]string{agentID: ""})
+	server := testServerWithAgents(t, Config{}, agentID)
 	job := store.Schedule{ID: agentID, AgentID: agentID, Days: []string{"monday"}, PowerOn: "08:00", PowerOff: "18:00", Enabled: true, ReminderEnabled: false}
 	if err := server.store.UpsertSchedule(context.Background(), job); err != nil {
 		t.Fatal(err)
@@ -349,7 +349,7 @@ func TestScheduledWriteFailureRejectsOfflinePowerOff(t *testing.T) {
 	t.Cleanup(func() { time.Local = previous })
 
 	const agentID = "display-01"
-	server := testServerWithAgents(t, Config{}, map[string]string{agentID: ""})
+	server := testServerWithAgents(t, Config{}, agentID)
 	job := store.Schedule{ID: agentID, AgentID: agentID, Days: []string{"monday"}, PowerOn: "08:00", PowerOff: "18:00", Enabled: true, ReminderEnabled: true}
 	if err := server.store.UpsertSchedule(context.Background(), job); err != nil {
 		t.Fatal(err)

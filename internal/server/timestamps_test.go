@@ -88,7 +88,7 @@ func TestTimestampResponseProjectionsNormalizeEveryField(t *testing.T) {
 
 // TestDesiredStateResponseUsesCanonicalTimestamps verifies handler-level output.
 func TestDesiredStateResponseUsesCanonicalTimestamps(t *testing.T) {
-	server := testServerWithAgents(t, Config{}, map[string]string{"display-01": ""})
+	server := testServerWithAgents(t, Config{}, "display-01")
 	record, err := server.store.DesiredState(context.Background(), "display-01")
 	if err != nil {
 		t.Fatal(err)

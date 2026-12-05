@@ -22,8 +22,7 @@ var ErrPassphraseMismatch = errors.New("passphrases do not match")
 
 // ReadPassphrase reads one line of at most limit bytes. A terminal is prompted
 // on output with echo disabled; other input supplies the passphrase on its
-// first line. Input is read one byte at a time so later lines, such as a
-// provisioning block, stay unread. Cancellation restores the terminal.
+// first line. Reading one byte at a time leaves later lines for the caller. Cancellation restores the terminal.
 func ReadPassphrase(ctx context.Context, input *os.File, output io.Writer, prompt string, limit int) ([]byte, error) {
 	return readPassphrase(ctx, input, output, prompt, limit, false)
 }

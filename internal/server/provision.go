@@ -153,8 +153,9 @@ func replaceListenerCertificate(settings config.ServerSettings, listener, addres
 }
 
 func renewalAPIAddresses(certPath, address string) ([]net.IP, error) {
-	if address == "" {
-		return renewableCertificateAddresses(certPath, serverCertificateCommonName)
+	current, err := renewableCertificateAddresses(certPath, serverCertificateCommonName)
+	if err != nil || address == "" {
+		return current, err
 	}
 	ip, err := netip.ParseAddr(address)
 	if err != nil || !ip.Is4() || ip.IsUnspecified() || ip.IsMulticast() {
@@ -241,7 +242,7 @@ func closeProvisioningDatabase(s *Server) {
 	_ = s.store.Close()
 	for _, path := range []string{s.config.Server.Database, s.config.Server.Database + "-wal", s.config.Server.Database + "-shm"} {
 		if _, err := os.Lstat(path); err == nil {
-			_, _ = provisioning.Run("", "chown", "-h", "neodse-server:neodse-server", path)
+			_ = provisioning.Run("chown", "-h", "neodse-server:neodse-server", path)
 		}
 	}
 }

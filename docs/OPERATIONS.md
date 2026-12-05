@@ -269,8 +269,8 @@ Check each returned `event_id` in [monitoring](#monitoring) before retrying.
 ## Monitoring
 
 An agent is ready when its state is recent and `is_authenticated` is true.
-Controller readiness requires `/api/v1/system/status` to report `status: ready`,
-`database: true` and `transport: true`; `/healthz` alone is insufficient.
+Controller readiness requires `/api/v1/system/status` to report `status: ready` and
+`database: true`. Check each display’s authenticated heartbeat to verify connectivity.
 
 Content and hardware changes return an `event_id`. HTTP `202` confirms a command
 was accepted; execution may still fail. Closing or timing out the API request
@@ -453,9 +453,11 @@ For a CA-issued certificate, obtain the renewed chain and matching key from your
 
 ## Upgrades
 
-A controller configured with one shared certificate needs a dedicated WSS certificate and key before upgrading. Set `server.agent_tls_cert` and `server.agent_tls_key` to those files and verify the new leaf on displays that pinned the shared certificate.
-
-WireGuard-era installations require clean replacement hosts and fresh enrollment. For upgrades within the direct-WSS series, rehearse on an isolated copy, then use a maintenance window. Release notes must
+This release starts a new controller database format. Moving from an earlier
+release or development build requires a clean controller, a new bootstrap and
+fresh display enrollments. Keep the previous installation and its backups
+available for rollback. For subsequent releases, rehearse a supported upgrade
+on an isolated copy, then use a maintenance window. Release notes must
 explicitly support upgrading from your installed release. Update all components
 to the same release; mixed versions and protocols are unsupported. Reload the
 dashboard afterward.

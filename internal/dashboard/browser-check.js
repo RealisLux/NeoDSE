@@ -53,7 +53,7 @@
     if (path === "/api/v1/system/status") {
       return degraded
         ? json({ message: "unavailable" }, 503)
-        : json({ status: "ready", database: true, transport: true });
+        : json({ status: "ready", database: true });
     }
     if (path === "/api/v1/agents" && agentsUnavailable)
       return json({ message: "unavailable" }, 503);

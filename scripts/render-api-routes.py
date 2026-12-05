@@ -138,7 +138,7 @@ def render():
         ("GET", agent + "/state", "Controller-authoritative desired content and revision"),
         ("GET", agent + "/display/status", "Last reported HDMI-CEC display status"),
         ("GET", agent + "/display/stream", "Read-only live stream; one viewer per display"),
-        ("GET", "/system/status", "Authenticated database and transport readiness"),
+        ("GET", "/system/status", "Controller database readiness"),
         ("GET", "/events/{eventId}", "Durable delivery outcomes and receipts; requires scope over every target"),
     ])
     y = card(24, y, "CONTENT CONTROL", "Role: content_manager · Single agent within account scope", "Content", [

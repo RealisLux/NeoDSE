@@ -153,6 +153,9 @@ func testVNCTrustFiles(t *testing.T) {
 	for _, mode := range []string{"valid", "writable-file", "writable-directory", "symlink", "directory", "oversized", "malformed"} {
 		t.Run(mode, func(t *testing.T) {
 			directory := t.TempDir()
+			if err := os.Chmod(directory, 0o700); err != nil {
+				t.Fatal(err)
+			}
 			path := filepath.Join(directory, "server.crt")
 			data := contents
 			if mode == "oversized" {

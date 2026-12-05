@@ -284,6 +284,8 @@ failed pages must recover or be replaced.
 | `server.agent_listen` | IP and TCP port for direct device WebSockets, normally `0.0.0.0:9443`. |
 | `server.agent_url` | WSS origin advertised to installers. Include this hostname or IP in the agent listener certificate SAN. |
 | `server.content_proxy` | Fixed loopback upstream for authenticated content streams, default `127.0.0.1:3128`. Match `proxy.listen`. |
+| `server.content_limits.max_connections` | Concurrent WSS content streams for the fleet, 1–65536. Omitted or `0` selects 2048. |
+| `server.content_limits.max_agent_connections` | Concurrent WSS content streams per authenticated display, 1–1024 and at most the fleet limit. Omitted or `0` selects 32. |
 | `server.tls_cert`, `server.tls_key` | Absolute paths to the management HTTPS certificate chain and key. Bootstrap writes `server.crt` and `server.key`. |
 | `server.agent_tls_cert`, `server.agent_tls_key` | Required absolute paths to the agent-facing WSS certificate chain and key. Bootstrap writes `agent-listener.crt` and `agent-listener.key`. Use a distinct private key even when both certificates have the same issuer. |
 | `server.database` | SQLite path, default `/var/lib/neodse/controller.db`. |
@@ -291,6 +293,12 @@ failed pages must recover or be replaced.
 | `server.proxy_internal_psk` | Local service credential matching `proxy.internal_psk`. |
 | `server.event_retention_days` | Event retention from 1 to 3650 days, default 30. |
 | `server.log_level` | `info`, `verbose` or `debug`. |
+
+The agent listener admits at most 4,096 open TCP connections from one non-loopback
+source address before TLS. Displays behind the same NAT share this budget across
+enrollment, control and content streams. Across all sources, the socket budget
+is the fleet content limit plus 4,096 control connections and 128 additional
+sockets for handshakes and reconnects.
 
 With a shared issuing CA, give the API and agent endpoint distinct DNS names and scope each certificate to its own names. TLS hostname verification does not distinguish ports. Displays using a private CA can select its trust bundle with `--ca-file` during enrollment.
 
@@ -392,19 +400,19 @@ A tunnel holds its slot for as long as the page keeps it open, for example a
 WebSocket or a streaming connection. The defaults cover six pages with several
 supporting origins each on 64 displays. When a limit is reached, the proxy
 refuses the connection and logs `Proxy fleet connection capacity reached` or
-`Proxy display connection capacity reached` at most every 30 seconds. Raise the
-named setting and restart `neodse-proxy`. While the controller is locked or
+`Proxy display connection capacity reached` at most every 30 seconds. The controller
+also reserves a WSS stream for each open browser connection and returns HTTP 429
+when its stream budget is full. To raise fleet or per-display capacity, adjust the
+corresponding limit in both `proxy.yaml` and `server.yaml`, then restart
+`neodse-proxy` and `neodse-server`. While the controller is locked or
 unreachable, the proxy refuses requests and logs
 `Proxy authorization unavailable` at most every 30 seconds, with a count of
 suppressed repeats.
 
-Before parsing HTTP, the proxy also limits open sockets, including idle clients
-and incomplete headers: `max_connections` + min(`max_connections`, 128) in total
-and `max_agent_connections` + min(`max_agent_connections`, 8) per non-loopback
-source IP, which is 2,176 and 40 with the defaults. Loopback counts toward the
-total only. These limits use the actual network source, never a forwarded header
-or claimed agent ID; the per-display request limit applies only after the
-controller authenticates the credentials.
+The loopback proxy accepts up to `max_connections` + min(`max_connections`, 128)
+open TCP sockets, or 2,176 by default. Idle connections and incomplete requests
+consume a socket. The per-display request limit applies after the controller
+authenticates the credentials.
 
 `authorized_networks` accepts private or public IPv4 CIDRs and applies to both
 resolved DNS names and numeric URLs. To permit all otherwise eligible IPv4

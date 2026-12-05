@@ -7,7 +7,6 @@
 package wsconn
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -16,25 +15,6 @@ import (
 
 	"github.com/coder/websocket"
 )
-
-// JSONReader reuses one buffer for a session's ordered messages. The caller
-// owns teardown on decode errors, including immediate shutdown.
-type JSONReader struct {
-	buf bytes.Buffer
-}
-
-// Read decodes exactly one message under the WebSocket's read limit.
-func (r *JSONReader) Read(ctx context.Context, conn *websocket.Conn, dst any) error {
-	_, msg, err := conn.Reader(ctx)
-	if err != nil {
-		return err
-	}
-	r.buf.Reset()
-	if _, err := r.buf.ReadFrom(msg); err != nil {
-		return err
-	}
-	return json.Unmarshal(r.buf.Bytes(), dst)
-}
 
 // WriteText leaves a frame boundary every 16 KiB in large messages so the
 // reader can send automatic pong replies during a slow display transfer.
@@ -62,13 +42,13 @@ func WriteText(ctx context.Context, conn *websocket.Conn, data []byte) error {
 	return err
 }
 
-// WriteJSON preserves the newline-terminated JSON encoding used by wsjson.
+// WriteJSON sends one JSON value in a text message.
 func WriteJSON(ctx context.Context, conn *websocket.Conn, value any) error {
-	var data bytes.Buffer
-	if err := json.NewEncoder(&data).Encode(value); err != nil {
+	data, err := json.Marshal(value)
+	if err != nil {
 		return err
 	}
-	return WriteText(ctx, conn, data.Bytes())
+	return WriteText(ctx, conn, data)
 }
 
 // Ping keeps one deadline across attempts. The WebSocket library gives control

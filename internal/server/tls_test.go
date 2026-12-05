@@ -325,16 +325,23 @@ func TestRenewalKeepsGeneratedCertificateAddresses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	template := x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "controller.example"},
+	issuer := x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "Organization CA"}, IsCA: true, BasicConstraintsValid: true}
+	template := x509.Certificate{SerialNumber: big.NewInt(2), Subject: pkix.Name{CommonName: serverCertificateCommonName},
 		NotBefore: time.Now(), NotAfter: time.Now().Add(time.Hour)}
-	der, err := x509.CreateCertificate(rand.Reader, &template, &template, &key.PublicKey, key)
+	leafKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.CreateCertificate(rand.Reader, &template, &issuer, &leafKey.PublicKey, key)
 	if err != nil {
 		t.Fatal(err)
 	}
 	organizational := write("organizational.crt", pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
 	for _, path := range []string{organizational, write("invalid.crt", []byte("not a certificate")), filepath.Join(directory, "missing.crt")} {
-		if _, err := renewableCertificateAddresses(path, serverCertificateCommonName); err == nil {
-			t.Errorf("%s was accepted for implicit renewal", filepath.Base(path))
+		for _, address := range []string{"", "192.0.2.1"} {
+			if _, err := renewalAPIAddresses(path, address); err == nil {
+				t.Errorf("%s was accepted for renewal with address %q", filepath.Base(path), address)
+			}
 		}
 	}
 }
@@ -436,7 +443,11 @@ func TestRenewSelectedListener(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, role := range []string{"agent", "api"} {
-		if err := replaceListenerCertificate(settings, role, "", write); err != nil {
+		address := ""
+		if role == "api" {
+			address = "192.0.2.30"
+		}
+		if err := replaceListenerCertificate(settings, role, address, write); err != nil {
 			t.Fatal(err)
 		}
 		api, agent, err := listenerTLSConfigs(settings, options.configPath)
@@ -453,6 +464,9 @@ func TestRenewSelectedListener(t *testing.T) {
 		}
 		if api.Certificates[0].Leaf.VerifyHostname("192.0.2.42") == nil {
 			t.Fatal("API certificate includes agent address")
+		}
+		if role == "api" && api.Certificates[0].Leaf.VerifyHostname(address) != nil {
+			t.Fatal("renewed API certificate is missing the new management address")
 		}
 		beforeAPI, beforeAgent = api, agent
 	}

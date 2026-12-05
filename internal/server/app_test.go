@@ -8,6 +8,7 @@ package server
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -54,7 +55,7 @@ func TestAPIDenialLogsRedactedOutcome(t *testing.T) {
 // TestServiceAccountNameConflictsReturnConflict verifies duplicate creates and
 // renames produce an actionable conflict response through the authenticated API.
 func TestServiceAccountNameConflictsReturnConflict(t *testing.T) {
-	server := testServerWithAgents(t, Config{}, nil)
+	server := testServerWithAgents(t, Config{})
 	handler, token := testAPI(t, server)
 	input := serviceAccountInput{Name: "operator", Roles: []Role{RoleViewer}, AllAgents: true}
 	if _, _, err := server.createServiceAccount(context.Background(), input, false); err != nil {
@@ -84,7 +85,7 @@ func TestServiceAccountNameConflictsReturnConflict(t *testing.T) {
 // TestServiceAccountNamesRejectNUL returns a client error before SQLite's
 // NUL-terminated length checks can reject or truncate the apparent account name.
 func TestServiceAccountNamesRejectNUL(t *testing.T) {
-	server := testServerWithAgents(t, Config{}, nil)
+	server := testServerWithAgents(t, Config{})
 	handler, token := testAPI(t, server)
 	account, _, err := server.createServiceAccount(context.Background(), serviceAccountInput{Name: "operator", Roles: []Role{RoleViewer}, AllAgents: true}, false)
 	if err != nil {
@@ -114,7 +115,7 @@ func TestServiceAccountNamesRejectNUL(t *testing.T) {
 
 // TestServiceAccountResponses checks the public scope and expiry on each account route.
 func TestServiceAccountResponses(t *testing.T) {
-	server := testServerWithAgents(t, Config{}, nil)
+	server := testServerWithAgents(t, Config{})
 	handler, token := testAPI(t, server)
 	call := func(method, path, body string) string {
 		t.Helper()
@@ -160,7 +161,7 @@ func TestServiceAccountResponses(t *testing.T) {
 // administrator from disabling, demoting or setting an expiry on itself, while
 // host-local recovery restores access when every administrator token is lost.
 func TestActiveAdministratorCannotRemoveItsOwnAccess(t *testing.T) {
-	server := testServerWithAgents(t, Config{}, nil)
+	server := testServerWithAgents(t, Config{})
 	handler, token := testAPI(t, server)
 	call := func(method, path, body string) *httptest.ResponseRecorder {
 		t.Helper()
@@ -208,7 +209,7 @@ func TestActiveAdministratorCannotRemoveItsOwnAccess(t *testing.T) {
 // TestAPIAuditLogLevels exercises request logging through configured levels and
 // command-line overrides, including redaction and successful read suppression.
 func TestAPIAuditLogLevels(t *testing.T) {
-	base := testServerWithAgents(t, Config{}, nil)
+	base := testServerWithAgents(t, Config{})
 	_, token := testAPI(t, base)
 	previous := slog.Default()
 	var output bytes.Buffer
@@ -275,7 +276,7 @@ func TestAPIAuditLogLevels(t *testing.T) {
 // TestUnauthenticatedAuditIsRateLimitedPerSource keeps requests without a valid
 // token from flooding the journal while every source and suppression stays visible.
 func TestUnauthenticatedAuditIsRateLimitedPerSource(t *testing.T) {
-	server := testServerWithAgents(t, Config{}, nil)
+	server := testServerWithAgents(t, Config{})
 	server.verbose = true
 	now := time.Date(2026, 9, 1, 12, 0, 0, 0, time.UTC)
 	server.now = func() time.Time { return now }
@@ -309,7 +310,7 @@ func TestUnauthenticatedAuditIsRateLimitedPerSource(t *testing.T) {
 // TestUnauthenticatedAuditTableEvictsOnlyWhenFull bounds tracked sources and
 // admits a new source once older windows have expired.
 func TestUnauthenticatedAuditTableEvictsOnlyWhenFull(t *testing.T) {
-	server := testServerWithAgents(t, Config{}, nil)
+	server := testServerWithAgents(t, Config{})
 	server.verbose = true
 	now := time.Date(2026, 9, 1, 12, 0, 0, 0, time.UTC)
 	server.now = func() time.Time { return now }
@@ -443,7 +444,7 @@ func TestSecurityHeaders(t *testing.T) {
 
 // TestRouteRegistryContainsEveryDocumentedPath verifies route registry contains every documented path.
 func TestRouteRegistryContainsEveryDocumentedPath(t *testing.T) {
-	server := testServerWithAgents(t, Config{}, map[string]string{"display-01": ""})
+	server := testServerWithAgents(t, Config{}, "display-01")
 	handler, token := testAPI(t, server)
 	paths := []string{
 		"/api/v1/agents", "/api/v1/agents/display-01", "/api/v1/agents/display-01/state",
@@ -489,7 +490,7 @@ func TestOpenAPIMethodsMatchRegisteredRoutes(t *testing.T) {
 	if err := yaml.Unmarshal(contents, &document); err != nil {
 		t.Fatal(err)
 	}
-	server := testServerWithAgents(t, Config{}, map[string]string{"display-01": ""})
+	server := testServerWithAgents(t, Config{}, "display-01")
 	handler, token := testAPI(t, server)
 	for template, operations := range document.Paths {
 		path := concreteOpenAPIPath(template)
@@ -538,7 +539,7 @@ func concreteOpenAPIPath(template string) string {
 
 // TestBroadcastReloadUsesContentCapability verifies broadcast reload authorization.
 func TestBroadcastReloadUsesContentCapability(t *testing.T) {
-	server := testServerWithAgents(t, Config{}, map[string]string{"display-01": ""})
+	server := testServerWithAgents(t, Config{}, "display-01")
 	var delivered []instruction.CommandType
 	server.sendOverride = func(_ string, frame protocol.Frame) error {
 		if frame.Type != "command" {
@@ -583,7 +584,7 @@ func TestBroadcastReloadUsesContentCapability(t *testing.T) {
 
 // TestBannerRouteDispatchesTypedTransientCommand verifies the public banner contract.
 func TestBannerRouteDispatchesTypedTransientCommand(t *testing.T) {
-	server := testServerWithAgents(t, Config{}, map[string]string{"display-01": ""})
+	server := testServerWithAgents(t, Config{}, "display-01")
 	var delivered protocol.Command
 	server.sendOverride = func(agentID string, frame protocol.Frame) error {
 		if agentID != "display-01" || frame.Type != "command" {
@@ -623,7 +624,7 @@ func TestBannerRouteDispatchesTypedTransientCommand(t *testing.T) {
 // TestPlaylistReloadRouteDispatchesTypedOnlineCommand verifies the public
 // reload contract without mutating controller-authoritative playlist state.
 func TestPlaylistReloadRouteDispatchesTypedOnlineCommand(t *testing.T) {
-	server := testServerWithAgents(t, Config{}, map[string]string{"display-01": ""})
+	server := testServerWithAgents(t, Config{}, "display-01")
 	var delivered protocol.Command
 	server.sendOverride = func(agentID string, frame protocol.Frame) error {
 		if agentID != "display-01" || frame.Type != "command" {
@@ -659,7 +660,7 @@ func TestPlaylistReloadRouteDispatchesTypedOnlineCommand(t *testing.T) {
 // TestPlaylistSyncMarksTimingOnlyApplication verifies synchronization persists the
 // authoritative clock without asking an active renderer to rebuild its views.
 func TestPlaylistSyncMarksTimingOnlyApplication(t *testing.T) {
-	server := testServerWithAgents(t, Config{}, map[string]string{"display-01": ""})
+	server := testServerWithAgents(t, Config{}, "display-01")
 	var delivered protocol.DesiredState
 	server.sendOverride = func(_ string, frame protocol.Frame) error {
 		if frame.Type != "desired_state" {
@@ -694,7 +695,7 @@ func TestPlaylistSyncMarksTimingOnlyApplication(t *testing.T) {
 
 // TestTypedPlaylistRouteUpdatesAuthoritativeState verifies typed playlist route updates authoritative state.
 func TestTypedPlaylistRouteUpdatesAuthoritativeState(t *testing.T) {
-	server := testServerWithAgents(t, Config{}, map[string]string{"display-01": ""})
+	server := testServerWithAgents(t, Config{}, "display-01")
 	server.sendOverride = func(string, protocol.Frame) error { return nil }
 	handler, token := testAPI(t, server)
 	body := `{"urls":["https://example.test/display"],"proxy_allow":["https://example.test/assets/"],"start_at":1787929200}`
@@ -731,7 +732,7 @@ func TestTypedPlaylistRouteUpdatesAuthoritativeState(t *testing.T) {
 // TestPlaylistIntervalRules verifies that a single page has no interval and that
 // several pages need one of at least the minimum.
 func TestPlaylistIntervalRules(t *testing.T) {
-	server := testServerWithAgents(t, Config{}, map[string]string{"display-01": ""})
+	server := testServerWithAgents(t, Config{}, "display-01")
 	sent := 0
 	server.sendOverride = func(string, protocol.Frame) error { sent++; return nil }
 	handler, token := testAPI(t, server)
@@ -770,7 +771,7 @@ func TestPlaylistIntervalRules(t *testing.T) {
 
 // TestRouteRegistryCentralizesAuthenticationAndMethods verifies route registry centralizes authentication and methods.
 func TestRouteRegistryCentralizesAuthenticationAndMethods(t *testing.T) {
-	server := testServerWithAgents(t, Config{}, map[string]string{"display-01": ""})
+	server := testServerWithAgents(t, Config{}, "display-01")
 	handler, _ := testAPI(t, server)
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/agents", nil)
 	response := httptest.NewRecorder()
@@ -787,7 +788,7 @@ func TestRouteRegistryCentralizesAuthenticationAndMethods(t *testing.T) {
 // TestAgentRoutesReportMissingAgentsAndUnavailableStorage checks the 404 and
 // 503 responses that the OpenAPI contract documents for agent-scoped routes.
 func TestAgentRoutesReportMissingAgentsAndUnavailableStorage(t *testing.T) {
-	server := testServerWithAgents(t, Config{}, map[string]string{"display-01": ""})
+	server := testServerWithAgents(t, Config{}, "display-01")
 	handler, token := testAPI(t, server)
 	operations := []struct{ method, operation, body string }{
 		{http.MethodPost, "display/volume", `{"level":10}`},
@@ -826,7 +827,7 @@ func TestAgentRoutesReportMissingAgentsAndUnavailableStorage(t *testing.T) {
 
 // TestAgentProjectionUsesSQLiteAndSessionAuthority verifies no live status mirror is required.
 func TestAgentProjectionUsesSQLiteAndSessionAuthority(t *testing.T) {
-	server := testServerWithAgents(t, Config{}, map[string]string{"display-01": ""})
+	server := testServerWithAgents(t, Config{}, "display-01")
 	now := time.Now().UTC()
 	status := protocol.Status{
 		Protocol: protocol.Version, AgentID: "display-01", FriendlyName: "Left lobby", Hostname: "display.local", Version: "1.0.0",
@@ -850,17 +851,12 @@ func TestAgentProjectionUsesSQLiteAndSessionAuthority(t *testing.T) {
 	if err := server.store.SaveStatus(context.Background(), status, now); err != nil {
 		t.Fatal(err)
 	}
-	server.agentConnected("display-01")
+	server.clearSession("display-01", server.sessions["display-01"])
 	states, err = server.loadAgentStates(context.Background(), Principal{AllAgents: true})
 	if err != nil || len(states) != 1 || states[0].IsAuthenticated || states[0].Status != "offline" || states[0].Hostname != "display.local" {
 		t.Fatalf("disconnected projection=%#v error=%v", states, err)
 	}
-	server.sessions["display-01"] = &agentSession{id: "one"}
-	server.sessions["display-02"] = &agentSession{id: "two"}
-	server.clearSessions()
-	if len(server.sessions) != 0 {
-		t.Fatalf("transport reset retained sessions: %#v", server.sessions)
-	}
+
 }
 
 // TestStrictJSONDecoderStandardizesBoundaryErrors verifies strict json decoder standardizes boundary errors.
@@ -903,7 +899,7 @@ func TestStrictJSONDecoderStandardizesBoundaryErrors(t *testing.T) {
 var testDatabaseKey = bytes.Repeat([]byte{0x24}, store.KeySize)
 
 // testServerWithAgents creates an isolated store and installs deterministic authenticated sessions.
-func testServerWithAgents(t *testing.T, cfg Config, agents map[string]string) *Server {
+func testServerWithAgents(t *testing.T, cfg Config, agents ...string) *Server {
 	t.Helper()
 	if cfg.Server.Database == "" {
 		cfg.Server.Database = filepath.Join(t.TempDir(), "controller.db")
@@ -915,24 +911,15 @@ func testServerWithAgents(t *testing.T, cfg Config, agents map[string]string) *S
 	}
 	server.store = database
 	t.Cleanup(func() { _ = server.store.Close() })
-	for id, psk := range agents {
-		if psk == "" {
-			psk = strings.Repeat("ab", 32)
-		}
-		fingerprint := fmt.Sprintf("%x", sha256.Sum256([]byte(id+psk)))
-		if err := server.store.PutAgent(t.Context(), id, fingerprint, false, time.Now()); err != nil {
+	for _, id := range agents {
+		fingerprint := fmt.Sprintf("%x", sha256.Sum256([]byte(id)))
+		if err := enrollTestKey(t.Context(), server.store, id, fingerprint, false, time.Now()); err != nil {
 			t.Fatal(err)
 		}
-		parsed, err := keyderivation.ParsePSK(psk)
+		channelKey := bytes.Repeat([]byte{0xab}, 32)
+		keys, err := keyderivation.DeriveSessionKeys(channelKey, id, strings.Repeat("11", 32), strings.Repeat("22", 32))
 		if err != nil {
 			t.Fatal(err)
-		}
-		keys := make(map[keyderivation.Purpose][]byte, 5)
-		for _, purpose := range []keyderivation.Purpose{keyderivation.TransportCommand, keyderivation.TransportStatus, keyderivation.TransportReceipt, keyderivation.TransportDisplay, keyderivation.ProxyClient} {
-			keys[purpose], err = keyderivation.DeriveSession(parsed, id, strings.Repeat("11", 32), strings.Repeat("22", 32), purpose)
-			if err != nil {
-				t.Fatal(err)
-			}
 		}
 		server.sessions[id] = &agentSession{id: "test-session-" + id, credential: fingerprint, keys: keys}
 	}
@@ -958,4 +945,12 @@ func enrolledKey(t *testing.T, s *Server, id string) string {
 		t.Fatal(err)
 	}
 	return v
+}
+
+func enrollTestKey(ctx context.Context, db *store.Store, id, fingerprint string, replace bool, now time.Time) error {
+	token := rand.Text()
+	if err := db.Invite(ctx, id, token, replace, now.Add(time.Minute)); err != nil {
+		return err
+	}
+	return db.Redeem(ctx, id, token, fingerprint, now)
 }

@@ -30,7 +30,9 @@ GOFLAGS ?= -trimpath -buildmode=pie -mod=readonly
 # findings to linked packages; without it, every symbol of a required module
 # with an advisory counts as reachable.
 GO_LDFLAGS := -w -X github.com/RealisLux/NeoDSE/internal/cli.Version=$(VERSION)
-UI_WARNING_FLAGS := -Wall -Wextra -Wformat=2 -Wformat-signedness -Werror -Wpedantic
+UI_WARNING_FLAGS := -Wall -Wextra -Wformat=2 -Werror -Wpedantic
+# GCC supports this additional format check. Some Clang versions reject the flag.
+UI_WARNING_FLAGS += $(shell $(CC) -Werror -Wformat-signedness -x c -fsyntax-only /dev/null >/dev/null 2>&1 && echo -Wformat-signedness)
 UI_HARDENING_CFLAGS := -fPIE -fstack-protector-strong -fno-common -D_FORTIFY_SOURCE=3
 UI_CFLAGS := -std=c17 -O2 -pipe $(UI_HARDENING_CFLAGS) $(UI_WARNING_FLAGS)
 UI_TEST_CFLAGS := $(UI_CFLAGS)
@@ -129,6 +131,7 @@ verify-release-tests:
 	mkdir -p "$(BUILD_DIR)/release-review"
 	go test -json -count=1 ./... | tee "$(BUILD_DIR)/release-review/unit-tests.jsonl" | \
 		python3 scripts/check-test-results.py \
+		--require-test github.com/RealisLux/NeoDSE/internal/server:TestRealAgentIntegration \
 		--allow-skip github.com/RealisLux/NeoDSE/internal/agent:TestStockWestonVNC \
 		--allow-skip github.com/RealisLux/NeoDSE/internal/dashboard:TestDashboardBrowser \
 		--allow-skip github.com/RealisLux/NeoDSE/internal/server:TestFleetIntegration

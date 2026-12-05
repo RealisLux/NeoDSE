@@ -60,15 +60,14 @@ func (s *Server) getAgentStateRoute(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, response)
 }
 
-// systemStatusHandler reports authenticated database and transport readiness.
+// systemStatusHandler reports authenticated controller database readiness.
 func (s *Server) systemStatusHandler(w http.ResponseWriter, r *http.Request) {
 	databaseReady := s.store != nil && s.store.Ping(r.Context()) == nil
-	transportReady := s.link != nil
 	status := "ready"
-	if !databaseReady || !transportReady {
+	if !databaseReady {
 		status = "degraded"
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"status": status, "database": databaseReady, "transport": transportReady})
+	writeJSON(w, http.StatusOK, map[string]any{"status": status, "database": databaseReady})
 }
 
 // Requests without a valid token are audited at most once per source address

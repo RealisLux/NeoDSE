@@ -11,7 +11,6 @@ package agent
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -28,7 +27,6 @@ import (
 	"github.com/RealisLux/NeoDSE/internal/protocol"
 	"github.com/RealisLux/NeoDSE/internal/replay"
 	"github.com/RealisLux/NeoDSE/internal/wire"
-	"github.com/RealisLux/NeoDSE/internal/wsconn"
 	"github.com/coder/websocket"
 )
 
@@ -199,11 +197,13 @@ type inboundFrame struct {
 // readTransportFrames keeps processing WebSocket control traffic while ordered
 // command execution waits on hardware or the UI. Saturation ends the connection.
 func readTransportFrames(ctx context.Context, ws *websocket.Conn, frames chan<- inboundFrame, queuedBytes *atomic.Int64) error {
-	var reader wsconn.JSONReader
 	for {
-		var raw json.RawMessage
-		if err := reader.Read(ctx, ws, &raw); err != nil {
+		kind, raw, err := ws.Read(ctx)
+		if err != nil {
 			return err
+		}
+		if kind != websocket.MessageText {
+			return errors.New("expected a control text message")
 		}
 		var frame protocol.Frame
 		if err := protocol.Decode(raw, &frame); err != nil {

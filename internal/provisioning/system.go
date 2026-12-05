@@ -12,7 +12,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"syscall"
 	"time"
 
@@ -26,36 +25,24 @@ func RandomPSK() string {
 	return identity.RandomHex(keyderivation.PSKBytes)
 }
 
-// Run executes one allowlisted fixed-path provisioning command with bounded input and output.
-func Run(input string, name string, args ...string) (string, error) {
+// Run executes a fixed-path maintenance command with a deadline. Helpers receive
+// no stdin, and their output is discarded.
+func Run(name string, args ...string) error {
 	paths := map[string]string{
 		"systemctl": "/usr/bin/systemctl",
 		"chown":     "/usr/bin/chown",
 	}
 	path, ok := paths[name]
 	if !ok {
-		return "", fmt.Errorf("executable %q is not permitted", name)
-	}
-	if len(input) > 1<<20 {
-		return "", errors.New("helper input exceeds 1 MiB")
+		return fmt.Errorf("executable %q is not permitted", name)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, path, args...) // #nosec G204 -- EXC-PROVISIONING-COMMAND: path is selected from the fixed allowlist above.
-	if input != "" {
-		cmd.Stdin = strings.NewReader(input)
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("%s: %w", path, err)
 	}
-	output := &boundedOutput{cancel: cancel}
-	cmd.Stdout, cmd.Stderr = output, output
-	cmd.WaitDelay = 2 * time.Second
-	err := cmd.Run()
-	if output.overflow {
-		return "", errors.New("helper output exceeds 1 MiB")
-	}
-	if err != nil {
-		return "", fmt.Errorf("%s: %w", path, err)
-	}
-	return strings.TrimSpace(output.buffer.String()), nil
+	return nil
 }
 
 // ReadBoundedFile opens an operator-selected file without following its final

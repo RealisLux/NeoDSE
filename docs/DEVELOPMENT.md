@@ -61,8 +61,8 @@ make verify-native-sanitize BUILD_DIR=build/sanitized
 | --- | --- |
 | `make verify` | Module integrity, formatting, vet, Go/race, shell/workflow/package/OpenAPI contracts and JavaScript tests |
 | `make verify-release-tests` | Go JSON evidence; rejects missing prerequisites, truncated results and unexpected skips |
-| `make verify-security` | Locally installed golangci-lint (Staticcheck, unused and gosec), govulncheck source scans and scans of all five runtime binaries |
-| `make verify-binaries` | Build and vulnerability-scan all five runtime binaries using govulncheck on PATH |
+| `make verify-security` | Locally installed golangci-lint (Staticcheck, unused and gosec), govulncheck source and Go binary scans |
+| `make verify-binaries` | Build and scan the agent, server, proxy and VNC authentication helper using govulncheck on PATH |
 | `make security-coverage` / `make fuzz-smoke` | Security coverage floors and parser/validation fuzz targets |
 | Native checks | GCC/Clang warnings, C formatting, parser, IPC and playlist tests, and ASan/UBSan |
 
@@ -100,6 +100,11 @@ CGO_ENABLED=0 make integration INTEGRATION_RACE=false INTEGRATION_DURATION=10m \
 sudo python3 scripts/check-renderer-lifecycle.py --output build/renderer-lifecycle \
   build/neodse-ui build/sanitized/neodse-ui-sanitize
 ```
+
+The Go suite exercises the agent, controller handlers, device enrollment,
+content streams and renderer IPC over local sockets. Its integration test uses
+fixtures for the renderer and upstream proxy. The release test report requires
+`TestRealAgentIntegration` to pass.
 
 The browser check decodes real JPEG frames under the production CSP and tests
 scope changes, stale requests and logout cleanup. Weston/PAM tests run in isolated
@@ -283,14 +288,14 @@ The Actions manage analyzer installation. Their Go dependency graphs are not
 NeoDSE manifests and are not maintained in this repository. The Go source
 Action currently installs the latest govulncheck itself; pinning that Action's
 commit does not freeze that executable. It analyzes NeoDSE's source, then the
-same installed govulncheck scans the five built runtime binaries. Runtime builds
+same installed govulncheck scans the packaged Go binaries. Runtime builds
 retain symbols for precise attribution. `.golangci.yml` preserves Staticcheck
 and production-only gosec analysis; it does not enable unrelated linter presets.
 
 The source scan saves its text report to `security.log`; the next step prints
 it even when the scan fails, and the coverage artifact retains it. Exit code 3
 means govulncheck found reachable vulnerabilities. For standard-library findings,
-update Go in the module and workflows to the fixed version named in the report.
+update the Go version in `go.mod` as described under [Update Go](#update-go).
 
 Release scanner versions are explicit inputs to their Actions. Keep package
 identity (`SYFT_SOURCE_NAME`), target distribution (`GRYPE_DISTRO`), all fix
@@ -465,7 +470,7 @@ proxy, provisioning, schema, workflows or privilege policy. In the change
 description, explain the trust boundary, input limits, failure behavior and regression tests.
 
 Never log bodies, tokens, PSKs, session identifiers, signatures, nonces or
-provisioning blocks. Install `internal/logging` before application code. Keep
+enrollment invitations. Install `internal/logging` before application code. Keep
 proxy request summaries at `verbose`/`debug`, and test single-summary behavior,
 control-character neutralization and secret/source/path/query exclusion.
 

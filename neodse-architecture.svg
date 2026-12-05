@@ -19,7 +19,6 @@
   <marker id="at" viewBox="0 0 12 12" markerWidth="12" markerHeight="12" refX="11" refY="6" orient="auto-start-reverse" markerUnits="userSpaceOnUse"><path d="M0 0L12 6 0 12z" fill="#0f766e"/></marker>
   <linearGradient id="api" x2="0" y2="1"><stop stop-color="#f8fafc"/><stop offset="1" stop-color="#f8fafc"/></linearGradient>
   <linearGradient id="server" x2="0" y2="1"><stop stop-color="#eff6ff"/><stop offset="1" stop-color="#eff6ff"/></linearGradient>
-  <linearGradient id="vpn" x2="0" y2="1"><stop stop-color="#f0fdf4"/><stop offset="1" stop-color="#f0fdf4"/></linearGradient>
   <clipPath id="screenclip"><path d="M1903 376L2023 370V471L1903 466Z"/></clipPath>
 </defs>
 <rect width="2100" height="750" fill="#ffffff"/>
@@ -73,7 +72,7 @@
 <text x="743" y="562" class="tiny" style="font-size:12.5px;font-weight:700">neodse-server</text>
 
 <!-- The dashed paths connect the two WSS clients to the controller agent listener. -->
-<rect id="agent-wss" x="940" y="91" width="245" height="557" rx="10" fill="url(#vpn)" stroke="#15803d" stroke-width="2"/>
+<rect id="agent-wss" x="940" y="91" width="245" height="557" rx="10" fill="#f0fdf4" stroke="#15803d" stroke-width="2"/>
 <path d="M1006 112l26 11v20c0 15-9 25-26 34-17-9-26-19-26-34v-20z" fill="#15803d"/>
 <path d="M1000 139v-5a6 6 0 0 1 12 0v5" fill="none" stroke="#ffffff" stroke-width="3"/><rect x="998" y="138" width="16" height="16" rx="2" fill="#ffffff"/><circle cx="1006" cy="144" r="1.5" fill="#15803d"/><path d="M1006 145v4" stroke="#15803d" stroke-width="2"/>
 <text x="1041" y="137" class="head g" style="font-size:16px">WebSocket</text>

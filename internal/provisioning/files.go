@@ -35,25 +35,6 @@ func AtomicWrite(path string, contents []byte, mode os.FileMode) error {
 	return AtomicWriteOwned(path, contents, mode, uid, gid)
 }
 
-// AtomicWriteWithRollback replaces an existing configuration and restores the
-// supplied prior contents if writing fails, including after publication. Both
-// writes use mode; callers must hold the directory lock from reading current
-// until this operation ends. A failed restoration is returned with the write error.
-func AtomicWriteWithRollback(path string, current, next []byte, mode os.FileMode) error {
-	return atomicWriteWithRollback(path, current, next, mode, AtomicWrite)
-}
-
-// atomicWriteWithRollback permits fault injection after publication in tests.
-func atomicWriteWithRollback(path string, current, next []byte, mode os.FileMode, write func(string, []byte, os.FileMode) error) error {
-	if err := write(path, next, mode); err != nil {
-		if restoreErr := write(path, current, mode); restoreErr != nil {
-			return errors.Join(err, fmt.Errorf("restore prior configuration: %w", restoreErr))
-		}
-		return err
-	}
-	return nil
-}
-
 // WriteServiceFile resolves trusted installation accounts before publishing secrets.
 func WriteServiceFile(path string, contents []byte, mode os.FileMode, owner, group string) error {
 	return publishServiceFile(path, contents, mode, owner, group, true)

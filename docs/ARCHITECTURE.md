@@ -137,7 +137,7 @@ A root administrator issues a short-lived single-use invitation bound to an agen
 | Agent route | Admission and lifetime |
 | --- | --- |
 | `/v2/enroll/{id}` | Present a client certificate and redeem the invitation on a bounded, short-lived WebSocket. |
-| `/v2/control/{id}` | Match the TLS peer's public key against the enrolled identity before claiming a display slot. Hello and welcome establish a fresh session ID. |
+| `/v2/control/{id}` | Exchange JSON in WebSocket text messages. Match the TLS peer's public key against the enrolled identity before claiming a display slot. Hello and welcome establish a fresh session ID. |
 | `/v2/content/{id}` | Present the enrolled key and current control session ID. Each binary WebSocket bridges one browser connection to the configured loopback proxy. |
 
 TLS 1.3 exporter material from the control connection seeds the existing purpose-specific HKDF keys. The control protocol checks timestamps, session IDs, ordered sequences and command expiry. Its proxy credential exists only in memory. The controller checks durable identity before accepting authenticated operations. Removing or replacing a key ends its authority. Content streams close with their owning control session.

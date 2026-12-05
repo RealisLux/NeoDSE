@@ -299,6 +299,7 @@ func buildBootstrapPlan(options bootstrapOptions) (bootstrapPlan, error) {
 	proxyConfig.Proxy.TLSCA = options.certPath
 	proxyConfig.Proxy.MaxConnections = config.DefaultProxyConnections
 	proxyConfig.Proxy.MaxAgentConnections = config.DefaultProxyAgentConnections
+	serverConfig.Server.ContentLimits = proxyConfig.Proxy.ConnectionLimits
 	proxyConfig.Proxy.LogLevel = "info"
 	return bootstrapPlan{serverConfig: serverConfig, proxyConfig: proxyConfig, certPEM: certPEM, keyPEM: keyPEM, agentCertPEM: agentCertPEM, agentKeyPEM: agentKeyPEM}, nil
 }
@@ -380,10 +381,10 @@ func initializeBootstrapAuthority(ctx context.Context, options bootstrapOptions,
 	}
 	fmt.Fprintln(os.Stderr, "> Store this administrator token now; it will not be shown again.")
 	fmt.Fprintln(os.Stdout, token)
-	if _, err := provisioning.Run("", "chown", "-h", "neodse-server:neodse-server", databasePath); err != nil {
+	if err := provisioning.Run("chown", "-h", "neodse-server:neodse-server", databasePath); err != nil {
 		return err
 	}
-	if _, err = provisioning.Run("", "systemctl", "enable", "--now", "neodse-server.service", "neodse-proxy.service"); err != nil {
+	if err = provisioning.Run("systemctl", "enable", "--now", "neodse-server.service", "neodse-proxy.service"); err != nil {
 		return err
 	}
 	if !serverConfig.Server.PlaintextDatabase {

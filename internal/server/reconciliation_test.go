@@ -23,7 +23,7 @@ import (
 // TestReconnectSendsOneCompleteAuthoritativeState verifies reconnect sends one complete authoritative state.
 func TestReconnectSendsOneCompleteAuthoritativeState(t *testing.T) {
 	const agentID = "display-01"
-	server := testServerWithAgents(t, Config{}, map[string]string{agentID: ""})
+	server := testServerWithAgents(t, Config{}, agentID)
 	content := instruction.ContentState{
 		Mode:       instruction.ContentPlaylist,
 		URLs:       []string{"https://display.example/page"},
@@ -81,7 +81,7 @@ func TestReconnectSendsOneCompleteAuthoritativeState(t *testing.T) {
 // cannot inherit a timing-only hint from an earlier synchronization request.
 func TestSupersededPlaybackHintIsCleared(t *testing.T) {
 	const agentID = "display-01"
-	server := testServerWithAgents(t, Config{}, map[string]string{agentID: ""})
+	server := testServerWithAgents(t, Config{}, agentID)
 	ctx := context.Background()
 	content := instruction.ContentState{Mode: instruction.ContentPlaylist, URLs: []string{"https://example.test/old"}}
 	_, err := server.store.UpdateDesiredStates(ctx, "initial", "test", []string{agentID}, store.DesiredChange{Content: &content}, time.Now())
@@ -120,7 +120,7 @@ func TestSupersededPlaybackHintIsCleared(t *testing.T) {
 // the superseded publication and settles the newer edit.
 func TestSupersededDispatchResolvesDeliveredRevision(t *testing.T) {
 	const agentID = "display-01"
-	server := testServerWithAgents(t, Config{}, map[string]string{agentID: ""})
+	server := testServerWithAgents(t, Config{}, agentID)
 	ctx := context.Background()
 	now := time.Now().UTC()
 	content := instruction.ContentState{Mode: instruction.ContentPlaylist, URLs: []string{"https://display.example/old"}}
@@ -171,7 +171,7 @@ func TestSupersededDispatchResolvesDeliveredRevision(t *testing.T) {
 // the display applies the change through reconnect reconciliation.
 func TestOfflinePublicationResolvesAfterReconnect(t *testing.T) {
 	const agentID = "display-01"
-	server := testServerWithAgents(t, Config{}, map[string]string{agentID: ""})
+	server := testServerWithAgents(t, Config{}, agentID)
 	session := server.sessions[agentID]
 	delete(server.sessions, agentID)
 	handler, token := testAPI(t, server)

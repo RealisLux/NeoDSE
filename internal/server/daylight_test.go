@@ -59,7 +59,7 @@ func TestPlaylistSyncRejectsNonexistentLocalTime(t *testing.T) {
 	original := time.Local
 	time.Local = location
 	t.Cleanup(func() { time.Local = original })
-	s := testServerWithAgents(t, Config{}, map[string]string{"display": ""})
+	s := testServerWithAgents(t, Config{}, "display")
 	r := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"start_at":"2026-03-29T02:30"}`))
 	r.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()

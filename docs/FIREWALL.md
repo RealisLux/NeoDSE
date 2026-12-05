@@ -23,8 +23,8 @@ LAN. First [configure the listener and TLS](CONFIGURATION.md#lan-api-access).
 This example uses controller `192.168.50.10`, management network `192.168.50.0/24`
 and interface `eth0` in the `internal` zone. Substitute your values.
 
-[Inspect interface and source bindings](#controller-traffic) to find the zone
-that handles the management traffic; unmatched traffic uses the default zone.
+Use `firewall-cmd --get-active-zones` to inspect interface and source bindings.
+Use `firewall-cmd --get-default-zone` for traffic without an explicit binding.
 Confirm runtime and permanent bindings agree. Private addresses do not
 automatically select `internal`; a rule in a zone that does not handle the
 traffic has no effect. Do not move interfaces or change the default zone to
@@ -55,7 +55,8 @@ assigns the network to a zone for all services. See the
 
 Remove broader API allowances, including LAN-zone port openings, services and
 rich rules. The rule above cannot override them or a zone target of `ACCEPT`.
-Enforce the same restrictions with other firewall managers. Keep transport and
+Enforce the same restrictions with other firewall managers. Keep the raw content
+proxy on loopback.
 
 Run the [LAN verification steps](CONFIGURATION.md#lan-api-access) from an
 allowed workstation. Direct LAN access to `8443` must fail from outside the
@@ -63,8 +64,8 @@ permitted network. Repeat the permitted-client check after a controller reboot.
 
 ## Remove LAN API access
 
-First restore `server.listen: 127.0.0.1:8443`, restart `neodse-server` and run
-`sudo neodse-server unlock`, as described in
+First restore `server.listen: 127.0.0.1:8443` and restart `neodse-server`.
+If the database is encrypted, run `sudo neodse-server unlock` as described in
 [LAN API configuration](CONFIGURATION.md#lan-api-access).
 Then remove the firewall rule, using the same zone and exact rule as when you
 added it:

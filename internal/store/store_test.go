@@ -8,7 +8,9 @@ package store
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
+	"database/sql"
 	"errors"
 	"fmt"
 	"os"
@@ -31,8 +33,8 @@ func TestStoppedDatabaseBackupRestoresAuthority(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = database.Close() })
 	now := time.Now().UTC()
-	psk := strings.Repeat("ab", 32)
-	if err := database.PutAgent(ctx, "display", psk, false, now); err != nil {
+	fingerprint := strings.Repeat("ab", 32)
+	if err := enrollTestKey(ctx, database, "display", fingerprint, false, now); err != nil {
 		t.Fatal(err)
 	}
 	account, token, err := database.CreateAccount(ctx, AccountInput{Name: "viewer", Roles: []string{"viewer"}, Agents: []string{"display"}}, false, now)
@@ -72,7 +74,7 @@ func TestStoppedDatabaseBackupRestoresAuthority(t *testing.T) {
 	if err != nil || auth.AccountID != account.ID || auth.AllAgents || len(auth.Agents) != 1 || auth.Agents[0] != "display" || len(auth.Roles) != 1 || auth.Roles[0] != "viewer" {
 		t.Fatalf("restored scope differs: %#v %v", auth, err)
 	}
-	if got, err := restored.AgentKey(ctx, "display"); err != nil || got != psk {
+	if got, err := restored.AgentKey(ctx, "display"); err != nil || got != fingerprint {
 		t.Fatal("agent credential was not restored")
 	}
 	state, err := restored.DesiredState(ctx, "display")
@@ -106,7 +108,7 @@ func TestAgentStateSurvivesDatabaseReopen(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Date(2026, 8, 28, 12, 0, 0, 0, time.UTC)
-	if err := store.PutAgent(ctx, "display-01", strings.Repeat("ab", 32), false, now); err != nil {
+	if err := enrollTestKey(ctx, store, "display-01", strings.Repeat("ab", 32), false, now); err != nil {
 		t.Fatal(err)
 	}
 	initial, err := store.DesiredState(ctx, "display-01")
@@ -134,27 +136,55 @@ func TestAgentStateSurvivesDatabaseReopen(t *testing.T) {
 	}
 }
 
-// TestOpenRejectsInvalidMigrationHistory verifies open rejects invalid migration history.
-func TestOpenRejectsInvalidMigrationHistory(t *testing.T) {
-	for name, versions := range map[string][]int{"newer": {1, 2, 3, 4}, "gap": {1, 3}} {
-		t.Run(name, func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), "controller.db")
-			if err := createEmptyFile(path); err != nil {
-				t.Fatal(err)
-			}
-			database, err := openDatabase(context.Background(), path, databaseVFS, testKey, false)
+// Unmarked and unrelated SQLite files must be refused before enabling WAL
+// or attempting to apply the first controller migration.
+func TestOpenRefusesUnrecognizedDatabase(t *testing.T) {
+	for _, marker := range []int{0, 1234} {
+		t.Run(fmt.Sprint(marker), func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "unrelated.db")
+			db, err := sql.Open("sqlite3", path)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := database.Exec(`CREATE TABLE schema_migrations(version INTEGER PRIMARY KEY,applied_at TEXT NOT NULL)`); err != nil {
+			if _, err := db.Exec(fmt.Sprintf("PRAGMA application_id = %d", marker)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.Exec("CREATE TABLE unrelated(value TEXT); INSERT INTO unrelated VALUES ('existing data')"); err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Close(); err != nil {
+				t.Fatal(err)
+			}
+
+			before := fileDigest(t, path)
+			if opened, err := OpenPlaintext(t.Context(), path); err == nil {
+				_ = opened.Close()
+				t.Fatal("unrecognized database was opened")
+			} else if !strings.Contains(err.Error(), "unsupported controller database format") {
+				t.Fatal(err)
+			}
+			if fileDigest(t, path) != before {
+				t.Fatal("opening an unrecognized database modified it")
+			}
+		})
+	}
+}
+
+// TestOpenRejectsInvalidMigrationHistory verifies open rejects invalid migration history.
+func TestOpenRejectsInvalidMigrationHistory(t *testing.T) {
+	for name, versions := range map[string][]int{"newer": {2}, "gap": {3}} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "controller.db")
+			created, err := Create(t.Context(), path, testKey)
+			if err != nil {
 				t.Fatal(err)
 			}
 			for _, version := range versions {
-				if _, err := database.Exec(`INSERT INTO schema_migrations(version,applied_at) VALUES(?,?)`, version, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+				if _, err := created.db.Exec(`INSERT INTO schema_migrations(version,applied_at) VALUES(?,?)`, version, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
 					t.Fatal(err)
 				}
 			}
-			if err := database.Close(); err != nil {
+			if err := created.Close(); err != nil {
 				t.Fatal(err)
 			}
 			opened, err := Open(context.Background(), path, testKey)
@@ -186,9 +216,9 @@ func TestAgentQueriesAndStatusProjection(t *testing.T) {
 	if err != nil || !exists {
 		t.Fatalf("AgentExists()=%t error=%v", exists, err)
 	}
-	psk, err := store.AgentKey(ctx, "display-a")
-	if err != nil || len(psk) != 64 {
-		t.Fatalf("AgentPSK() length=%d error=%v", len(psk), err)
+	fingerprint, err := store.AgentKey(ctx, "display-a")
+	if err != nil || len(fingerprint) != 64 {
+		t.Fatalf("AgentKey() length=%d error=%v", len(fingerprint), err)
 	}
 	now := time.Now().UTC()
 	report := protocol.Status{Protocol: protocol.Version, AgentID: "display-a", Hostname: "screen.local", Version: "1.0.0", Status: "online", StartedAt: now.Add(-time.Hour).Format(time.RFC3339), UptimeSeconds: 3600, CECEnabled: true, CECPower: "on", CECOutput: "power status: on", CECCheckedAt: now.Format(time.RFC3339Nano), Timestamp: now.Format(time.RFC3339Nano)}
@@ -224,20 +254,20 @@ func TestAgentLifecycleReturnsTypedErrors(t *testing.T) {
 	store := openTestStore(t)
 	ctx := context.Background()
 	putTestAgent(t, store, "display-01")
-	if err := store.PutAgent(ctx, "display-01", strings.Repeat("cd", 32), false, time.Now()); !errors.Is(err, ErrConflict) {
+	if err := enrollTestKey(ctx, store, "display-01", strings.Repeat("cd", 32), false, time.Now()); !errors.Is(err, ErrConflict) {
 		t.Fatalf("duplicate agent error = %v, want conflict", err)
 	}
-	if err := store.PutAgent(ctx, "display-01", strings.Repeat("cd", 32), true, time.Now()); err != nil {
+	if err := enrollTestKey(ctx, store, "display-01", strings.Repeat("cd", 32), true, time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	if psk, err := store.AgentKey(ctx, "display-01"); err != nil || psk != strings.Repeat("cd", 32) {
-		t.Fatalf("rotated agent PSK=%q error=%v", psk, err)
+	if fingerprint, err := store.AgentKey(ctx, "display-01"); err != nil || fingerprint != strings.Repeat("cd", 32) {
+		t.Fatalf("rotated agent fingerprint=%q error=%v", fingerprint, err)
 	}
-	if err := store.PutAgent(ctx, "display-02", strings.Repeat("cd", 32), false, time.Now()); err == nil {
+	if err := enrollTestKey(ctx, store, "display-02", strings.Repeat("cd", 32), false, time.Now()); err == nil {
 		t.Fatal("duplicate public key was enrolled")
 	}
 	if _, err := store.AgentKey(ctx, "missing"); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("missing agent address error = %v, want not found", err)
+		t.Fatalf("missing agent fingerprint error = %v, want not found", err)
 	}
 	if err := store.RemoveAgent(ctx, "missing"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("missing agent error = %v, want not found", err)
@@ -273,7 +303,7 @@ func TestReplacementConnectionsRetainSQLiteSecurityPragmas(t *testing.T) {
 	putTestAgent(t, db, "display-01")
 	ctx := context.Background()
 	for _, key := range []string{strings.Repeat("ab", 32), strings.Repeat("cd", 32)} {
-		if err := db.PutAgent(ctx, "display-01", key, true, time.Now()); err != nil {
+		if err := enrollTestKey(ctx, db, "display-01", key, true, time.Now()); err != nil {
 			t.Fatal(err)
 		}
 		if actual, err := db.AgentKey(ctx, "display-01"); err != nil || actual != key {
@@ -353,7 +383,7 @@ func openTestStore(t *testing.T) *Store {
 // putTestAgent provisions one deterministic agent for dependent store tests.
 func putTestAgent(t *testing.T, store *Store, agentID string) {
 	t.Helper()
-	if err := store.PutAgent(context.Background(), agentID, fmt.Sprintf("%x", sha256.Sum256([]byte(agentID))), false, time.Date(2026, 8, 28, 12, 0, 0, 0, time.UTC)); err != nil {
+	if err := enrollTestKey(context.Background(), store, agentID, fmt.Sprintf("%x", sha256.Sum256([]byte(agentID))), false, time.Date(2026, 8, 28, 12, 0, 0, 0, time.UTC)); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -430,4 +460,12 @@ func TestEnrollmentInvitationLifecycle(t *testing.T) {
 			t.Fatalf("recoverable invitation in %s", filepath.Base(f))
 		}
 	}
+}
+
+func enrollTestKey(ctx context.Context, db *Store, id, fingerprint string, replace bool, now time.Time) error {
+	token := rand.Text()
+	if err := db.Invite(ctx, id, token, replace, now.Add(time.Minute)); err != nil {
+		return err
+	}
+	return db.Redeem(ctx, id, token, fingerprint, now)
 }

@@ -31,7 +31,7 @@ func TestCommittedBroadcastFinishesAfterRequestCancellation(t *testing.T) {
 		{"border", http.MethodPost, "/api/v1/agents/broadcast/border", `{"severity":"warning","duration_seconds":30}`, "command"},
 	} {
 		t.Run(operation.name, func(t *testing.T) {
-			s := testServerWithAgents(t, Config{}, map[string]string{"display-a": "", "display-b": ""})
+			s := testServerWithAgents(t, Config{}, "display-a", "display-b")
 			handler, token := testAPI(t, s)
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
@@ -96,7 +96,7 @@ func TestCommittedBroadcastFinishesAfterRequestCancellation(t *testing.T) {
 // TestProvisioningDatabaseOpenPreservesLiveDeliveries distinguishes maintenance
 // access from a controller process restart while another controller is running.
 func TestProvisioningDatabaseOpenPreservesLiveDeliveries(t *testing.T) {
-	controller := testServerWithAgents(t, Config{}, map[string]string{"display": ""})
+	controller := testServerWithAgents(t, Config{}, "display")
 	ctx := context.Background()
 	now := time.Now().UTC()
 	if _, err := controller.store.CreateCommand(ctx, "live-event", "test", []string{"display"}, instruction.NewCommand(instruction.RebootCommand{}), now, now.Add(time.Minute)); err != nil {
@@ -118,7 +118,7 @@ func TestProvisioningDatabaseOpenPreservesLiveDeliveries(t *testing.T) {
 
 // TestOfflineAPIOutcomes distinguishes a single conflict from broadcast per-target rejection.
 func TestOfflineAPIOutcomes(t *testing.T) {
-	s := testServerWithAgents(t, Config{}, map[string]string{"online": "", "offline": ""})
+	s := testServerWithAgents(t, Config{}, "online", "offline")
 	delete(s.sessions, "offline")
 	handler, token := testAPI(t, s)
 	sent := 0
@@ -169,7 +169,7 @@ func TestOfflineAPIOutcomes(t *testing.T) {
 
 // TestDeliveryIsConsumedBeforeWrite checks the actual external-side-effect seam.
 func TestDeliveryIsConsumedBeforeWrite(t *testing.T) {
-	s := testServerWithAgents(t, Config{}, map[string]string{"display": ""})
+	s := testServerWithAgents(t, Config{}, "display")
 	ctx := context.Background()
 	now := time.Now().UTC()
 	records, err := s.store.CreateCommand(ctx, "event", "test", []string{"display"}, instruction.NewCommand(instruction.RebootCommand{}), now, now.Add(time.Minute))
@@ -199,7 +199,7 @@ func TestDeliveryIsConsumedBeforeWrite(t *testing.T) {
 
 // TestOfflineHardwareIsNeverReplayed retains its rejection across reconnect.
 func TestOfflineHardwareIsNeverReplayed(t *testing.T) {
-	s := testServerWithAgents(t, Config{}, map[string]string{"display": ""})
+	s := testServerWithAgents(t, Config{}, "display")
 	session := s.sessions["display"]
 	delete(s.sessions, "display")
 	ctx := context.Background()
@@ -220,7 +220,7 @@ func TestOfflineHardwareIsNeverReplayed(t *testing.T) {
 
 // TestPublicationUsesNewestCommittedState prevents stale concurrent handlers from winning.
 func TestPublicationUsesNewestCommittedState(t *testing.T) {
-	s := testServerWithAgents(t, Config{}, map[string]string{"display": ""})
+	s := testServerWithAgents(t, Config{}, "display")
 	ctx := context.Background()
 	now := time.Now().UTC()
 	first := instruction.ContentState{Mode: instruction.ContentPlaylist, URLs: []string{"https://one.example"}}

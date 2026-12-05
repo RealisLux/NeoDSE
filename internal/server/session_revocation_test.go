@@ -6,6 +6,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"strings"
@@ -25,7 +26,7 @@ func TestCancelledCredentialLookupDoesNotRevokeSession(t *testing.T) {
 	for _, failure := range []string{"cancelled", "deadline"} {
 		for _, change := range []string{"unchanged", "rotated", "deleted"} {
 			t.Run(failure+"/"+change, func(t *testing.T) {
-				s := testServerWithAgents(t, Config{}, map[string]string{"display": ""})
+				s := testServerWithAgents(t, Config{}, "display")
 				old := s.sessions["display"]
 				relay := &displayRelay{agentID: "display", streamID: "viewer", session: old, done: make(chan struct{})}
 				s.displayRelays[relay.agentID] = relay
@@ -52,7 +53,7 @@ func TestCancelledCredentialLookupDoesNotRevokeSession(t *testing.T) {
 				var err error
 				switch change {
 				case "rotated":
-					err = s.store.PutAgent(context.Background(), "display", strings.Repeat("cd", 32), true, time.Now())
+					err = enrollTestKey(context.Background(), s.store, "display", strings.Repeat("cd", 32), true, time.Now())
 				case "deleted":
 					err = s.store.RemoveAgent(context.Background(), "display")
 				}
@@ -85,7 +86,7 @@ func TestCancelledCredentialLookupDoesNotRevokeSession(t *testing.T) {
 // TestCancelledAgentProjectionReturnsError rejects partial offline projections
 // while preserving independently authenticated agent sessions.
 func TestCancelledAgentProjectionReturnsError(t *testing.T) {
-	s := testServerWithAgents(t, Config{}, map[string]string{"display": ""})
+	s := testServerWithAgents(t, Config{}, "display")
 	old := s.sessions["display"]
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -103,7 +104,7 @@ func TestRotatedCredentialRejectsEstablishedSession(t *testing.T) {
 	for _, operation := range []string{"status", "receipt", "hardware", "desired", "projection"} {
 		t.Run(operation, func(t *testing.T) {
 			const id = "display"
-			s := testServerWithAgents(t, Config{}, map[string]string{id: ""})
+			s := testServerWithAgents(t, Config{}, id)
 			old := s.sessions[id]
 			ctx := context.Background()
 			now := time.Now().UTC()
@@ -123,7 +124,7 @@ func TestRotatedCredentialRejectsEstablishedSession(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer maintenance.Close()
-			if err := maintenance.PutAgent(ctx, id, strings.Repeat("cd", 32), true, now); err != nil {
+			if err := enrollTestKey(ctx, maintenance, id, strings.Repeat("cd", 32), true, now); err != nil {
 				t.Fatal(err)
 			}
 			sent := 0
@@ -175,7 +176,7 @@ func TestRotatedCredentialRejectsEstablishedSession(t *testing.T) {
 func TestEstablishedSessionFailsClosedWithoutCredentialAuthority(t *testing.T) {
 	for _, failure := range []string{"deleted", "unavailable"} {
 		t.Run(failure, func(t *testing.T) {
-			s := testServerWithAgents(t, Config{}, map[string]string{"display": ""})
+			s := testServerWithAgents(t, Config{}, "display")
 			if failure == "deleted" {
 				if err := s.store.RemoveAgent(context.Background(), "display"); err != nil {
 					t.Fatal(err)
@@ -193,26 +194,26 @@ func TestEstablishedSessionFailsClosedWithoutCredentialAuthority(t *testing.T) {
 	}
 }
 
-// TestFreshHandshakeUsesRotatedCredential accepts only the current persistent secret.
+// TestFreshHandshakeUsesRotatedCredential binds the new session to the replacement public key.
 func TestFreshHandshakeUsesRotatedCredential(t *testing.T) {
 	const id = "display"
-	s := testServerWithAgents(t, Config{}, map[string]string{id: ""})
-	newPSK := strings.Repeat("cd", keyderivation.PSKBytes)
-	if err := s.store.PutAgent(context.Background(), id, newPSK, true, time.Now()); err != nil {
+	s := testServerWithAgents(t, Config{}, id)
+	fingerprint := strings.Repeat("cd", 32)
+	if err := enrollTestKey(context.Background(), s.store, id, fingerprint, true, time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	psk, _ := keyderivation.ParsePSK(newPSK)
-	key, _ := keyderivation.Derive(psk, id, keyderivation.TransportHandshake)
+	channelKey := bytes.Repeat([]byte{0xef}, 32)
+	key, _ := keyderivation.Derive(channelKey, id, keyderivation.TransportHandshake)
 	hello := protocol.Hello{Protocol: protocol.Version, AgentID: id, Version: "test", ClientNonce: strings.Repeat("12", 32), Timestamp: time.Now().UTC().Format(time.RFC3339Nano)}
 	hello.Signature, _ = protocol.SignHello(hello, key)
-	s.agentConnected(id)
+	s.clearSession(id, s.sessions[id])
 	var sent []string
 	s.sendOverride = func(_ string, frame protocol.Frame) error { sent = append(sent, frame.Type); return nil }
-	if err := s.handleHello(id, "", mustJSON(t, hello), psk, key, newPSK); err != nil {
+	if err := s.handleHello(id, "", mustJSON(t, hello), channelKey, key, fingerprint); err != nil {
 		t.Fatal(err)
 	}
 	current := s.sessionFor(id)
-	if current == nil || current.credential != newPSK {
+	if current == nil || current.credential != fingerprint {
 		t.Fatal("new credential did not establish authority")
 	}
 	if len(sent) < 2 || sent[0] != "welcome" || sent[1] != "desired_state" {
@@ -223,19 +224,19 @@ func TestFreshHandshakeUsesRotatedCredential(t *testing.T) {
 // TestRotationDuringWelcomeCannotPublishSession closes the final handshake race.
 func TestRotationDuringWelcomeCannotPublishSession(t *testing.T) {
 	const id = "display"
-	s := testServerWithAgents(t, Config{}, map[string]string{id: ""})
-	psk, _ := keyderivation.ParsePSK(strings.Repeat("ab", keyderivation.PSKBytes))
-	key, _ := keyderivation.Derive(psk, id, keyderivation.TransportHandshake)
+	s := testServerWithAgents(t, Config{}, id)
+	channelKey := bytes.Repeat([]byte{0xab}, 32)
+	key, _ := keyderivation.Derive(channelKey, id, keyderivation.TransportHandshake)
 	hello := protocol.Hello{Protocol: protocol.Version, AgentID: id, Version: "test", ClientNonce: strings.Repeat("12", 32), Timestamp: time.Now().UTC().Format(time.RFC3339Nano)}
 	hello.Signature, _ = protocol.SignHello(hello, key)
-	s.agentConnected(id)
+	s.clearSession(id, s.sessions[id])
 	s.sendOverride = func(_ string, frame protocol.Frame) error {
 		if frame.Type != "welcome" {
 			t.Fatal("revoked handshake published agent content")
 		}
-		return s.store.PutAgent(context.Background(), id, strings.Repeat("cd", 32), true, time.Now())
+		return enrollTestKey(context.Background(), s.store, id, strings.Repeat("cd", 32), true, time.Now())
 	}
-	if err := s.handleHello(id, "", mustJSON(t, hello), psk, key, enrolledKey(t, s, id)); err == nil {
+	if err := s.handleHello(id, "", mustJSON(t, hello), channelKey, key, enrolledKey(t, s, id)); err == nil {
 		t.Fatal("handshake survived rotation during welcome")
 	}
 	if s.sessionFor(id) != nil {

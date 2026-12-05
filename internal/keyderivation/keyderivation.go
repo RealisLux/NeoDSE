@@ -53,12 +53,12 @@ func ParsePSK(value string) ([]byte, error) {
 // DeriveSession derives a connection-specific key. Both nonces are generated
 // independently during the authenticated handshake, so captured application
 // frames cannot be replayed in a later connection.
-func DeriveSession(psk []byte, agentID, clientNonce, serverNonce string, purpose Purpose) ([]byte, error) {
+func DeriveSession(material []byte, agentID, clientNonce, serverNonce string, purpose Purpose) ([]byte, error) {
 	salt, err := sessionSalt(clientNonce, serverNonce)
 	if err != nil {
 		return nil, err
 	}
-	return derive(psk, salt, "session", agentID, purpose)
+	return derive(material, salt, "session", agentID, purpose)
 }
 
 func sessionSalt(clientNonce, serverNonce string) ([]byte, error) {
@@ -74,14 +74,14 @@ var sessionPurposes = []Purpose{TransportCommand, TransportStatus, TransportRece
 
 // DeriveSessionKeys derives every key of one authenticated agent session, so
 // the agent and the controller always hold the same set.
-func DeriveSessionKeys(psk []byte, agentID, clientNonce, serverNonce string) (map[Purpose][]byte, error) {
+func DeriveSessionKeys(material []byte, agentID, clientNonce, serverNonce string) (map[Purpose][]byte, error) {
 	salt, err := sessionSalt(clientNonce, serverNonce)
 	if err != nil {
 		return nil, err
 	}
 	keys := make(map[Purpose][]byte, len(sessionPurposes))
 	for _, purpose := range sessionPurposes {
-		key, err := derive(psk, salt, "session", agentID, purpose)
+		key, err := derive(material, salt, "session", agentID, purpose)
 		if err != nil {
 			return nil, err
 		}
@@ -91,24 +91,24 @@ func DeriveSessionKeys(psk []byte, agentID, clientNonce, serverNonce string) (ma
 }
 
 // Derive uses HKDF-SHA-256 to bind a key to the protocol, agent, and purpose.
-func Derive(psk []byte, agentID string, purpose Purpose) ([]byte, error) {
-	return derive(psk, nil, "agent", agentID, purpose)
+func Derive(material []byte, agentID string, purpose Purpose) ([]byte, error) {
+	return derive(material, nil, "agent", agentID, purpose)
 }
 
-func derive(psk, salt []byte, domain, agentID string, purpose Purpose) ([]byte, error) {
-	if len(psk) != PSKBytes {
-		return nil, fmt.Errorf("PSK must be exactly %d bytes", PSKBytes)
+func derive(material, salt []byte, domain, agentID string, purpose Purpose) ([]byte, error) {
+	if len(material) != KeyBytes {
+		return nil, fmt.Errorf("key material must be exactly %d bytes", KeyBytes)
 	}
 	if strings.TrimSpace(agentID) == "" || purpose == "" || strings.ContainsRune(agentID, '\x00') || strings.ContainsRune(string(purpose), '\x00') {
 		return nil, errors.New("agent ID and key purpose must be nonempty and cannot contain NUL")
 	}
 	info := fmt.Sprintf("neodse/v%d\x00%s\x00%s\x00%s", wire.ProtocolVersion, domain, agentID, purpose)
-	return hkdf.Key(sha256.New, psk, salt, info, KeyBytes)
+	return hkdf.Key(sha256.New, material, salt, info, KeyBytes)
 }
 
 // DeriveHex returns a derived key in its lowercase hexadecimal representation.
-func DeriveHex(psk []byte, agentID string, purpose Purpose) (string, error) {
-	key, err := Derive(psk, agentID, purpose)
+func DeriveHex(material []byte, agentID string, purpose Purpose) (string, error) {
+	key, err := Derive(material, agentID, purpose)
 	if err != nil {
 		return "", err
 	}

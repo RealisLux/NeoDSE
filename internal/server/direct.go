@@ -18,7 +18,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/RealisLux/NeoDSE/internal/config"
 	"github.com/RealisLux/NeoDSE/internal/device"
 	"github.com/RealisLux/NeoDSE/internal/identity"
 	"github.com/RealisLux/NeoDSE/internal/keyderivation"
@@ -69,7 +68,7 @@ func (l *controllerLink) send(id, conn string, frame protocol.Frame) error {
 	return wsconn.WriteJSON(ctx, p.ws, frame)
 }
 
-func (l *controllerLink) disconnect(id, conn, _ string) error {
+func (l *controllerLink) disconnect(id, conn string) error {
 	if p := l.peer(id, conn); p != nil {
 		return p.ws.CloseNow()
 	}
@@ -294,7 +293,8 @@ func (s *Server) contentStream(w http.ResponseWriter, r *http.Request) {
 	}
 	l := s.link
 	l.mu.Lock()
-	if l.content >= config.DefaultProxyConnections || l.streams[id] >= config.DefaultProxyAgentConnections {
+	limits := s.config.Server.ContentLimits
+	if l.content >= limits.MaxConnections || l.streams[id] >= limits.MaxAgentConnections {
 		l.mu.Unlock()
 		http.Error(w, "stream limit reached", http.StatusTooManyRequests)
 		return

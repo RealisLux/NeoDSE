@@ -137,7 +137,9 @@ func (ui *agentUIFixture) displaying(url string) bool {
 func TestRealAgentIntegration(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	controller := testServerWithAgents(t, Config{}, nil)
+	var settings Config
+	settings.Server.ContentLimits = config.ConnectionLimits{MaxConnections: 1, MaxAgentConnections: 1}
+	controller := testServerWithAgents(t, settings)
 	streamEnded := make(chan struct{})
 	content := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.String() == "http://content.example/hold" {
@@ -330,6 +332,19 @@ func TestRealAgentIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer held.Body.Close()
+	session := controller.sessionFor(cfg.Agent.ID)
+	if session == nil {
+		t.Fatal("active content stream lost its control session")
+	}
+	extra, denied, err := websocket.Dial(ctx, cfg.Transport.URL+"/v2/content/"+cfg.Agent.ID, &websocket.DialOptions{
+		HTTPClient: enrolledClient, HTTPHeader: http.Header{"X-NeoDSE-Session": {session.id}},
+	})
+	if extra != nil {
+		extra.CloseNow()
+	}
+	if err == nil || denied == nil || denied.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("second WSS stream exceeded configured capacity: response=%v, err=%v", denied, err)
+	}
 	enrollFixture(t, controller, edge, cfg.Agent.ID, true)
 	select {
 	case <-streamEnded:

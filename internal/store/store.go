@@ -42,6 +42,9 @@ var (
 // KeySize is the length of the AES-256-XTS key that encrypts every database page.
 const KeySize = 64
 
+// databaseApplicationID is the SQLite header marker installed by the initial schema.
+const databaseApplicationID = 0x4e445345 // NDSE
+
 // migrationFiles contains the ordered schema applied transactionally.
 //
 //go:embed migrations/*.sql
@@ -171,17 +174,24 @@ func openDatabase(ctx context.Context, absolute, filesystem string, key []byte, 
 				return err
 			}
 		}
-		if err := connection.CreateFunction("store_timestamp", 1, sqlite3.DETERMINISTIC|sqlite3.DIRECTONLY, normalizeTimestamp); err != nil {
-			return err
-		}
 		return connection.Exec(`PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON; PRAGMA trusted_schema=OFF; PRAGMA synchronous=FULL; PRAGMA temp_store=MEMORY`)
 	})
 	if err != nil {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	// The first statement reads the database header and so verifies the key.
-	if _, err = db.ExecContext(ctx, "PRAGMA journal_mode=WAL"); err != nil {
+	// Identify the authority before changing the journal mode of an existing file.
+	if !create {
+		var id int
+		err = db.QueryRowContext(ctx, "PRAGMA application_id").Scan(&id)
+		if err == nil && id != databaseApplicationID {
+			err = errors.New("unsupported controller database format: use a fresh installation")
+		}
+	}
+	if err == nil {
+		_, err = db.ExecContext(ctx, "PRAGMA journal_mode=WAL")
+	}
+	if err != nil {
 		_ = db.Close()
 		if errors.Is(err, sqlite3.NOTADB) {
 			if filesystem == plaintextVFS {
@@ -244,15 +254,6 @@ func migrate(ctx context.Context, db *sql.DB) error {
 	if err != nil {
 		return err
 	}
-	if version > 0 {
-		var legacy bool
-		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM pragma_table_info('agent_credentials') WHERE name='psk')").Scan(&legacy); err != nil {
-			return err
-		}
-		if legacy {
-			return errors.New("legacy WireGuard database requires a separate fresh installation")
-		}
-	}
 	entries, err := migrationFiles.ReadDir("migrations")
 	if err != nil {
 		return fmt.Errorf("read embedded migrations: %w", err)
@@ -290,19 +291,6 @@ func migrate(ctx context.Context, db *sql.DB) error {
 // storeTimestamp produces bytewise chronological order across all four-digit UTC years.
 func storeTimestamp(t time.Time) string {
 	return t.UTC().Format("2006-01-02T15:04:05.000000000Z")
-}
-
-// normalizeTimestamp converts historical RFC3339 values during migration and preserves NULLs.
-func normalizeTimestamp(ctx sqlite3.Context, args ...sqlite3.Value) {
-	if args[0].Type() == sqlite3.NULL {
-		return
-	}
-	t, err := time.Parse(time.RFC3339Nano, args[0].Text())
-	if err != nil || t.UTC().Year() < 0 || t.UTC().Year() > 9999 {
-		ctx.ResultError(errors.New("invalid stored timestamp"))
-		return
-	}
-	ctx.ResultText(storeTimestamp(t))
 }
 
 // schemaVersion verifies that applied migrations form a contiguous sequence.

@@ -192,11 +192,12 @@ func (s *Server) serveHTTPS(ctx context.Context, configPath string) error {
 		Handler:           s.ownHTTP(s.agentHandler()),
 		BaseContext:       func(net.Listener) context.Context { return requestContext },
 		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       15 * time.Second,
 		MaxHeaderBytes:    16 << 10,
 		IdleTimeout:       30 * time.Second,
 		ErrorLog:          newHTTPServerErrorLogger(),
 	}
-	agentAdmission, _ := netlimit.New(wire.MaxConnectedAgents+config.DefaultProxyConnections+128, wire.MaxConnectedAgents)
+	agentAdmission, _ := netlimit.New(wire.MaxConnectedAgents+s.config.Server.ContentLimits.MaxConnections+128, wire.MaxConnectedAgents)
 	go func() { serveErrors <- agentHTTP.Serve(tls.NewListener(agentAdmission.Wrap(agentListener), agentTLS)) }()
 
 	for _, listener := range listeners {

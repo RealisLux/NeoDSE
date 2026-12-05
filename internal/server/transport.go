@@ -44,7 +44,7 @@ func (s *Server) handleHello(agentID, connectionID string, payload, channelKey, 
 		return errors.New("invalid hello timestamp or signature encoding")
 	}
 	if !protocol.Verify(hello.Signature, expected) {
-		return errors.New("hello authentication failed; agent and controller enrollment credentials do not match")
+		return errors.New("hello authentication failed for this TLS connection")
 	}
 	if err := s.helloReplay.AcceptScoped(agentID, hello.ClientNonce, timestamp, time.Now().UTC(), helloReplayPerAgent); err != nil {
 		return fmt.Errorf("hello freshness or replay check failed: %w", err)
@@ -84,7 +84,7 @@ func (s *Server) rejectAgentFrame(agentID, connectionID, reason string) {
 	log.Printf("! Agent session rejected agent=%s reason=%s", agentID, reason)
 	s.clearRouteSession(agentID, connectionID)
 	if s.link != nil {
-		_ = s.link.disconnect(agentID, connectionID, "controller rejected agent session")
+		_ = s.link.disconnect(agentID, connectionID)
 	}
 }
 
@@ -99,6 +99,14 @@ func (s *Server) sendFrame(agentID, connectionID, kind string, value any) error 
 		return s.sendOverride(agentID, frame)
 	}
 	return s.link.send(agentID, connectionID, frame)
+}
+
+func (s *Server) clearRouteSession(agentID, connectionID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if session := s.sessions[agentID]; session != nil && session.connectionID == connectionID {
+		s.removeSessionLocked(agentID)
+	}
 }
 
 // clearSession removes a session only when it is still the caller's expected instance.
@@ -126,7 +134,7 @@ func (s *Server) removeSessionLocked(agentID string) {
 func (s *Server) resetAgentConnection(agentID string, expected *agentSession) {
 	s.clearSession(agentID, expected)
 	if s.link != nil {
-		_ = s.link.disconnect(agentID, expected.connectionID, "controller reset agent session")
+		_ = s.link.disconnect(agentID, expected.connectionID)
 	}
 }
 

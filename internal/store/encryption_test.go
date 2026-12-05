@@ -32,15 +32,15 @@ func TestDatabaseFilesContainNoPlaintext(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Now().UTC()
-	psk := strings.Repeat("5e", 32)
-	if err := database.PutAgent(ctx, "plaintext-probe-agent", psk, false, now); err != nil {
+	fingerprint := strings.Repeat("5e", 32)
+	if err := enrollTestKey(ctx, database, "plaintext-probe-agent", fingerprint, false, now); err != nil {
 		t.Fatal(err)
 	}
 	content := instruction.ContentState{Mode: instruction.ContentPlaylist, URLs: []string{"https://plaintext-probe.example/secret-path"}}
 	if _, err := database.UpdateDesiredStates(ctx, "content", "test", []string{"plaintext-probe-agent"}, DesiredChange{Content: &content}, now); err != nil {
 		t.Fatal(err)
 	}
-	markers := [][]byte{[]byte(psk), []byte("plaintext-probe-agent"), []byte("plaintext-probe.example"), []byte("SQLite format 3")}
+	markers := [][]byte{[]byte(fingerprint), []byte("plaintext-probe-agent"), []byte("plaintext-probe.example"), []byte("SQLite format 3")}
 	inspect := func(stage string) {
 		t.Helper()
 		files, err := filepath.Glob(path + "*")
@@ -321,7 +321,7 @@ func TestDatabaseFormatIsAES256XTS(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := database.PutAgent(ctx, "format-probe-agent", strings.Repeat("ab", 32), false, time.Now().UTC()); err != nil {
+	if err := enrollTestKey(ctx, database, "format-probe-agent", strings.Repeat("ab", 32), false, time.Now().UTC()); err != nil {
 		t.Fatal(err)
 	}
 	if err := database.Close(); err != nil {
@@ -371,7 +371,7 @@ func TestPlaintextOpenPreservesEncryptedFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer database.Close()
-	if err := database.PutAgent(ctx, "display", strings.Repeat("ab", 32), false, time.Now()); err != nil {
+	if err := enrollTestKey(ctx, database, "display", strings.Repeat("ab", 32), false, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	before := map[string][sha256.Size]byte{}

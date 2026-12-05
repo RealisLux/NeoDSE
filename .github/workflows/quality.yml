@@ -179,8 +179,6 @@ jobs:
             build/neodse-ui build/sanitized/neodse-ui-sanitize
       - name: Stock Weston VNC and PAM integration
         run: make verify-weston-vnc WESTON_TEST_RUNNER=sudo
-      - name: Direct WSS enrollment and control
-        run: go test -race ./internal/server -run TestRealAgentIntegration
       - name: Dashboard browser acceptance
         run: make verify-dashboard-browser
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -31,11 +31,13 @@ func TestTransportReaderBoundsPendingWork(t *testing.T) {
 	const raw = `{"type":"command","payload":{}}`
 	for _, scenario := range []struct {
 		name, reason string
+		kind         websocket.MessageType
 		queuedBytes  int64
 		accepted     int
 	}{
-		{"frames", "frame capacity", 0, transportInboundFrames},
-		{"bytes", "byte capacity", transportInboundBytes - int64(len(raw)), 1},
+		{"binary", "expected a control text message", websocket.MessageBinary, 0, 0},
+		{"frames", "frame capacity", websocket.MessageText, 0, transportInboundFrames},
+		{"bytes", "byte capacity", websocket.MessageText, transportInboundBytes - int64(len(raw)), 1},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			fixture := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -46,7 +48,7 @@ func TestTransportReaderBoundsPendingWork(t *testing.T) {
 				}
 				defer ws.CloseNow()
 				for range scenario.accepted + 1 {
-					if err := ws.Write(context.Background(), websocket.MessageText, []byte(raw)); err != nil {
+					if err := ws.Write(context.Background(), scenario.kind, []byte(raw)); err != nil {
 						return
 					}
 				}

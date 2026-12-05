@@ -105,7 +105,6 @@ func TestPongDuringLargeMessage(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		expected = append(expected, '\n')
 		server.SetReadLimit(int64(len(expected)))
 		written := make(chan error, 1)
 		go func() { written <- WriteJSON(t.Context(), client, payload) }()
@@ -134,23 +133,6 @@ func TestPongDuringLargeMessage(t *testing.T) {
 		}
 		if err := <-written; err != nil {
 			t.Fatal(err)
-		}
-	})
-}
-
-func TestReadJSONReturnsDecodeErrorToCaller(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		client, server := socketPair(t)
-		go func() { _ = server.Write(t.Context(), websocket.MessageText, []byte("123")) }()
-		var value string
-		var typeError *json.UnmarshalTypeError
-		var reader JSONReader
-		start := time.Now()
-		if err := reader.Read(t.Context(), client, &value); !errors.As(err, &typeError) {
-			t.Fatalf("decode error: %v", err)
-		}
-		if time.Since(start) != 0 {
-			t.Fatal("decoding a complete message waited for a close handshake")
 		}
 	})
 }

@@ -12,7 +12,7 @@ import (
 	"io"
 )
 
-// Version is set by the release build for all five executables.
+// Version is set by the release build for the packaged Go commands.
 var Version = "dev"
 
 // WriteVersion handles the single, side-effect-free --version command.

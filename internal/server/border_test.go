@@ -19,7 +19,7 @@ import (
 )
 
 func TestBorderRoutes(t *testing.T) {
-	s := testServerWithAgents(t, Config{}, map[string]string{"display-01": "", "display-02": ""})
+	s := testServerWithAgents(t, Config{}, "display-01", "display-02")
 	handler, admin := testAPI(t, s)
 	var delivered []instruction.Command
 	s.sendOverride = func(agentID string, frame protocol.Frame) error {

@@ -28,13 +28,12 @@ type Transfer struct {
 func Copy(client, upstream net.Conn, idle time.Duration) [2]Transfer {
 	start := time.Now()
 	var last atomic.Int64
-	deadline := func() time.Time { return start.Add(time.Duration(last.Load()) + idle) }
 	done := make(chan Transfer, 2)
 	copyDirection := func(direction string, dst, src net.Conn) {
 		var total int64
 		buf := make([]byte, 32<<10)
+		_ = src.SetReadDeadline(time.Time{})
 		for {
-			_ = src.SetReadDeadline(deadline())
 			n, readErr := src.Read(buf)
 			if n > 0 {
 				last.Store(int64(time.Since(start)))
@@ -45,7 +44,7 @@ func Copy(client, upstream net.Conn, idle time.Duration) [2]Transfer {
 					return
 				}
 			}
-			if readErr == nil || errors.Is(readErr, os.ErrDeadlineExceeded) && time.Now().Before(deadline()) {
+			if readErr == nil {
 				continue
 			}
 			if errors.Is(readErr, io.EOF) {
@@ -57,9 +56,33 @@ func Copy(client, upstream net.Conn, idle time.Duration) [2]Transfer {
 	}
 	go copyDirection("client_to_upstream", upstream, client)
 	go copyDirection("upstream_to_client", client, upstream)
-	first := <-done
+
+	// An expired read permanently closes a WebSocket NetConn. Check activity
+	// across both directions before interrupting either outstanding read.
+	timer := time.NewTimer(idle)
+	defer timer.Stop()
+	var first Transfer
+	expired := false
+wait:
+	for {
+		select {
+		case first = <-done:
+			break wait
+		case <-timer.C:
+			remaining := time.Until(start.Add(time.Duration(last.Load()) + idle))
+			if remaining <= 0 {
+				expired = true
+				break wait
+			}
+			timer.Reset(remaining)
+		}
+	}
 	_ = client.Close()
 	_ = upstream.Close()
+	if expired {
+		first = <-done
+		first.Err = os.ErrDeadlineExceeded
+	}
 	return [2]Transfer{first, <-done}
 }
 

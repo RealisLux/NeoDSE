@@ -475,17 +475,14 @@ func newSessionAgent(t *testing.T) (*Agent, []byte) {
 	t.Helper()
 	var cfg Config
 	cfg.Agent.ID = "display-01"
-	psk, err := keyderivation.ParsePSK(strings.Repeat("ab", keyderivation.PSKBytes))
-	if err != nil {
-		t.Fatal(err)
-	}
-	agent := &Agent{config: cfg, channelKey: psk, commandKeys: replay.New(2*time.Minute, 128)}
+	channelKey := bytes.Repeat([]byte{0xab}, 32)
+	agent := &Agent{config: cfg, channelKey: channelKey, commandKeys: replay.New(2*time.Minute, 128)}
 	clientNonce := strings.Repeat("11", 32)
 	serverNonce := strings.Repeat("22", 32)
 	if err := agent.installSession("session-1", clientNonce, serverNonce); err != nil {
 		t.Fatal(err)
 	}
-	key, err := keyderivation.DeriveSession(psk, cfg.Agent.ID, clientNonce, serverNonce, keyderivation.TransportCommand)
+	key, err := keyderivation.DeriveSession(channelKey, cfg.Agent.ID, clientNonce, serverNonce, keyderivation.TransportCommand)
 	if err != nil {
 		t.Fatal(err)
 	}

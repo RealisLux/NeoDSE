@@ -260,6 +260,16 @@ server:
 	if !cfg.Server.PlaintextDatabase {
 		t.Fatal("new controller configuration must default to plaintext")
 	}
+	if limits := cfg.Server.ContentLimits; limits.MaxConnections != DefaultProxyConnections || limits.MaxAgentConnections != DefaultProxyAgentConnections {
+		t.Fatalf("unexpected default content limits: %+v", limits)
+	}
+	raised, err := LoadServer(writeConfig(t, base+"  content_limits:\n    max_connections: 4096\n    max_agent_connections: 64\n"))
+	if err != nil || raised.Server.ContentLimits != (ConnectionLimits{MaxConnections: 4096, MaxAgentConnections: 64}) {
+		t.Fatalf("configured content limits: %+v, %v", raised.Server.ContentLimits, err)
+	}
+	if _, err := LoadServer(writeConfig(t, base+"  content_limits:\n    max_connections: 4\n    max_agent_connections: 5\n")); err == nil {
+		t.Fatal("accepted per-agent content limit above the fleet limit")
+	}
 	plaintext, err := LoadServer(writeConfig(t, base+"  plaintext_database: true\n"))
 	if err != nil || !plaintext.Server.PlaintextDatabase {
 		t.Fatalf("explicit plaintext setting: %v", err)
@@ -487,20 +497,20 @@ server:
 `
 	validPSK := strings.Repeat("ab", 32)
 	tests := []struct {
-		name, cert, key, database, proxyPSK, transportPSK, transportURL string
-		retention                                                       int
-		valid                                                           bool
+		name, cert, key, database, proxyPSK, agentURL string
+		retention                                     int
+		valid                                         bool
 	}{
-		{name: "valid", cert: "/cert", key: "/key", database: "/database", proxyPSK: validPSK, transportPSK: validPSK, transportURL: "wss://127.0.0.1:8081", retention: 30, valid: true},
-		{name: "retention", cert: "/cert", key: "/key", database: "/database", proxyPSK: validPSK, transportPSK: validPSK, transportURL: "wss://127.0.0.1:8081", retention: 3651},
-		{name: "certificate", cert: "relative", key: "/key", database: "/database", proxyPSK: validPSK, transportPSK: validPSK, transportURL: "wss://127.0.0.1:8081", retention: 30},
-		{name: "transport URL", cert: "/cert", key: "/key", database: "/database", proxyPSK: validPSK, transportPSK: validPSK, transportURL: "ws://127.0.0.1:8081", retention: 30},
-		{name: "normalized path", cert: "/etc/../tmp/cert", key: "/key", database: "/database", proxyPSK: validPSK, transportPSK: validPSK, transportURL: "wss://127.0.0.1:8081", retention: 30},
-		{name: "proxy PSK", cert: "/cert", key: "/key", database: "/database", proxyPSK: "invalid", transportPSK: validPSK, transportURL: "wss://127.0.0.1:8081", retention: 30},
+		{name: "valid", cert: "/cert", key: "/key", database: "/database", proxyPSK: validPSK, agentURL: "wss://127.0.0.1:8081", retention: 30, valid: true},
+		{name: "retention", cert: "/cert", key: "/key", database: "/database", proxyPSK: validPSK, agentURL: "wss://127.0.0.1:8081", retention: 3651},
+		{name: "certificate", cert: "relative", key: "/key", database: "/database", proxyPSK: validPSK, agentURL: "wss://127.0.0.1:8081", retention: 30},
+		{name: "agent URL", cert: "/cert", key: "/key", database: "/database", proxyPSK: validPSK, agentURL: "ws://127.0.0.1:8081", retention: 30},
+		{name: "normalized path", cert: "/etc/../tmp/cert", key: "/key", database: "/database", proxyPSK: validPSK, agentURL: "wss://127.0.0.1:8081", retention: 30},
+		{name: "proxy PSK", cert: "/cert", key: "/key", database: "/database", proxyPSK: "invalid", agentURL: "wss://127.0.0.1:8081", retention: 30},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			contents := fmt.Sprintf(base, test.cert, test.key, test.database, test.proxyPSK, test.transportURL, test.retention)
+			contents := fmt.Sprintf(base, test.cert, test.key, test.database, test.proxyPSK, test.agentURL, test.retention)
 			_, err := LoadServer(writeConfig(t, contents))
 			if (err == nil) != test.valid {
 				t.Fatalf("LoadServer() error = %v, valid = %t", err, test.valid)

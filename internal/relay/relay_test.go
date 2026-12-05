@@ -9,9 +9,13 @@ import (
 	"errors"
 	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"testing"
 	"time"
+
+	"github.com/coder/websocket"
 )
 
 // TestCopyKeepsOneWayStreamsOpen verifies that data in either direction
@@ -19,17 +23,28 @@ import (
 // and that the connection closes once neither direction is active.
 func TestCopyKeepsOneWayStreamsOpen(t *testing.T) {
 	const idle = 500 * time.Millisecond
-	clientApplication, clientSide := net.Pipe()
+	received := make(chan int64, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ws, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer ws.CloseNow()
+		count, _ := io.Copy(io.Discard, websocket.NetConn(r.Context(), ws, websocket.MessageBinary))
+		received <- count
+	}))
+	defer server.Close()
+	ws, _, err := websocket.Dial(t.Context(), server.URL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.CloseNow()
+	clientSide := websocket.NetConn(t.Context(), ws, websocket.MessageBinary)
 	upstreamSide, upstreamApplication := net.Pipe()
-	defer clientApplication.Close()
 	defer upstreamApplication.Close()
 	result := make(chan [2]Transfer, 1)
 	go func() { result <- Copy(clientSide, upstreamSide, idle) }()
-	received := make(chan int64, 1)
-	go func() {
-		count, _ := io.Copy(io.Discard, clientApplication)
-		received <- count
-	}()
 	var sent int64
 	for started := time.Now(); time.Since(started) < 3*idle; sent++ {
 		if _, err := upstreamApplication.Write([]byte{'x'}); err != nil {

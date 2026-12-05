@@ -13,7 +13,7 @@ import (
 
 // TestRunRejectsUnlistedExecutable verifies callers cannot select an arbitrary process.
 func TestRunRejectsUnlistedExecutable(t *testing.T) {
-	if _, err := Run("", "sh", "-c", "true"); err == nil {
+	if err := Run("sh", "-c", "true"); err == nil {
 		t.Fatal("unlisted executable was accepted")
 	}
 }

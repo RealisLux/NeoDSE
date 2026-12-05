@@ -647,7 +647,7 @@ async function refresh() {
     $("connection-label").textContent = "Connected securely";
     $("server").textContent = system?.status === "ready" ? "Ready" : "Degraded";
     $("server-note").textContent = system
-      ? `Database: ${system.database ? "ready" : "unavailable"} · Transport: ${system.transport ? "connected" : "disconnected"}`
+      ? `Database: ${system.database ? "ready" : "unavailable"}`
       : "status unavailable";
     renderMetrics();
     if (selected) {

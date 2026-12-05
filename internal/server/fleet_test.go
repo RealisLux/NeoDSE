@@ -155,11 +155,11 @@ func (d *fleetDisplay) session(ctx context.Context) error {
 	d.conn = conn
 
 	d.mu.Unlock()
-	psk, err := device.ChannelKey(resp.TLS)
+	channelKey, err := device.ChannelKey(resp.TLS)
 	if err != nil {
 		return err
 	}
-	handshake, _ := keyderivation.Derive(psk, d.id, keyderivation.TransportHandshake)
+	handshake, _ := keyderivation.Derive(channelKey, d.id, keyderivation.TransportHandshake)
 	nonce := make([]byte, 32)
 	if _, err := rand.Read(nonce); err != nil {
 		return err
@@ -183,7 +183,7 @@ func (d *fleetDisplay) session(ctx context.Context) error {
 	if !protocol.Verify(welcome.Signature, expected) || welcome.ClientNonce != hello.ClientNonce || welcome.AgentID != d.id {
 		return errors.New("protocol: invalid welcome")
 	}
-	keys, err := keyderivation.DeriveSessionKeys(psk, d.id, hello.ClientNonce, welcome.ServerNonce)
+	keys, err := keyderivation.DeriveSessionKeys(channelKey, d.id, hello.ClientNonce, welcome.ServerNonce)
 	if err != nil {
 		return err
 	}
@@ -333,7 +333,7 @@ func TestFleetIntegration(t *testing.T) {
 	t.Logf("fleet workload duration=%s pause_between_bursts=%s displays=100 healthy=99 race=%t", duration, interval, raceEnabled)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	controller := testServerWithAgents(t, Config{}, nil)
+	controller := testServerWithAgents(t, Config{})
 	edge := testDeviceListener(t, controller)
 	controller.startBackgroundServices(ctx)
 	t.Cleanup(func() { cancel(); controller.workers.Wait() })

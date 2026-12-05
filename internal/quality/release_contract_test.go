@@ -198,7 +198,7 @@ func TestCodeQLBuildsEveryGoCommand(t *testing.T) {
 }
 
 // TestPackagesDeclareRequiredHostDependencies prevents clean-host installations
-// from relying on undeclared CA roots, routing tools or account-creation tools.
+// from relying on undeclared CA roots, systemd or account-creation tools.
 func TestPackagesDeclareRequiredHostDependencies(t *testing.T) {
 	for _, target := range []struct{ manifest, accounts string }{
 		{"nfpm-client.yaml", "passwd"},

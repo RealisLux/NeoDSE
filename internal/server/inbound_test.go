@@ -49,7 +49,7 @@ func TestReceiptFrameRejectionReasons(t *testing.T) {
 		{name: "persistence fields", change: func(m *protocol.Receipt) { m.Operation = "private-operation" }, want: "invalid receipt persistence fields"},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
-			s := testServerWithAgents(t, Config{}, map[string]string{"display": ""})
+			s := testServerWithAgents(t, Config{}, "display")
 			session := s.sessions["display"]
 			now := time.Now().UTC()
 			if _, err := s.store.CreateStateEvent(context.Background(), "private-event", "test", "display", now); err != nil {
@@ -99,7 +99,7 @@ func TestRepeatedAuthenticatedReceiptStateDoesNotGrowHistory(t *testing.T) {
 	for _, operation := range []string{"desired_state", "restart"} {
 		t.Run(operation, func(t *testing.T) {
 			const agentID = "display-a"
-			s := testServerWithAgents(t, Config{}, map[string]string{agentID: ""})
+			s := testServerWithAgents(t, Config{}, agentID)
 			session := s.sessions[agentID]
 			now := time.Now().UTC()
 			status := "accepted"
@@ -147,7 +147,7 @@ func TestRepeatedAuthenticatedReceiptStateDoesNotGrowHistory(t *testing.T) {
 // or carrying a malformed tag, without persisting it or advancing the sequence.
 func TestStatusRequiresSessionSignature(t *testing.T) {
 	const agentID = "display-a"
-	s := testServerWithAgents(t, Config{}, map[string]string{agentID: ""})
+	s := testServerWithAgents(t, Config{}, agentID)
 	session := s.sessions[agentID]
 	now := time.Now().UTC()
 	status := protocol.Status{
@@ -180,7 +180,7 @@ func TestStatusRequiresSessionSignature(t *testing.T) {
 // TestAuthenticatedInboundMessagesPersistBeforeSequenceAdvances verifies authenticated inbound messages persist before sequence advances.
 func TestAuthenticatedInboundMessagesPersistBeforeSequenceAdvances(t *testing.T) {
 	const agentID = "display-a"
-	s := testServerWithAgents(t, Config{}, map[string]string{agentID: ""})
+	s := testServerWithAgents(t, Config{}, agentID)
 	session := s.sessions[agentID]
 	now := time.Now().UTC()
 
@@ -240,7 +240,7 @@ func TestAuthenticatedInboundMessagesPersistBeforeSequenceAdvances(t *testing.T)
 // TestInboundBoundsRejectBeforeSequenceAdvance verifies inbound bounds reject before sequence advance.
 func TestInboundBoundsRejectBeforeSequenceAdvance(t *testing.T) {
 	const agentID = "display-a"
-	s := testServerWithAgents(t, Config{}, map[string]string{agentID: ""})
+	s := testServerWithAgents(t, Config{}, agentID)
 	session := s.sessions[agentID]
 	receipt := protocol.Receipt{
 		Protocol: protocol.Version, SessionID: session.id, Sequence: 1,
@@ -257,7 +257,7 @@ func TestInboundBoundsRejectBeforeSequenceAdvance(t *testing.T) {
 // TestInvalidInboundFrameRevokesSession verifies invalid inbound frame revokes session.
 func TestInvalidInboundFrameRevokesSession(t *testing.T) {
 	const agentID = "display-a"
-	s := testServerWithAgents(t, Config{}, map[string]string{agentID: ""})
+	s := testServerWithAgents(t, Config{}, agentID)
 	session := s.sessions[agentID]
 	receipt := protocol.Receipt{
 		Protocol: protocol.Version, SessionID: session.id, Sequence: 1,

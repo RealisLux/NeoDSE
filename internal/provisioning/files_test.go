@@ -1,4 +1,4 @@
-// File purpose: Verifies atomic file publication and bounded helper output.
+// File purpose: Verifies atomic file publication and bounded reads.
 // Copyright (c) 2026 RealisLux
 // SPDX-License-Identifier: MIT
 // Project: https://github.com/RealisLux/NeoDSE
@@ -7,9 +7,7 @@ package provisioning
 
 import (
 	"bytes"
-	"context"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -151,24 +149,6 @@ func TestAtomicCreateOwnedConcurrentPublishers(t *testing.T) {
 	}
 }
 
-// TestHelperOutputCancelsAtLimit ensures repeated output cannot grow memory after cancellation.
-func TestHelperOutputCancelsAtLimit(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	output := &boundedOutput{cancel: cancel}
-	block := bytes.Repeat([]byte("x"), maxHelperOutput)
-	_, _ = output.Write(block)
-	if ctx.Err() != nil {
-		t.Fatal("exact bound rejected")
-	}
-	for range 3 {
-		_, _ = output.Write(block)
-	}
-	if ctx.Err() == nil || !output.overflow || output.buffer.Len() != maxHelperOutput {
-		t.Fatal("unbounded helper output")
-	}
-}
-
 func TestBoundedProvisioningReadRejectsFIFO(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "fifo")
 	if err := syscall.Mkfifo(path, 0o600); err != nil {
@@ -176,45 +156,5 @@ func TestBoundedProvisioningReadRejectsFIFO(t *testing.T) {
 	}
 	if _, err := ReadBoundedFile(path, 1024); err == nil {
 		t.Fatal("FIFO accepted as configuration")
-	}
-}
-
-// TestAtomicWriteRollbackAfterPublication keeps a reported synchronization
-// failure from changing durable configuration while callers retain old state.
-func TestAtomicWriteRollbackAfterPublication(t *testing.T) {
-	for _, restoreFails := range []bool{false, true} {
-		t.Run(fmt.Sprintf("restore-fails=%t", restoreFails), func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), "neodse.conf")
-			current, next := []byte("prior WireGuard peers"), []byte("replacement WireGuard peers")
-			if err := AtomicWrite(path, current, 0o600); err != nil {
-				t.Fatal(err)
-			}
-			writeFailure := errors.New("simulated directory synchronization failure")
-			restoreFailure := errors.New("simulated restoration failure")
-			calls := 0
-			write := func(path string, contents []byte, mode os.FileMode) error {
-				calls++
-				if calls == 2 && restoreFails {
-					return restoreFailure
-				}
-				if err := AtomicWrite(path, contents, mode); err != nil {
-					return err
-				}
-				if calls == 1 {
-					return writeFailure
-				}
-				return nil
-			}
-			err := atomicWriteWithRollback(path, current, next, 0o600, write)
-			if calls != 2 || !errors.Is(err, writeFailure) || errors.Is(err, restoreFailure) != restoreFails {
-				t.Fatalf("write calls=%d error=%v", calls, err)
-			}
-			if !restoreFails {
-				contents, err := os.ReadFile(path)
-				if err != nil || string(contents) != string(current) {
-					t.Fatalf("prior WireGuard file not restored: %q, %v", contents, err)
-				}
-			}
-		})
 	}
 }

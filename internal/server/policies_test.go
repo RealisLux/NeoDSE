@@ -6,6 +6,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/hex"
 	"encoding/json"
@@ -58,11 +59,10 @@ func TestCanonicalProxyTarget(t *testing.T) {
 // TestProxyAuthorizeHandlerRejectsMalformedOrUnauthorizedRequests verifies proxy authorize handler rejects malformed or unauthorized requests.
 func TestProxyAuthorizeHandlerRejectsMalformedOrUnauthorizedRequests(t *testing.T) {
 	const agentID = "display-01"
-	psk := strings.Repeat("ab", 32)
 	internalPSK := strings.Repeat("cd", 32)
 	var cfg Config
 	cfg.Server.ProxyInternalPSK = internalPSK
-	s := testServerWithAgents(t, cfg, map[string]string{agentID: psk})
+	s := testServerWithAgents(t, cfg, agentID)
 	internalToken, err := proxyauth.InternalToken(internalPSK)
 	if err != nil {
 		t.Fatal(err)
@@ -101,11 +101,10 @@ func TestProxyAuthorizeHandlerRejectsMalformedOrUnauthorizedRequests(t *testing.
 // TestProxyAuthorizeHandlerReturnsExplicitAuthenticationState verifies proxy authorize handler returns explicit authentication state.
 func TestProxyAuthorizeHandlerReturnsExplicitAuthenticationState(t *testing.T) {
 	const agentID = "display-01"
-	psk := strings.Repeat("ab", 32)
 	internalPSK := strings.Repeat("cd", 32)
 	var cfg Config
 	cfg.Server.ProxyInternalPSK = internalPSK
-	s := testServerWithAgents(t, cfg, map[string]string{agentID: psk})
+	s := testServerWithAgents(t, cfg, agentID)
 	internalToken, _ := proxyauth.InternalToken(internalPSK)
 	request := httptest.NewRequest(http.MethodPost, "/internal/v1/proxy/authorize", strings.NewReader(`{"agent_id":"missing","token":"invalid","host":"example.net","port":"443","scheme":"https"}`))
 	request.Header.Set("Content-Type", "application/json")
@@ -131,7 +130,7 @@ func TestProxySessionAuthority(t *testing.T) {
 			const id = "display-01"
 			var cfg Config
 			cfg.Server.ProxyInternalPSK = strings.Repeat("cd", 32)
-			s := testServerWithAgents(t, cfg, map[string]string{id: ""})
+			s := testServerWithAgents(t, cfg, id)
 			ctx := context.Background()
 			content := instruction.ContentState{Mode: instruction.ContentPlaylist, URLs: []string{"https://example.net"}}
 			if _, err := s.store.UpdateDesiredStates(ctx, "policy", "test", []string{id}, store.DesiredChange{Content: &content}, time.Now()); err != nil {
@@ -167,14 +166,14 @@ func TestProxySessionAuthority(t *testing.T) {
 			case "disconnect":
 				s.clearSession(id, old)
 			case "reconnect":
-				psk, _ := keyderivation.ParsePSK(strings.Repeat("ab", 32))
-				keys, err := keyderivation.DeriveSessionKeys(psk, id, strings.Repeat("33", 32), strings.Repeat("44", 32))
+				channelKey := bytes.Repeat([]byte{0xcd}, 32)
+				keys, err := keyderivation.DeriveSessionKeys(channelKey, id, strings.Repeat("33", 32), strings.Repeat("44", 32))
 				if err != nil {
 					t.Fatal(err)
 				}
 				s.sessions[id] = &agentSession{id: "replacement", credential: old.credential, keys: keys}
 			case "rotate":
-				if err := s.store.PutAgent(ctx, id, strings.Repeat("ef", 32), true, time.Now()); err != nil {
+				if err := enrollTestKey(ctx, s.store, id, strings.Repeat("ef", 32), true, time.Now()); err != nil {
 					t.Fatal(err)
 				}
 			case "delete":

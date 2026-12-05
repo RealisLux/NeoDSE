@@ -53,7 +53,7 @@ func TestAuthenticatedDisplayFrameGeometry(t *testing.T) {
 		{"truncated header", func(t *testing.T) []byte { return displayGeometryJPEG(t, 8, 6)[:12] }, false},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
-			server := testServerWithAgents(t, Config{}, map[string]string{"display": ""})
+			server := testServerWithAgents(t, Config{}, "display")
 			session := server.sessions["display"]
 			relay := newDisplayRelay("display", strings.Repeat("a", 32), session)
 			server.displayRelays[relay.agentID] = relay

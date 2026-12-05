@@ -99,18 +99,19 @@ type Server struct {
 
 // ServerSettings contains controller listeners, secrets, storage, and retention policy.
 type ServerSettings struct {
-	ContentProxy      string `yaml:"content_proxy,omitempty"`
-	AgentListen       string `yaml:"agent_listen"`
-	AgentTLSCert      string `yaml:"agent_tls_cert"`
-	AgentTLSKey       string `yaml:"agent_tls_key"`
-	AgentURL          string `yaml:"agent_url"`
-	Listen            string `yaml:"listen"`
-	TLSCert           string `yaml:"tls_cert"`
-	TLSKey            string `yaml:"tls_key"`
-	ProxyInternalPSK  string `yaml:"proxy_internal_psk"`
-	LogLevel          string `yaml:"log_level"`
-	Database          string `yaml:"database"`
-	PlaintextDatabase bool   `yaml:"plaintext_database"`
+	ContentProxy      string           `yaml:"content_proxy,omitempty"`
+	ContentLimits     ConnectionLimits `yaml:"content_limits,omitempty"`
+	AgentListen       string           `yaml:"agent_listen"`
+	AgentTLSCert      string           `yaml:"agent_tls_cert"`
+	AgentTLSKey       string           `yaml:"agent_tls_key"`
+	AgentURL          string           `yaml:"agent_url"`
+	Listen            string           `yaml:"listen"`
+	TLSCert           string           `yaml:"tls_cert"`
+	TLSKey            string           `yaml:"tls_key"`
+	ProxyInternalPSK  string           `yaml:"proxy_internal_psk"`
+	LogLevel          string           `yaml:"log_level"`
+	Database          string           `yaml:"database"`
+	PlaintextDatabase bool             `yaml:"plaintext_database"`
 
 	EventRetentionDays int `yaml:"event_retention_days"`
 }
@@ -122,14 +123,19 @@ type Proxy struct {
 
 // ProxySettings contains private egress listener, backend authentication, and network policy.
 type ProxySettings struct {
-	Listen              string   `yaml:"listen"`
-	BackendURL          string   `yaml:"backend_url"`
-	InternalPSK         string   `yaml:"internal_psk"`
-	TLSCA               string   `yaml:"tls_ca"`
-	AuthorizedNetworks  []string `yaml:"authorized_networks"`
-	MaxConnections      int      `yaml:"max_connections"`
-	MaxAgentConnections int      `yaml:"max_agent_connections"`
-	LogLevel            string   `yaml:"log_level"`
+	Listen             string   `yaml:"listen"`
+	BackendURL         string   `yaml:"backend_url"`
+	InternalPSK        string   `yaml:"internal_psk"`
+	TLSCA              string   `yaml:"tls_ca"`
+	AuthorizedNetworks []string `yaml:"authorized_networks"`
+	ConnectionLimits   `yaml:",inline"`
+	LogLevel           string `yaml:"log_level"`
+}
+
+// ConnectionLimits bounds content traffic at the WSS and explicit proxy listeners.
+type ConnectionLimits struct {
+	MaxConnections      int `yaml:"max_connections"`
+	MaxAgentConnections int `yaml:"max_agent_connections"`
 }
 
 // Proxy capacity bounds concurrent requests and CONNECT tunnels. A tunnel holds
@@ -240,6 +246,9 @@ func LoadServer(path string) (Server, error) {
 	if host, err := privateAddrPort(cfg.Server.ContentProxy); err != nil || !host.IsLoopback() {
 		return cfg, errors.New("server.content_proxy requires a loopback IP and port")
 	}
+	if err := cfg.Server.ContentLimits.normalize("server.content_limits"); err != nil {
+		return cfg, err
+	}
 	if _, err := WSSOrigin(cfg.Server.AgentURL); err != nil {
 		return cfg, err
 	}
@@ -282,20 +291,25 @@ func LoadProxy(path string) (Proxy, error) {
 			return cfg, fmt.Errorf("proxy.authorized_networks contains non-IPv4 prefix %q", value)
 		}
 	}
-	if cfg.Proxy.MaxConnections == 0 {
-		cfg.Proxy.MaxConnections = DefaultProxyConnections
+	err := cfg.Proxy.ConnectionLimits.normalize("proxy")
+	return cfg, err
+}
+
+func (limits *ConnectionLimits) normalize(section string) error {
+	if limits.MaxConnections == 0 {
+		limits.MaxConnections = DefaultProxyConnections
 	}
-	if cfg.Proxy.MaxAgentConnections == 0 {
-		cfg.Proxy.MaxAgentConnections = DefaultProxyAgentConnections
+	if limits.MaxAgentConnections == 0 {
+		limits.MaxAgentConnections = DefaultProxyAgentConnections
 	}
-	if cfg.Proxy.MaxConnections < 1 || cfg.Proxy.MaxConnections > MaxProxyConnections {
-		return cfg, fmt.Errorf("proxy.max_connections must be 1-%d", MaxProxyConnections)
+	if limits.MaxConnections < 1 || limits.MaxConnections > MaxProxyConnections {
+		return fmt.Errorf("%s.max_connections must be 1-%d", section, MaxProxyConnections)
 	}
-	if cfg.Proxy.MaxAgentConnections < 1 || cfg.Proxy.MaxAgentConnections > MaxProxyAgentConnections ||
-		cfg.Proxy.MaxAgentConnections > cfg.Proxy.MaxConnections {
-		return cfg, fmt.Errorf("proxy.max_agent_connections must be 1-%d and no greater than proxy.max_connections", MaxProxyAgentConnections)
+	if limits.MaxAgentConnections < 1 || limits.MaxAgentConnections > MaxProxyAgentConnections ||
+		limits.MaxAgentConnections > limits.MaxConnections {
+		return fmt.Errorf("%s.max_agent_connections must be 1-%d and no greater than %s.max_connections", section, MaxProxyAgentConnections, section)
 	}
-	return cfg, nil
+	return nil
 }
 
 // load opens a regular trusted configuration file and strictly decodes one bounded YAML document.

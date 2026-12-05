@@ -53,7 +53,7 @@ func TestRunServicePassesArgumentsAndReportsFailures(t *testing.T) {
 
 // TestRunServiceCancelsOnTermination stops the service context on SIGTERM instead of killing the process.
 func TestRunServiceCancelsOnTermination(t *testing.T) {
-	err := runService(t.Context(), "neodse-transport", "dev", nil, &bytes.Buffer{}, func(ctx context.Context, _ []string, _ string) error {
+	err := runService(t.Context(), "neodse-server", "dev", nil, &bytes.Buffer{}, func(ctx context.Context, _ []string, _ string) error {
 		if err := syscall.Kill(syscall.Getpid(), syscall.SIGTERM); err != nil {
 			return err
 		}

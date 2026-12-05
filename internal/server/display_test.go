@@ -51,7 +51,7 @@ func TestDisplayFrameRejectionReasons(t *testing.T) {
 		}, want: "stale display timestamp"},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
-			server := testServerWithAgents(t, Config{}, map[string]string{"display": ""})
+			server := testServerWithAgents(t, Config{}, "display")
 			session := server.sessions["display"]
 			message := protocol.Display{Protocol: protocol.Version, AgentID: "display", SessionID: session.id,
 				Sequence: 1, StreamID: strings.Repeat("a", 32), Action: "ready", Timestamp: time.Now().UTC().Format(time.RFC3339Nano)}
@@ -123,7 +123,7 @@ func displayTestReplies(t *testing.T, server *Server, action string) <-chan *dis
 func TestDisplayStreamCancellationReleasesRelay(t *testing.T) {
 	for _, startup := range []bool{false, true} {
 		t.Run(fmt.Sprint(startup), func(t *testing.T) {
-			server := testServerWithAgents(t, Config{}, map[string]string{"agent": ""})
+			server := testServerWithAgents(t, Config{}, "agent")
 			handler, token := testAPI(t, server)
 			opened := displayTestReplies(t, server, "open")
 			prepared := make(chan struct{}, 1)
@@ -212,7 +212,7 @@ func TestDisplayStreamCancellationReleasesRelay(t *testing.T) {
 
 // TestDisplayStreamStartupFailureReleasesRelay verifies failures remain ordinary API responses.
 func TestDisplayStreamStartupFailureReleasesRelay(t *testing.T) {
-	server := testServerWithAgents(t, Config{}, map[string]string{"agent": ""})
+	server := testServerWithAgents(t, Config{}, "agent")
 	handler, token := testAPI(t, server)
 	displayTestReplies(t, server, "error")
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/agents/agent/display/stream", nil)
@@ -228,7 +228,7 @@ func TestDisplayStreamStartupFailureReleasesRelay(t *testing.T) {
 func TestDisplayStreamFrameBounds(t *testing.T) {
 	for _, size := range []int{0, displayChunkBytes, displayChunkBytes + 1} {
 		t.Run(fmt.Sprint(size), func(t *testing.T) {
-			server := testServerWithAgents(t, Config{}, map[string]string{"agent": ""})
+			server := testServerWithAgents(t, Config{}, "agent")
 			handler, token := testAPI(t, server)
 			opened := displayTestReplies(t, server, "open")
 			done := make(chan struct{})
@@ -281,7 +281,7 @@ func TestDisplayStreamFrameBounds(t *testing.T) {
 
 // TestDisplayStreamRejectsRequestBody prevents browser input on the capture endpoint.
 func TestDisplayStreamRejectsRequestBody(t *testing.T) {
-	server := testServerWithAgents(t, Config{}, map[string]string{"agent": ""})
+	server := testServerWithAgents(t, Config{}, "agent")
 	handler, token := testAPI(t, server)
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/agents/agent/display/stream", strings.NewReader("input"))
 	request.Header.Set("Authorization", "Bearer "+token)
@@ -296,7 +296,7 @@ func TestDisplayStreamRejectsRequestBody(t *testing.T) {
 func TestDisplayAuthorizationTracksAccountChanges(t *testing.T) {
 	for _, change := range []string{"rotate", "delete", "disable", "scope", "expire", "unavailable"} {
 		t.Run(change, func(t *testing.T) {
-			server := testServerWithAgents(t, Config{}, map[string]string{"agent": ""})
+			server := testServerWithAgents(t, Config{}, "agent")
 			ctx := context.Background()
 			input := serviceAccountInput{Name: "viewer", Roles: []Role{RoleViewer}, Agents: []string{"agent"}}
 			account, token, err := server.createServiceAccount(ctx, input, false)
@@ -346,7 +346,7 @@ func TestOpenDisplayClosesAfterRevocation(t *testing.T) {
 // testOpenDisplayRevocation verifies an idle stream loses authority without another agent status.
 func testOpenDisplayRevocation(t *testing.T, mode string) {
 	t.Helper()
-	server := testServerWithAgents(t, Config{}, map[string]string{"agent": ""})
+	server := testServerWithAgents(t, Config{}, "agent")
 	account, token, err := server.createServiceAccount(context.Background(), serviceAccountInput{Name: "viewer", Roles: []Role{RoleViewer}, AllAgents: true}, false)
 	if err != nil {
 		t.Fatal(err)
@@ -376,7 +376,7 @@ func testOpenDisplayRevocation(t *testing.T, mode string) {
 	case "token":
 		_, err = server.store.RotateAccountToken(context.Background(), account.ID, time.Now())
 	case "agent rotation":
-		err = server.store.PutAgent(context.Background(), "agent", strings.Repeat("cd", 32), true, time.Now())
+		err = enrollTestKey(context.Background(), server.store, "agent", strings.Repeat("cd", 32), true, time.Now())
 	case "agent removal":
 		err = server.store.RemoveAgent(context.Background(), "agent")
 	case "storage failure":
@@ -403,14 +403,14 @@ func TestRevokedAgentDisplay(t *testing.T) {
 	for _, mode := range []string{"rotate", "remove", "unavailable"} {
 		for _, direction := range []string{"receive", "send"} {
 			t.Run(mode+"/"+direction, func(t *testing.T) {
-				s := testServerWithAgents(t, Config{}, map[string]string{"display": ""})
+				s := testServerWithAgents(t, Config{}, "display")
 				old := s.sessions["display"]
 				relay := newDisplayRelay("display", strings.Repeat("a", 32), old)
 				s.displayRelays[relay.agentID] = relay
 				var err error
 				switch mode {
 				case "rotate":
-					err = s.store.PutAgent(context.Background(), "display", strings.Repeat("cd", 32), true, time.Now())
+					err = enrollTestKey(context.Background(), s.store, "display", strings.Repeat("cd", 32), true, time.Now())
 				case "remove":
 					err = s.store.RemoveAgent(context.Background(), "display")
 				case "unavailable":
@@ -449,7 +449,7 @@ func TestRevokedAgentDisplay(t *testing.T) {
 
 // TestDisplayStreamIdleDeadlineAndReplacement verifies idle capture survives ordinary HTTP write timeouts.
 func TestDisplayStreamIdleDeadlineAndReplacement(t *testing.T) {
-	server := testServerWithAgents(t, Config{}, map[string]string{"agent": ""})
+	server := testServerWithAgents(t, Config{}, "agent")
 	handler, token := testAPI(t, server)
 	opened := displayTestReplies(t, server, "open")
 	closed := make(chan struct{}, 2)
@@ -514,7 +514,7 @@ func TestDisplayStreamIdleDeadlineAndReplacement(t *testing.T) {
 
 // TestDisplayStreamAccessPolicy verifies the route uses ordinary bearer and agent-scope checks.
 func TestDisplayStreamAccessPolicy(t *testing.T) {
-	server := testServerWithAgents(t, Config{}, map[string]string{"agent": "", "other": ""})
+	server := testServerWithAgents(t, Config{}, "agent", "other")
 	_, token, err := server.createServiceAccount(context.Background(), serviceAccountInput{Name: "viewer", Roles: []Role{RoleViewer}, Agents: []string{"other"}}, false)
 	if err != nil {
 		t.Fatal(err)
@@ -544,7 +544,7 @@ func TestDisplayStreamAccessPolicy(t *testing.T) {
 // the agent captures connected, replacing frames it has not written yet, while
 // capture control messages still reach the stream.
 func TestSlowViewerReceivesNewestFrame(t *testing.T) {
-	server := testServerWithAgents(t, Config{}, map[string]string{"display": ""})
+	server := testServerWithAgents(t, Config{}, "display")
 	session := server.sessions["display"]
 	relay := newDisplayRelay("display", strings.Repeat("c", 32), session)
 	if !server.installDisplayRelay(relay) {
@@ -586,7 +586,7 @@ func TestSlowViewerReceivesNewestFrame(t *testing.T) {
 
 func TestDisconnectReleasesOnlyItsDisplayViewer(t *testing.T) {
 	const id = "display"
-	s := testServerWithAgents(t, Config{}, map[string]string{id: ""})
+	s := testServerWithAgents(t, Config{}, id)
 	session := s.sessions[id]
 	session.connectionID = "current"
 	relay := newDisplayRelay(id, "viewer", session)

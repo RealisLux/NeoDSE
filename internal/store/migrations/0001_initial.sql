@@ -1,3 +1,6 @@
+-- Direct-WSS controller database identifier (NDSE).
+PRAGMA application_id = 0x4e445345;
+
 CREATE TABLE agent_credentials(
     agent_id TEXT PRIMARY KEY CHECK(length(agent_id) BETWEEN 1 AND 128),
     key_fingerprint TEXT NOT NULL UNIQUE CHECK(length(key_fingerprint) = 64),
@@ -50,7 +53,8 @@ CREATE TABLE service_accounts(
     disabled INTEGER NOT NULL DEFAULT 0 CHECK(disabled IN (0, 1)),
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
-    last_used_at TEXT
+    last_used_at TEXT,
+    CHECK (last_used_at IS (strftime('%FT%T', substr(last_used_at,1,19), '+0 seconds') || printf('.%09uZ', substr(last_used_at,21,9))))
 ) STRICT;
 
 CREATE TABLE service_account_roles(
@@ -105,7 +109,8 @@ CREATE TABLE command_events(
     event_id TEXT PRIMARY KEY CHECK(length(event_id) BETWEEN 1 AND 128),
     source TEXT NOT NULL CHECK(length(source) BETWEEN 1 AND 128),
     created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
+    updated_at TEXT NOT NULL,
+    CHECK (created_at IS (strftime('%FT%T', substr(created_at,1,19), '+0 seconds') || printf('.%09uZ', substr(created_at,21,9))))
 ) STRICT;
 
 CREATE INDEX command_events_retention ON command_events(created_at, event_id);
@@ -130,7 +135,7 @@ CREATE TABLE command_receipts(
     event_id TEXT NOT NULL,
     agent_id TEXT NOT NULL,
     status TEXT NOT NULL CHECK(status IN ('received','accepted','completed','failed','expired','unsupported')),
-    operation TEXT NOT NULL CHECK(operation IN ('desired_state','display','display_volume','sound','serial','banner','reload','restart','reboot','shutdown')),
+    operation TEXT NOT NULL CHECK(operation IN ('desired_state','display','display_volume','sound','serial','banner','border','reload','restart','reboot','shutdown')),
     error TEXT NOT NULL DEFAULT '' CHECK(length(error) <= 1024 AND instr(error, char(0)) = 0),
     details TEXT NOT NULL DEFAULT '' CHECK(length(details) <= 768 AND instr(details, char(0)) = 0),
     value TEXT NOT NULL DEFAULT '' CHECK(length(value) <= 32 AND instr(value, char(0)) = 0),
@@ -143,7 +148,7 @@ CREATE INDEX command_receipts_event ON command_receipts(event_id, id);
 CREATE TABLE pending_deliveries(
     event_id TEXT NOT NULL,
     agent_id TEXT NOT NULL,
-    command_type TEXT NOT NULL CHECK(command_type IN ('display','display_volume','sound','serial','banner','reload','restart','reboot','shutdown')),
+    command_type TEXT NOT NULL CHECK(command_type IN ('display','display_volume','sound','serial','banner','border','reload','restart','reboot','shutdown')),
     command_json TEXT NOT NULL CHECK(
         length(CAST(command_json AS BLOB)) BETWEEN 2 AND 32768
         AND json_valid(command_json)
@@ -153,10 +158,14 @@ CREATE TABLE pending_deliveries(
     expires_at TEXT NOT NULL,
     created_at TEXT NOT NULL,
     PRIMARY KEY(event_id, agent_id),
-    FOREIGN KEY(event_id, agent_id) REFERENCES event_targets(event_id, agent_id) ON DELETE CASCADE
+    FOREIGN KEY(event_id, agent_id) REFERENCES event_targets(event_id, agent_id) ON DELETE CASCADE,
+    CHECK (created_at IS (strftime('%FT%T', substr(created_at,1,19), '+0 seconds') || printf('.%09uZ', substr(created_at,21,9))) AND
+           expires_at IS (strftime('%FT%T', substr(expires_at,1,19), '+0 seconds') || printf('.%09uZ', substr(expires_at,21,9))))
 ) STRICT;
 
 CREATE INDEX pending_deliveries_agent_created ON pending_deliveries(agent_id, created_at, event_id);
+
+CREATE INDEX pending_deliveries_expiry ON pending_deliveries(expires_at);
 
 CREATE TABLE enrollment_invitations(
     agent_id TEXT PRIMARY KEY,
