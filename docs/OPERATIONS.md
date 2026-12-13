@@ -20,8 +20,25 @@ Open `https://127.0.0.1:9000/` on the controller, through an SSH tunnel or with
 service-account token. Your roles and display assignments determine the controls
 you see. The token stays in page memory; reloading requires signing in again.
 
-Select an online display for live viewing. Click the image to expand it; use
-Close or Escape to return.
+Check the service account and roles in the sidebar. On smaller screens, open
+the sidebar with the button in the upper left. Use **Display fleet** to find a
+display by ID, friendly name or hostname, or filter by connection status.
+
+- Choose a display or **Broadcast** in **Display fleet**. This selection
+  follows you across views for the current session. In any other view, click
+  the target in the header to change it without leaving the page. If you
+  haven't chosen a target yet, click **Select a display**.
+- Switching views keeps form drafts. Schedules belong to individual displays,
+  so save schedule edits before selecting another display. **Activity log**
+  shows command results for the whole session regardless of the target.
+- **Broadcast** targets all displays authorized for the account. Search and
+  status filters only change the list. Switch back to **Single display** to
+  view a screen or edit its schedule.
+- Select an online display in **Display fleet** for live viewing. Click the
+  image to expand it and use Close or Escape to return. Leaving the fleet view
+  releases the live stream.
+- Use **Log out** before changing accounts. This clears the selection, drafts,
+  filters and activity log.
 
 Live viewing is read-only, with one viewer per display. See
 [architecture](ARCHITECTURE.md#live-display) for capture and authentication details.

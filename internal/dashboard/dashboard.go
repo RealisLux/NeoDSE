@@ -18,6 +18,12 @@ const dashboardContentSecurityPolicy = "default-src 'self'; img-src 'self' data:
 //go:embed index.html
 var indexHTML []byte
 
+//go:embed dashboard.css
+var stylesheet []byte
+
+//go:embed fleet.svg
+var fleetSVG []byte
+
 //go:embed app.js api.js events.js display.js
 var scripts embed.FS
 
@@ -26,6 +32,8 @@ var scripts embed.FS
 // never exposes control data.
 func RegisterRoutes(mux *http.ServeMux) {
 	mux.Handle("/{$}", webasset.Handler(indexHTML, webasset.HTML, webasset.NoStore, dashboardContentSecurityPolicy))
+	mux.Handle("/dashboard/dashboard.css", webasset.Handler(stylesheet, "text/css; charset=utf-8", webasset.NoStore, ""))
+	mux.Handle("/dashboard/fleet.svg", webasset.Handler(fleetSVG, "image/svg+xml", webasset.CacheDay, ""))
 	mux.Handle("/dashboard/logo.png", webasset.Handler(webasset.LogoPNG, "image/png", webasset.CacheDay, ""))
 	for _, name := range []string{"app.js", "api.js", "events.js", "display.js"} {
 		source, err := scripts.ReadFile(name)

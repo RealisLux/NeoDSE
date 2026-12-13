@@ -34,6 +34,22 @@ func TestDashboardRoute(t *testing.T) {
 	}
 }
 
+// TestDashboardStylesAndIllustration checks the local assets used before sign-in.
+func TestDashboardStylesAndIllustration(t *testing.T) {
+	mux := http.NewServeMux()
+	RegisterRoutes(mux)
+	for path, contentType := range map[string]string{
+		"/dashboard/dashboard.css": "text/css; charset=utf-8",
+		"/dashboard/fleet.svg":     "image/svg+xml",
+	} {
+		response := httptest.NewRecorder()
+		mux.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))
+		if response.Code != http.StatusOK || response.Body.Len() == 0 || response.Header().Get("Content-Type") != contentType {
+			t.Errorf("missing or incorrectly served dashboard asset %s", path)
+		}
+	}
+}
+
 // TestDashboardLogoRoute verifies the embedded brand asset is served as a PNG.
 func TestDashboardLogoRoute(t *testing.T) {
 	mux := http.NewServeMux()

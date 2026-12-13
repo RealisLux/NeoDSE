@@ -28,6 +28,7 @@ function playlistSummary(content) {
 }
 let roles = new Set();
 let token = "",
+  accountID = null,
   agents = [],
   selected = null,
   broadcast = false,
@@ -50,16 +51,99 @@ let stateLoadRevision = 0,
 const $ = (id) => document.getElementById(id);
 const api = apiClient.request;
 
-// time formats a controller timestamp for the user's locale.
-const time = (value) =>
-  value
-    ? new Intl.DateTimeFormat(undefined, {
-        hour: "2-digit",
-        minute: "2-digit",
-        month: "short",
-        day: "numeric",
-      }).format(new Date(value))
-    : "Unknown";
+// Navigation never changes the authenticated target or resets an editor.
+let view = "fleet";
+const compact = matchMedia("(max-width: 980px)");
+
+function setMenu(open) {
+  document.body.classList.toggle("menu-open", compact.matches && open);
+  document.body.classList.toggle("collapsed", !compact.matches && !open);
+  document.querySelector("main").inert = compact.matches && open;
+  $("menu").setAttribute("aria-expanded", String(open));
+  if (compact.matches && open) $("close-menu").focus();
+}
+
+function closeMenu() {
+  setMenu(false);
+  $("menu").focus();
+}
+
+setMenu(!compact.matches);
+compact.addEventListener("change", () => setMenu(!compact.matches));
+$("menu").addEventListener("click", () => setMenu($("menu").getAttribute("aria-expanded") !== "true"));
+$("close-menu").addEventListener("click", closeMenu);
+$("backdrop").addEventListener("click", closeMenu);
+$("theme").addEventListener("click", () => {
+  const dark = document.documentElement.classList.toggle("dark");
+  $("theme").setAttribute("aria-pressed", String(dark));
+});
+
+// The fleet and the header dialog share one search, filter and target list.
+const targetDialog = $("target-dialog");
+$("current-target").addEventListener("click", () => {
+  targetDialog.showModal();
+  (broadcast ? $("target-single") : $("search")).focus();
+});
+$("close-target").addEventListener("click", () => targetDialog.close());
+
+function showView(next) {
+  targetDialog.close();
+  view = next;
+  document.querySelectorAll("[data-view]").forEach((button) => {
+    if (button.dataset.view === view) {
+      button.setAttribute("aria-current", "page");
+      $("view-title").textContent = button.textContent.trim();
+      $("purpose").textContent = button.dataset.purpose;
+    } else {
+      button.removeAttribute("aria-current");
+    }
+  });
+  document.querySelectorAll("[data-panel]").forEach((panel) => {
+    panel.classList.toggle("hidden", panel.dataset.panel !== view);
+  });
+  // Keep one live summary beside both the preview and the playlist editor.
+  $(view === "playlists" ? "playlist-summary" : "preview").append($("content-state"));
+  const fleet = view === "fleet";
+  $("workspace").classList.toggle("fleet", fleet);
+  const host = fleet ? $("workspace") : targetDialog;
+  if ($("targets").parentElement !== host) {
+    if (fleet) host.prepend($("targets"));
+    else host.append($("targets"));
+  }
+  $("current-target").classList.toggle("hidden", fleet || $("dashboard").classList.contains("hidden"));
+  if (compact.matches) setMenu(false);
+  if (view !== "fleet") {
+    if (displayRequest) stopDisplay();
+    else collapseDisplay();
+  } else if (online(selected) && !broadcast && pendingSelection === null) {
+    startDisplay(selected.agent_id);
+  }
+  window.scrollTo(0, 0);
+}
+
+document.querySelectorAll("[data-view]").forEach((button) => {
+  button.addEventListener("click", () => {
+    showView(button.dataset.view);
+    ($("dashboard").classList.contains("hidden") ? $("token") : $("view-title")).focus();
+  });
+});
+
+$("picker").addEventListener("click", () => {
+  const open = $("picker").getAttribute("aria-expanded") !== "true";
+  $("picker").setAttribute("aria-expanded", String(open));
+  if (open) $("search").focus();
+});
+$("search").addEventListener("input", renderAgents);
+$("filter").addEventListener("change", renderAgents);
+
+// Reuse the locale formatter across rows and filter changes.
+const timestamp = new Intl.DateTimeFormat(undefined, {
+  hour: "2-digit",
+  minute: "2-digit",
+  month: "short",
+  day: "numeric",
+});
+const time = (value) => value ? timestamp.format(new Date(value)) : "Unknown";
 
 // uptime converts a duration in seconds into a compact two-part label.
 const uptime = (seconds) => {
@@ -89,8 +173,13 @@ const online = (agent) => agent?.status === "online" && agent.is_authenticated;
 function renderSelectedAgent() {
   if (!selected) return;
   $("selected-title").textContent = selected.agent_id;
-  $("selected-subtitle").textContent =
-    `${selected.friendly_name ? `${selected.friendly_name} · ` : ""}${selected.hostname || "Hostname unknown"} · ${uptime(selected.uptime_seconds)} · last seen ${time(selected.last_seen)}`;
+  $("selected-subtitle").textContent = [
+    selected.friendly_name,
+    selected.hostname || "Hostname unknown",
+    selected.version,
+    uptime(selected.uptime_seconds),
+    `last seen ${time(selected.last_seen)}`,
+  ].filter(Boolean).join(" · ");
   renderStatus($("selected-status"), selected);
 }
 
@@ -164,32 +253,57 @@ function renderStatus(badge, agent) {
   badge.querySelector(".status-label").textContent = agent ? (connected ? "Online" : "Offline") : "—";
 }
 
-// renderAgents rebuilds the selector from the authorized fleet snapshot.
+// Filtering only affects the list. It never changes the command target.
 function renderAgents() {
   const box = $("agents");
-  $("agent-count").textContent =
-    `${agents.length} display${agents.length === 1 ? "" : "s"} available`;
-  if (!agents.length) {
-    box.innerHTML =
-      '<div class="empty">No displays are available to this token.</div>';
+  const query = $("search").value.trim().toLowerCase();
+  const status = $("filter").value;
+  const visible = agents.filter((agent) =>
+    (status === "all" || (status === "online") === Boolean(online(agent))) &&
+    [agent.agent_id, agent.friendly_name, agent.hostname].some(
+      (name) => name?.toLowerCase().includes(query),
+    ),
+  );
+  const count = visible.length === agents.length
+    ? agents.length
+    : `${visible.length} of ${agents.length}`;
+  $("agent-count").textContent = `${count} display${agents.length === 1 ? "" : "s"}`;
+  if (!visible.length) {
+    box.innerHTML = agents.length
+      ? '<div class="empty">No matching displays. Try another search or status.</div>'
+      : '<div class="empty">No displays are available to this account.</div>';
     return;
   }
+  const focusedID = document.activeElement?.dataset.id;
   const template = $("agent-row").content.firstElementChild;
   const rows = document.createDocumentFragment();
-  for (const agent of agents) {
+  for (const agent of visible) {
     const row = template.cloneNode(true);
     row.dataset.id = agent.agent_id;
-    row.classList.toggle("selected", selected?.agent_id === agent.agent_id);
-    row.querySelector(".agent-avatar").textContent = agent.agent_id.slice(0, 2).toUpperCase();
+    row.setAttribute("aria-pressed", String(selected?.agent_id === agent.agent_id));
     row.querySelector(".agent-name").textContent = agent.agent_id;
-    row.querySelector(".agent-info .agent-meta").textContent =
-      `${agent.hostname || "Hostname unknown"} · ${agent.version || "version unknown"}`;
-    row.querySelector(".agent-state .agent-meta").textContent = time(agent.last_seen);
+    row.querySelector(".agent-meta").textContent =
+      agent.friendly_name || agent.hostname || "Hostname unknown";
+    row.title = [agent.agent_id, agent.friendly_name, agent.hostname, agent.version, time(agent.last_seen)]
+      .filter(Boolean).join(" · ");
     renderStatus(row.querySelector(".status"), agent);
-    row.addEventListener("click", () => select(agent));
+    row.addEventListener("click", () => {
+      $("picker").setAttribute("aria-expanded", "false");
+      if (selected?.agent_id === agent.agent_id && pendingSelection === null) {
+        refreshVisibleDetails(agent.agent_id);
+        if (online(selected)) startDisplay(agent.agent_id);
+      } else {
+        select(agent);
+      }
+      if (targetDialog.open) targetDialog.close();
+      else if ($("picker").offsetWidth) $("picker").focus();
+    });
     rows.append(row);
   }
   box.replaceChildren(rows);
+  if (focusedID) {
+    Array.from(box.children).find((row) => row.dataset.id === focusedID)?.focus({ preventScroll: true });
+  }
 }
 
 // renderMetrics summarizes online and attention counts for the current fleet.
@@ -228,6 +342,7 @@ function resetSchedule() {
 function clearSelectedView() {
   stopDisplay();
   resetSchedule();
+  $("picker").setAttribute("aria-expanded", "true");
   $("selected-title").textContent = "Select a display";
   $("selected-subtitle").textContent = "Choose a display from the fleet list";
   renderStatus($("selected-status"), null);
@@ -246,6 +361,7 @@ async function select(agent) {
   const stopped = stopDisplay();
   const transition = displayGeneration;
   pendingSelection = transition;
+  setTargetControls();
   await stopped;
   if (pendingSelection === transition) pendingSelection = null;
   if (transition !== displayGeneration || !token) return;
@@ -288,10 +404,10 @@ function stopDisplay() {
 
 // startDisplay reads JPEG frames for the lifetime of one authenticated GET request.
 async function startDisplay(agentID) {
-  if (displayRequest) return;
+  if (displayRequest || view !== "fleet" || broadcast) return;
   const generation = ++displayGeneration;
   await displayStopPromise;
-  if (generation !== displayGeneration || selected?.agent_id !== agentID || broadcast || !token || !online(selected)) return;
+  if (view !== "fleet" || generation !== displayGeneration || selected?.agent_id !== agentID || broadcast || !token || !online(selected)) return;
   const screen = $("screen-content");
   screen.innerHTML = '<div class="screen-empty"><strong>Connecting…</strong><span>Opening the read-only display stream.</span></div>';
   let finish;
@@ -305,6 +421,13 @@ async function startDisplay(agentID) {
     const canvas = document.createElement("canvas");
     canvas.setAttribute("role", "img");
     canvas.setAttribute("aria-label", `Read-only live display for ${agentID}`);
+    canvas.tabIndex = 0;
+    canvas.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        expandDisplay();
+      }
+    });
     const context = canvas.getContext("2d", { alpha: false });
     if (!context) throw new Error("Canvas display rendering is unavailable.");
     let receivedFrame = 0;
@@ -361,6 +484,7 @@ async function startDisplay(agentID) {
 
 // expandDisplay restores the former large preview behavior for the live view.
 function expandDisplay() {
+  if (!$("screen-content").querySelector("canvas")) return;
   $("screen").classList.add("expanded");
   $("screen").setAttribute("aria-expanded", "true");
   document.body.classList.add("display-expanded");
@@ -369,15 +493,19 @@ function expandDisplay() {
 
 // collapseDisplay restores the live view to its dashboard card.
 function collapseDisplay() {
-  $("screen")?.classList.remove("expanded");
-  $("screen")?.setAttribute("aria-expanded", "false");
+  if (!$("screen").classList.contains("expanded")) return;
+  $("screen").classList.remove("expanded");
+  $("screen-content").querySelector("canvas")?.focus({ preventScroll: true });
+  $("screen").setAttribute("aria-expanded", "false");
   document.body.classList.remove("display-expanded");
 }
 
 $("screen-content").addEventListener("click", expandDisplay, { capture: true });
 $("close-display").addEventListener("click", collapseDisplay);
 document.addEventListener("keydown", (event) => {
-  if (event.key === "Escape") collapseDisplay();
+  if (event.key !== "Escape") return;
+  if (document.body.classList.contains("menu-open")) closeMenu();
+  else collapseDisplay();
 });
 
 // loadState renders the controller-authoritative content configuration.
@@ -473,7 +601,7 @@ async function command(path, options = {}) {
 
 // setTargetControls applies scope, role, readiness, and connectivity constraints.
 function setTargetControls() {
-  const ready = Boolean(selected) || broadcast;
+  const ready = (Boolean(selected) && pendingSelection === null) || broadcast;
   document
     .querySelectorAll(
       "[data-action], [data-alert], [data-operation], [data-serial-command], #publish, #reload-content, #sync-playback, #send-banner",
@@ -497,21 +625,27 @@ function setTargetControls() {
         (requiresOnline && !broadcast && !online(selected));
     });
   const scheduleDisabled =
-    !selected || broadcast || !scheduleReady || Boolean(scheduleMutation) || !roles.has("administrator");
+    !ready || broadcast || !scheduleReady || Boolean(scheduleMutation) || !roles.has("administrator");
   $("save-schedule").disabled = scheduleDisabled;
   $("delete-schedule").disabled = scheduleDisabled || !schedule;
   document
     .querySelectorAll("#schedule-panel .schedule-config input")
     .forEach((input) => (input.disabled = scheduleDisabled));
-  $("target-single").classList.toggle("active", !broadcast);
-  $("target-broadcast").classList.toggle("active", broadcast);
-  $("publish-target").textContent = broadcast
-    ? "To all authorized displays"
-    : "To the selected display";
+  $("target-single").setAttribute("aria-pressed", String(!broadcast));
+  $("target-broadcast").setAttribute("aria-pressed", String(broadcast));
+  $("inventory").classList.toggle("hidden", broadcast);
+  $("broadcast-scope").classList.toggle("hidden", !broadcast);
+  const label = selected
+    ? `${selected.agent_id} · ${online(selected) ? "Online" : "Offline"}`
+    : "Select a display";
+  $("picker").querySelector("span").textContent = label;
+  $("current-target").classList.toggle("broadcast", broadcast);
+  $("target-label").textContent = broadcast ? "Broadcast to all authorized displays" : label;
+  $("current-target").title = `Change target · ${$("target-label").textContent}`;
   $("sync-playback-at").disabled = $("sync-playback").disabled;
   $("agent-detail").classList.toggle("hidden", broadcast);
   $("broadcast-detail").classList.toggle("hidden", !broadcast);
-  $("schedule-panel").classList.remove("hidden");
+  $("content-state").classList.toggle("hidden", broadcast);
   document
     .querySelectorAll("#schedule-panel .schedule-config")
     .forEach((element) => element.classList.toggle("hidden", broadcast));
@@ -636,6 +770,14 @@ async function refresh() {
     ]);
     sessionRes.check();
     if (revision !== refreshRevision) return;
+    // Display IDs are meaningful only within the authenticated account.
+    if (accountID !== null && accountID !== session.service_account_id) {
+      logout();
+      notify("The service account changed. Connect again.", true);
+      return;
+    }
+    accountID = session.service_account_id;
+    $("account-id").textContent = accountID;
     agents = nextAgents;
     roles = new Set(session.roles || []);
     $("connection-role").textContent =
@@ -675,6 +817,7 @@ async function refresh() {
         }
       }
     }
+    return true;
   } catch (e) {
     if (isCancelled(e) || revision !== refreshRevision) return;
     $("connection-dot").className = "dot";
@@ -684,22 +827,38 @@ async function refresh() {
     notify(e.message, true);
   }
 }
+function revealToken(visible) {
+  $("token").type = visible ? "text" : "password";
+  $("reveal").setAttribute("aria-pressed", String(visible));
+}
+$("reveal").addEventListener("click", () => revealToken($("token").type === "password"));
+
+function showSession(connected) {
+  $("setup").classList.toggle("hidden", connected);
+  $("current-target").classList.toggle("hidden", !connected || view === "fleet");
+  for (const id of ["dashboard", "account", "refresh"]) {
+    $(id).classList.toggle("hidden", !connected);
+  }
+}
+
 $("connect").addEventListener("click", async () => {
   token = $("token").value.trim();
-  apiClient.setToken(token);
   if (!token) return notify("Enter a bearer token to connect.", true);
-  $("connect").textContent = "Connecting…";
-  $("connect").disabled = true;
-  await refresh();
-  if ($("connection-label").textContent === "Connected securely") {
+  apiClient.setToken(token);
+  revealToken(false);
+  $("connect").querySelector("span").textContent = "Connecting…";
+  $("connect").disabled = $("token").disabled = $("reveal").disabled = true;
+  if (await refresh()) {
+    clearTimeout(toastTimer);
+    $("toast").className = "toast";
     $("token").value = "";
-    $("setup").classList.add("hidden");
-    $("dashboard").classList.remove("hidden");
+    showSession(true);
+    $("view-title").focus();
     clearInterval(refreshTimer);
     refreshTimer = setInterval(refresh, visibleRefreshInterval);
   }
-  $("connect").textContent = "Connect";
-  $("connect").disabled = false;
+  $("connect").querySelector("span").textContent = "Connect";
+  $("connect").disabled = $("token").disabled = $("reveal").disabled = false;
 });
 $("token").addEventListener("keydown", (e) => {
   if (e.key === "Enter") $("connect").click();
@@ -713,6 +872,9 @@ function logout() {
   apiClient.setToken("");
   roles = new Set();
   token = "";
+  accountID = null;
+  $("account-id").textContent = "";
+  pendingSelection = null;
   agents = [];
   selected = null;
   schedule = null;
@@ -724,14 +886,17 @@ function logout() {
   for (const input of $("dashboard").querySelectorAll("textarea, input:not([type=checkbox])"))
     input.value = input.defaultValue;
   $("banner-severity").selectedIndex = 0;
+  $("filter").selectedIndex = 0;
   clearTimeout(toastTimer);
   $("toast").textContent = "";
   $("toast").className = "toast";
   $("server").textContent = "Unknown";
   $("server-note").textContent = "Connect to inspect controller readiness";
   $("token").value = "";
-  $("setup").classList.remove("hidden");
-  $("dashboard").classList.add("hidden");
+  revealToken(false);
+  showSession(false);
+  showView("fleet");
+  $("token").focus();
   $("connection-dot").className = "dot";
   $("connection-label").textContent = "Not connected";
   $("connection-role").textContent = "Role: —";
@@ -739,28 +904,27 @@ function logout() {
     '<div class="empty">Commands will appear here.</div>';
 }
 $("logout").addEventListener("click", logout);
-document
-  .querySelectorAll("[data-docs]")
-  .forEach((el) =>
-    el.addEventListener("click", () => (window.location.href = "/docs/")),
-  );
 $("target-single").addEventListener("click", async () => {
   if (!broadcast) return;
   apiClient.resetTarget();
   broadcast = false;
   setTargetControls();
+  if (targetDialog.open) $("search").focus();
   const stopped = stopDisplay();
   const transition = displayGeneration;
   await stopped;
-  if (transition === displayGeneration && !broadcast && selected && online(selected)) {
-    startDisplay(selected.agent_id);
-  }
+  if (transition !== displayGeneration || broadcast || !selected) return;
+  // Entering broadcast may have cancelled pending single-display reads.
+  refreshVisibleDetails(selected.agent_id);
+  if (online(selected)) startDisplay(selected.agent_id);
 });
 $("target-broadcast").addEventListener("click", async () => {
   if (broadcast) return;
   apiClient.resetTarget();
   broadcast = true;
+  pendingSelection = null;
   setTargetControls();
+  targetDialog.close();
   await stopDisplay();
 });
 // maxPlaylistURLs mirrors the controller's playlist page limit.

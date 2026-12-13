@@ -49,7 +49,8 @@
         : token === "Bearer admin" || token === "Bearer empty"
           ? "administrator"
           : token.slice(7);
-    if (path === "/api/v1/session") return json({ roles: [role] });
+    if (path === "/api/v1/session")
+      return json({ service_account_id: `account-${token.slice(7)}`, roles: [role] });
     if (path === "/api/v1/system/status") {
       return degraded
         ? json({ message: "unavailable" }, 503)
@@ -839,7 +840,123 @@
           );
         }
       });
+      await test("navigation preserves the target and drafts but releases hidden live views", async () => {
+        const open = (name) => {
+          const button = document.querySelector(`[data-view="${name}"]`);
+          button.click();
+          assert(button.getAttribute("aria-current") === "page", "missing current page");
+          assert(Boolean($("targets").getClientRects().length) === (name === "fleet"),
+            `unexpected target column on ${name}`);
+          assert(Boolean($("current-target").getClientRects().length) === (name !== "fleet"),
+            `unexpected header target on ${name}`);
+          for (const panel of document.querySelectorAll("[data-panel]")) {
+            assert(Boolean(panel.getClientRects().length) === (panel.dataset.panel === name),
+              `unexpected visibility for ${panel.dataset.panel} on ${name}`);
+          }
+        };
+        await login();
+        await select("alpha");
+        await until(() => $("screen-content").querySelector("canvas"), "live preview");
+        open("playlists");
+        assert(!$("screen-content").querySelector("canvas"), "hidden stream still displayed");
+        assert($("content-detail").getClientRects().length, "playlist missing its current content summary");
+        $("urls").value = "https://draft.example/";
+        open("power");
+        $("power-on").value = "09:00";
+        $("power-on").dispatchEvent(new Event("input"));
+        open("notifications");
+        $("banner-message").value = "Draft message";
+        open("peripherals");
+        open("history");
+        assert(!$("targets").getClientRects().length, "activity shows command targets");
+        open("notifications");
+        assert($("banner-message").value === "Draft message", "banner draft lost");
+        open("power");
+        assert($("power-on").value === "09:00", "schedule draft lost");
+        open("playlists");
+        assert($("urls").value === "https://draft.example/", "playlist draft lost");
+        assert($("current-target").textContent.includes("alpha"), "target changed during navigation");
+        open("fleet");
+        await until(() => $("screen-content").querySelector("canvas"), "resumed live preview");
+      });
+      await test("one shared selector follows the operator between views", async () => {
+        await login();
+        const picker = $("targets");
+        await select("alpha");
+        document.querySelector('[data-view="notifications"]').click();
+        $("banner-message").value = "Draft";
+        $("current-target").click();
+        assert($("target-dialog").open && $("target-dialog").contains(picker), "missing shared selector");
+        assert(document.activeElement === $("search"), "search did not receive focus");
+        await select("beta");
+        assert(!$("target-dialog").open && $("current-target").textContent.includes("beta"),
+          "header did not reflect selection");
+        assert($("banner-message").value === "Draft", "changing the target cleared a draft");
+        $("current-target").click();
+        $("target-broadcast").click();
+        document.querySelector('[data-view="playlists"]').click();
+        assert(!$("target-dialog").open && $("current-target").textContent.includes("all authorized"),
+          "broadcast did not persist");
+        document.querySelector('[data-view="fleet"]').click();
+        assert($("workspace").contains(picker) && $("broadcast-detail").getClientRects().length,
+          "fleet did not restore the selector in broadcast mode");
+        $("target-single").click();
+        assert($("selected-title").textContent === "beta", "previous display lost");
+      });
+      await test("search and status filters never change the command scope", async () => {
+        await login();
+        document.querySelector('[data-view="power"]').click();
+        $("current-target").click();
+        await select("beta");
+        $("current-target").click();
+        $("search").value = "LOBBY";
+        $("search").dispatchEvent(new Event("input"));
+        assert($("agents").children.length === 1 && $("agents").firstElementChild.dataset.id === "alpha",
+          "search by friendly name failed");
+        $("filter").value = "offline";
+        $("filter").dispatchEvent(new Event("change"));
+        assert($("agents").querySelector(".empty"), "no-match message missing");
+        $("close-target").click();
+        assert($("current-target").textContent.includes("beta"), "filter retargeted selection");
+        const volume = document.querySelector('[data-action="display/volup"]');
+        volume.click();
+        await until(() => requests.includes("POST /api/v1/agents/beta/display/volup"), "selected volume command");
+        $("current-target").click();
+        $("target-broadcast").click();
+        assert(!$("inventory").getClientRects().length && $("current-target").textContent.includes("all authorized"),
+          "broadcast scope not explicit");
+        assert(!$("save-schedule").getClientRects().length, "schedule available in broadcast");
+        volume.click();
+        await until(() => requests.includes("POST /api/v1/agents/broadcast/display/volup"), "broadcast volume command");
+        $("current-target").click();
+        $("target-single").click();
+        $("close-target").click();
+        assert($("current-target").textContent.includes("beta"), "lost previous selection");
+      });
+      await test("a changed account invalidates the old workspace even with overlapping display IDs", async () => {
+        await login();
+        assert($("account-id").textContent === "account-admin", "current service account missing");
+        await select("alpha");
+        $("search").value = "alpha";
+        $("filter").value = "online";
+        $("urls").value = "https://draft.example/";
+        $("target-broadcast").click();
+        document.querySelector('[data-view="playlists"]').click();
+        $("current-target").click();
+        const changed = hold("GET /api/v1/session");
+        $("refresh").click();
+        await until(() => changed.called, "account refresh");
+        changed.release({ service_account_id: "other", roles: ["administrator"] });
+        await until(() => $("dashboard").classList.contains("hidden"), "changed account sign-out");
+        assert(!$("account-id").textContent && !$("urls").value && !$("search").value &&
+          $("filter").value === "all" && !$("dashboard").textContent.includes("alpha"),
+          "old account details retained");
+        assert($("target-broadcast").getAttribute("aria-pressed") === "false", "broadcast mode retained");
+        assert(!$("target-dialog").open && !$("current-target").getClientRects().length,
+          "account switch left the target selector open");
+      });
       await test("logout invalidates a pending session refresh", async () => {
+        await login();
         const pending = hold("GET /api/v1/session");
         $("refresh").click();
         await until(() => pending.called, "session refresh");
