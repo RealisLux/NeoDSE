@@ -345,9 +345,9 @@ func TestServerListenAddressesAlwaysIncludesLoopback(t *testing.T) {
 		configured string
 		want       []string
 	}{
-		{name: "default loopback", configured: "127.0.0.1:8443", want: []string{"127.0.0.1:8443"}},
-		{name: "private interface", configured: "10.99.0.1:8443", want: []string{"10.99.0.1:8443", "127.0.0.1:8443"}},
-		{name: "alternate loopback", configured: "127.0.0.2:9443", want: []string{"127.0.0.2:9443", "127.0.0.1:9443"}},
+		{name: "default loopback", configured: "127.0.0.1:9000", want: []string{"127.0.0.1:9000"}},
+		{name: "private interface", configured: "10.99.0.1:9000", want: []string{"10.99.0.1:9000", "127.0.0.1:9000"}},
+		{name: "alternate loopback", configured: "127.0.0.2:8008", want: []string{"127.0.0.2:8008", "127.0.0.1:8008"}},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {

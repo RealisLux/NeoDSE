@@ -15,7 +15,7 @@ and upgrades. Configuration fields and display settings are in the
 
 ## Dashboard
 
-Open `https://127.0.0.1:8443/` on the controller, through an SSH tunnel or with
+Open `https://127.0.0.1:9000/` on the controller, through an SSH tunnel or with
 [direct LAN access](CONFIGURATION.md#lan-api-access). Sign in with a scoped
 service-account token. Your roles and display assignments determine the controls
 you see. The token stays in page memory; reloading requires signing in again.
@@ -28,11 +28,11 @@ Live viewing is read-only, with one viewer per display. See
 
 ## API access
 
-Swagger UI is at `https://127.0.0.1:8443/docs/`. Forward the loopback API over
+Swagger UI is at `https://127.0.0.1:9000/docs/`. Forward the loopback API over
 SSH for remote access, or [configure LAN access](CONFIGURATION.md#lan-api-access):
 
 ```bash
-ssh -L 8443:127.0.0.1:8443 administrator@server.example
+ssh -L 9000:127.0.0.1:9000 administrator@server.example
 ```
 
 The examples use Bash and default controller paths. Trust the deployment
@@ -40,13 +40,13 @@ certificate through your approved process, then define this helper on the
 controller. It keeps the token out of shell history and process arguments:
 
 ```bash
-curl --fail --cacert /etc/neodse/server.crt https://127.0.0.1:8443/healthz
+curl --fail --cacert /etc/neodse/server.crt https://127.0.0.1:9000/healthz
 read -rsp 'NeoDSE bearer token: ' NEODSE_TOKEN; printf '\n'
 neodse_api() {
   printf 'Authorization: Bearer %s\n' "$NEODSE_TOKEN" |
     curl --fail --cacert /etc/neodse/server.crt --header @- "$@"
 }
-neodse_api https://127.0.0.1:8443/api/v1/agents
+neodse_api https://127.0.0.1:9000/api/v1/agents
 ```
 
 Do not export the token or enable shell tracing. When finished, run
@@ -79,7 +79,7 @@ With an administrator token loaded in `neodse_api`, create a scoped operator:
 ```bash
 neodse_api --request POST -H 'Content-Type: application/json' \
   --data '{"name":"Display operator","roles":["content_manager","alert_operator","cec_manager"],"all_agents":false,"agents":["display-001"]}' \
-  https://127.0.0.1:8443/api/v1/service-accounts
+  https://127.0.0.1:9000/api/v1/service-accounts
 ```
 
 Store the returned token securely without recording the session, and use it for
@@ -114,7 +114,7 @@ then publish one to six HTTP(S) pages to a display:
 ```bash
 neodse_api --request PUT -H 'Content-Type: application/json' \
   --data '{"urls":["https://signage.example/a","https://signage.example/b"],"interval":30,"proxy_allow":["https://assets.example"]}' \
-  https://127.0.0.1:8443/api/v1/agents/display-001/playlist
+  https://127.0.0.1:9000/api/v1/agents/display-001/playlist
 ```
 
 Page origins are authorized automatically. Add API, redirect, font, script and
@@ -140,21 +140,21 @@ rotation timing and current position. The equivalent API request is:
 
 ```bash
 neodse_api --request POST \
-  https://127.0.0.1:8443/api/v1/agents/display-001/playlist/reload
+  https://127.0.0.1:9000/api/v1/agents/display-001/playlist/reload
 ```
 
 To restore the waiting screen:
 
 ```bash
 neodse_api --request DELETE \
-  https://127.0.0.1:8443/api/v1/agents/display-001/playlist
+  https://127.0.0.1:9000/api/v1/agents/display-001/playlist
 ```
 
 To revoke web-content access while retaining the saved playlist:
 
 ```bash
 neodse_api --request POST \
-  https://127.0.0.1:8443/api/v1/agents/display-001/proxy/revoke
+  https://127.0.0.1:9000/api/v1/agents/display-001/proxy/revoke
 ```
 
 Revocation blocks new authorizations as soon as it is saved and closes existing
@@ -178,7 +178,7 @@ create, replace or delete it; all scoped roles can read it. For example:
 ```bash
 neodse_api --request POST -H 'Content-Type: application/json' \
   --data '{"days":["monday","tuesday","wednesday","thursday","friday"],"power_on":"08:00","power_off":"18:00","enabled":true,"reminder_enabled":true}' \
-  https://127.0.0.1:8443/api/v1/agents/display-001/schedules
+  https://127.0.0.1:9000/api/v1/agents/display-001/schedules
 ```
 
 This switches a compatible screen through HDMI-CEC and shows warning banners
@@ -200,9 +200,9 @@ Assign `alert_operator` for both the banner and the sound:
 ```bash
 neodse_api --request POST -H 'Content-Type: application/json' \
   --data '{"message":"Database latency above threshold","severity":"critical","duration_seconds":60}' \
-  https://127.0.0.1:8443/api/v1/agents/display-001/banner
+  https://127.0.0.1:9000/api/v1/agents/display-001/banner
 neodse_api --request POST \
-  https://127.0.0.1:8443/api/v1/agents/display-001/sound/critical
+  https://127.0.0.1:9000/api/v1/agents/display-001/sound/critical
 ```
 
 Banners hold up to 256 Unicode characters on one line, truncated with an
@@ -225,7 +225,7 @@ Use `alert_operator` to show a border with the same `info` (blue), `warning`
 ```bash
 neodse_api --request POST -H 'Content-Type: application/json' \
   --data '{"severity":"critical","duration_seconds":60}' \
-  https://127.0.0.1:8443/api/v1/agents/display-001/border
+  https://127.0.0.1:9000/api/v1/agents/display-001/border
 ```
 
 Like a banner, the border lasts 1–300 seconds and expires automatically. A new request
@@ -251,7 +251,7 @@ turn the screen on:
 
 ```bash
 neodse_api --request POST \
-  https://127.0.0.1:8443/api/v1/agents/display-001/display/on
+  https://127.0.0.1:9000/api/v1/agents/display-001/display/on
 ```
 
 Serial actions require `alert_operator`, enabled serial configuration and a
@@ -263,7 +263,7 @@ pending serial I/O. For a supported beacon:
 ```bash
 neodse_api --request POST -H 'Content-Type: application/json' \
   --data '{"command":"beacon","state":"blink","period_ms":500}' \
-  https://127.0.0.1:8443/api/v1/agents/display-001/serial
+  https://127.0.0.1:9000/api/v1/agents/display-001/serial
 ```
 
 The integration controls request ordering, routing and repeat notifications.
@@ -284,7 +284,7 @@ Look up the exact returned ID, or an agent's `last_event_id` (including schedule
 occurrences):
 
 ```bash
-neodse_api "https://127.0.0.1:8443/api/v1/events/<event-id>"
+neodse_api "https://127.0.0.1:9000/api/v1/events/<event-id>"
 ```
 
 States include `queued`, `uncertain`, `received`, `accepted` and `completed`;

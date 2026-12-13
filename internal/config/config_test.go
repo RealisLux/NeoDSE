@@ -243,13 +243,13 @@ transport:
 func TestLoadServerDefaults(t *testing.T) {
 	base := `
 server:
-  listen: "127.0.0.1:8443"
+  listen: "127.0.0.1:9000"
   tls_cert: /tmp/server.crt
   tls_key: /tmp/server.key
   proxy_internal_psk: "` + strings.Repeat("ab", 32) + `"
   agent_tls_cert: /tmp/agent-listener.crt
   agent_tls_key: /tmp/agent-listener.key
-  agent_listen: 0.0.0.0:9443
+  agent_listen: 0.0.0.0:8443
   agent_url: wss://127.0.0.1:8081
 `
 
@@ -299,7 +299,7 @@ func TestLoadProxyLogLevel(t *testing.T) {
 	base := `
 proxy:
   listen: "127.0.0.1:3128"
-  backend_url: "https://127.0.0.1:8443"
+  backend_url: "https://127.0.0.1:9000"
   internal_psk: "` + strings.Repeat("ab", 32) + `"
 `
 
@@ -379,7 +379,7 @@ func TestProxyRejectsWildcardListener(t *testing.T) {
 	path := writeConfig(t, `
 proxy:
   listen: 0.0.0.0:3128
-  backend_url: https://127.0.0.1:8443
+  backend_url: https://127.0.0.1:9000
   internal_psk: "`+strings.Repeat("ab", 32)+`"
 `)
 	if _, err := LoadProxy(path); err == nil {
@@ -422,19 +422,19 @@ proxy:
 		name, listen, backend, psk, tlsCA, networks string
 		valid                                       bool
 	}{
-		{name: "deny-all default", listen: "127.0.0.1:3128", backend: "https://127.0.0.1:8443", psk: validPSK, networks: "[]", valid: true},
-		{name: "private", listen: "127.0.0.1:3128", backend: "https://127.0.0.1:8443", psk: validPSK, tlsCA: "/etc/neodse/ca.crt", networks: "[10.20.0.0/16]", valid: true},
-		{name: "public", listen: "127.0.0.1:3128", backend: "https://127.0.0.1:8443", psk: validPSK, networks: "[8.8.8.0/24]", valid: true},
-		{name: "all IPv4", listen: "127.0.0.1:3128", backend: "https://127.0.0.1:8443", psk: validPSK, networks: "[0.0.0.0/0]", valid: true},
-		{name: "listen", listen: "invalid", backend: "https://127.0.0.1:8443", psk: validPSK, networks: "[]"},
-		{name: "public address", listen: "203.0.113.10:3128", backend: "https://127.0.0.1:8443", psk: validPSK, networks: "[]"},
-		{name: "backend scheme", listen: "127.0.0.1:3128", backend: "http://127.0.0.1:8443", psk: validPSK, networks: "[]"},
-		{name: "backend credentials", listen: "127.0.0.1:3128", backend: "https://user@127.0.0.1:8443", psk: validPSK, networks: "[]"},
-		{name: "IPv6 backend", listen: "127.0.0.1:3128", backend: "https://[::1]:8443", psk: validPSK, networks: "[]"},
-		{name: "TLS CA", listen: "127.0.0.1:3128", backend: "https://127.0.0.1:8443", psk: validPSK, tlsCA: "relative", networks: "[]"},
-		{name: "PSK", listen: "127.0.0.1:3128", backend: "https://127.0.0.1:8443", psk: "invalid", networks: "[]"},
-		{name: "CIDR", listen: "127.0.0.1:3128", backend: "https://127.0.0.1:8443", psk: validPSK, networks: "[invalid]"},
-		{name: "IPv6 CIDR", listen: "127.0.0.1:3128", backend: "https://127.0.0.1:8443", psk: validPSK, networks: "[fd00::/8]"},
+		{name: "deny-all default", listen: "127.0.0.1:3128", backend: "https://127.0.0.1:9000", psk: validPSK, networks: "[]", valid: true},
+		{name: "private", listen: "127.0.0.1:3128", backend: "https://127.0.0.1:9000", psk: validPSK, tlsCA: "/etc/neodse/ca.crt", networks: "[10.20.0.0/16]", valid: true},
+		{name: "public", listen: "127.0.0.1:3128", backend: "https://127.0.0.1:9000", psk: validPSK, networks: "[8.8.8.0/24]", valid: true},
+		{name: "all IPv4", listen: "127.0.0.1:3128", backend: "https://127.0.0.1:9000", psk: validPSK, networks: "[0.0.0.0/0]", valid: true},
+		{name: "listen", listen: "invalid", backend: "https://127.0.0.1:9000", psk: validPSK, networks: "[]"},
+		{name: "public address", listen: "203.0.113.10:3128", backend: "https://127.0.0.1:9000", psk: validPSK, networks: "[]"},
+		{name: "backend scheme", listen: "127.0.0.1:3128", backend: "http://127.0.0.1:9000", psk: validPSK, networks: "[]"},
+		{name: "backend credentials", listen: "127.0.0.1:3128", backend: "https://user@127.0.0.1:9000", psk: validPSK, networks: "[]"},
+		{name: "IPv6 backend", listen: "127.0.0.1:3128", backend: "https://[::1]:9000", psk: validPSK, networks: "[]"},
+		{name: "TLS CA", listen: "127.0.0.1:3128", backend: "https://127.0.0.1:9000", psk: validPSK, tlsCA: "relative", networks: "[]"},
+		{name: "PSK", listen: "127.0.0.1:3128", backend: "https://127.0.0.1:9000", psk: "invalid", networks: "[]"},
+		{name: "CIDR", listen: "127.0.0.1:3128", backend: "https://127.0.0.1:9000", psk: validPSK, networks: "[invalid]"},
+		{name: "IPv6 CIDR", listen: "127.0.0.1:3128", backend: "https://127.0.0.1:9000", psk: validPSK, networks: "[fd00::/8]"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -452,7 +452,7 @@ proxy:
 // TestLoadProxyCapacity applies documented defaults and rejects capacity that
 // would admit no traffic or let one display exceed the fleet-wide limit.
 func TestLoadProxyCapacity(t *testing.T) {
-	base := "proxy:\n  listen: 127.0.0.1:3128\n  backend_url: https://127.0.0.1:8443\n  internal_psk: " + strings.Repeat("ab", 32) + "\n"
+	base := "proxy:\n  listen: 127.0.0.1:3128\n  backend_url: https://127.0.0.1:9000\n  internal_psk: " + strings.Repeat("ab", 32) + "\n"
 	for _, test := range []struct {
 		name, settings string
 		global, agent  int
@@ -484,14 +484,14 @@ func TestLoadProxyCapacity(t *testing.T) {
 func TestLoadServerRejectsInvalidRetentionPathsAndCredentials(t *testing.T) {
 	base := `
 server:
-  listen: "127.0.0.1:8443"
+  listen: "127.0.0.1:9000"
   tls_cert: %q
   tls_key: %q
   database: %q
   proxy_internal_psk: %q
   agent_tls_cert: /tmp/agent-listener.crt
   agent_tls_key: /tmp/agent-listener.key
-  agent_listen: 0.0.0.0:9443
+  agent_listen: 0.0.0.0:8443
   agent_url: %q
   event_retention_days: %d
 `
@@ -544,7 +544,7 @@ func TestLoadRejectsFIFOWithoutWriter(t *testing.T) {
 
 // TestHTTPSBackendPorts rejects unusable endpoints before service startup.
 func TestHTTPSBackendPorts(t *testing.T) {
-	for _, value := range []string{"https://:8443", "https://127.0.0.1:", "https://127.0.0.1:0", "https://127.0.0.1:65536"} {
+	for _, value := range []string{"https://:9000", "https://127.0.0.1:", "https://127.0.0.1:0", "https://127.0.0.1:65536"} {
 		if err := validateHTTPSURL(value); err == nil {
 			t.Errorf("accepted %q", value)
 		}
@@ -557,7 +557,7 @@ func TestHTTPSBackendPorts(t *testing.T) {
 }
 
 func FuzzWSSOrigin(f *testing.F) {
-	for _, seed := range []string{"wss://example.test:9443", "ws://localhost:8081", "wss://[::1]:9443", "wss://user@example.test:443/x"} {
+	for _, seed := range []string{"wss://example.test:8443", "ws://localhost:8081", "wss://[::1]:8443", "wss://user@example.test:443/x"} {
 		f.Add(seed)
 	}
 	f.Fuzz(func(t *testing.T, s string) {

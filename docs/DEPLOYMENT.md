@@ -183,10 +183,10 @@ is enabled; the renderer follows when Weston is ready. See
 
 ### Controller
 
-Use a clean host and a hostname reachable by every display. The agent listener defaults to TCP 9443 on IPv4. Set `--agent-listen` to choose a specific address or an IPv6 listener. The management API defaults to `127.0.0.1:8443`.
+Use a clean host and a hostname reachable by every display. The agent listener defaults to TCP 8443 on IPv4. Set `--agent-listen` to choose a specific address or an IPv6 listener. The management API defaults to `127.0.0.1:9000`.
 
 ```bash
-sudo neodse-server bootstrap --agent-url wss://signage.example.net:9443
+sudo neodse-server bootstrap --agent-url wss://signage.example.net:8443
 ```
 
 Save the administrator token printed once. Bootstrap generates two self-signed certificates with independent keys. The management certificate covers the loopback IP for the local proxy. The agent listener certificate covers the hostname or IP in `--agent-url`. Either listener can use a certificate from your own CA. SQLite starts unattended by default. To encrypt SQLite, supply `--encrypt-database` at bootstrap, choose a passphrase and run `sudo neodse-server unlock` after each start. Legacy installations require a fresh host and new enrollments.
@@ -234,7 +234,7 @@ sudo neodse-server invite-agent --id display-001
 On the display, run the following command. Add `--ca-file /path/to/ca.pem` for a private CA, or use system trust. For a self-signed certificate, compare the fingerprint at the terminal with the one from the controller before typing `yes`. Paste the invitation at the hidden prompt. Automated installers can supply it on standard input with preconfigured CA trust. Run `sudo neodse-server remove-agent display-001` on the controller to cancel an unused invitation or revoke an enrolled display.
 
 ```bash
-sudo neodse-agent enroll --server wss://signage.example.net:9443 --id display-001
+sudo neodse-agent enroll --server wss://signage.example.net:8443 --id display-001
 ```
 
 The command creates `/etc/neodse/agent.crt` and `/etc/neodse/agent.key`, then starts the agent. To use an externally issued device identity, install the P-256 client leaf certificate and matching private key at those paths before enrollment. If the reply is lost, start the agent to recover a committed registration. If the device is still unknown, issue a fresh invitation and repeat enrollment with the existing identity.
@@ -247,7 +247,7 @@ On the controller, check the services and API listener.
 
 ```bash
 sudo systemctl status neodse-server neodse-proxy
-curl --fail --cacert /etc/neodse/server.crt https://127.0.0.1:8443/healthz
+curl --fail --cacert /etc/neodse/server.crt https://127.0.0.1:9000/healthz
 ```
 
 On the display, check the display services and agent journal.

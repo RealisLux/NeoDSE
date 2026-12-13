@@ -249,13 +249,16 @@ func TestSELinuxRuntimeContract(t *testing.T) {
 		`gen_context(system_u:object_r:neodse_proxy_exec_t,s0)`,
 		`/etc/neodse(/.*)?`,
 		`/var/lib/neodse(/.*)?`,
-		// EL substitutes /run with /var/run before file-context lookup.
-		`/var/run/neodse-server(/.*)?`,
+		// The two EL releases use different canonical runtime paths.
+		"\n/run/neodse-server(/.*)?",
+		"\n/var/run/neodse-server(/.*)?",
 	} {
 		requireFileText(t, root, "selinux/neodse.fc", marker)
 	}
 	for _, marker := range []string{
-		"corenet_tcp_bind_all_unreserved_ports(neodse_server_t)",
+		"allow init_t neodse_server_t:process2 nnp_transition;",
+		"allow init_t neodse_proxy_t:process2 nnp_transition;",
+		"allow neodse_server_t http_port_t:tcp_socket name_bind;",
 		"allow neodse_server_t squid_port_t:tcp_socket name_connect;",
 		"manage_files_pattern(neodse_server_t, neodse_server_var_lib_t, neodse_server_var_lib_t)",
 		"manage_sock_files_pattern(neodse_server_t, neodse_server_runtime_t, neodse_server_runtime_t)",
@@ -270,11 +273,14 @@ func TestSELinuxRuntimeContract(t *testing.T) {
 	} {
 		requireFileText(t, root, "selinux/neodse.te", marker)
 	}
-	// The controller serves TLS but never verifies peers against system roots.
 	source, err := os.ReadFile(filepath.Join(root, "selinux/neodse.te"))
 	if err != nil {
 		t.Fatal(err)
 	}
+	if strings.Contains(string(source), "corenet_tcp_bind_all_unreserved_ports(neodse_server_t)") {
+		t.Error("selinux/neodse.te: the controller must only bind HTTP ports")
+	}
+	// The controller serves TLS but never verifies peers against system roots.
 	if strings.Contains(string(source), "neodse_server_t, cert_t") || strings.Contains(string(source), "neodse_server_t cert_t") {
 		t.Error("selinux/neodse.te: the controller must not read the system certificate store")
 	}

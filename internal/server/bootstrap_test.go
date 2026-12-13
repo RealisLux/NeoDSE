@@ -31,6 +31,26 @@ func bootstrapTestPaths(t *testing.T) bootstrapOptions {
 	}
 }
 
+// TestBootstrapListenerDefaults keeps both controller listeners on HTTP-labeled
+// ports and the proxy backend on the private management listener.
+func TestBootstrapListenerDefaults(t *testing.T) {
+	options, err := parseBootstrapOptions([]string{"--agent-url", "wss://devices.example:8443"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := buildBootstrapPlan(options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server, proxy := plan.serverConfig.Server, plan.proxyConfig.Proxy
+	if server.AgentListen != "0.0.0.0:8443" || server.Listen != "127.0.0.1:9000" {
+		t.Errorf("agent listener = %q, management listener = %q", server.AgentListen, server.Listen)
+	}
+	if proxy.Listen != "127.0.0.1:3128" || proxy.BackendURL != "https://127.0.0.1:9000" {
+		t.Errorf("proxy listener = %q, backend = %q", proxy.Listen, proxy.BackendURL)
+	}
+}
+
 // TestBootstrapRejectsAliasedTargets prevents valid flags from publishing YAML
 // over a key, certificate, database, or another service's configuration.
 func TestBootstrapRejectsAliasedTargets(t *testing.T) {

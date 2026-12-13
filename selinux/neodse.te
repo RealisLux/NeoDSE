@@ -23,6 +23,7 @@ gen_require(`
     type unconfined_t;
 ')
 
+# systemd sets NoNewPrivileges before exec. Permit entry into each confined domain.
 allow init_t neodse_server_t:process2 nnp_transition;
 allow init_t neodse_proxy_t:process2 nnp_transition;
 
@@ -36,9 +37,9 @@ type neodse_server_runtime_t;
 files_pid_file(neodse_server_runtime_t)
 
 allow neodse_server_t self:tcp_socket create_stream_socket_perms;
+# Both the agent WSS and management HTTPS listeners use http_port_t.
 allow neodse_server_t http_port_t:tcp_socket name_bind;
 corenet_tcp_bind_all_nodes(neodse_server_t)
-corenet_tcp_bind_all_unreserved_ports(neodse_server_t)
 corenet_tcp_connect_generic_port(neodse_server_t)
 allow neodse_server_t squid_port_t:tcp_socket name_connect;
 read_files_pattern(neodse_server_t, neodse_etc_t, neodse_etc_t)

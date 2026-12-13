@@ -299,8 +299,8 @@ that page recovers or is replaced.
 
 | Field | Value or behavior |
 | --- | --- |
-| `server.listen` | Private management listener, normally `127.0.0.1:8443`. |
-| `server.agent_listen` | IP and TCP port for direct device WebSockets, normally `0.0.0.0:9443`. |
+| `server.listen` | Private management listener, normally `127.0.0.1:9000`. |
+| `server.agent_listen` | IP and TCP port for direct device WebSockets, normally `0.0.0.0:8443`. |
 | `server.agent_url` | WSS origin advertised to installers. Include this hostname or IP in the agent listener certificate SAN. |
 | `server.content_proxy` | Fixed loopback upstream for authenticated content streams, default `127.0.0.1:3128`. Match `proxy.listen`. |
 | `server.content_limits.max_connections` | Concurrent WSS content streams for the fleet, 1–65536. Omitted or `0` selects 2048. |
@@ -325,7 +325,7 @@ With a shared issuing CA, give the API and agent endpoint distinct DNS names and
 
 The API, dashboard and Swagger UI share `server.listen` in
 `/etc/neodse/server.yaml`. Use a stable private IPv4 address already assigned to
-the controller. Replace these example values throughout: `192.168.50.10:8443`
+the controller. Replace these example values throughout: `192.168.50.10:9000`
 for the controller, `192.168.50.0/24` for management clients and `eth0` for the
 LAN interface.
 
@@ -334,7 +334,7 @@ LAN interface.
 
    ```yaml
    server:
-     listen: 192.168.50.10:8443
+     listen: 192.168.50.10:9000
    ```
 
    Use a literal private IPv4 address and an explicit port. Wildcard addresses
@@ -375,26 +375,26 @@ LAN interface.
 
    ```bash
    sudo systemctl status neodse-server neodse-proxy --no-pager
-   sudo ss -ltnp 'sport = :8443'
-   curl --fail --cacert /etc/neodse/server.crt https://127.0.0.1:8443/healthz
+   sudo ss -ltnp 'sport = :9000'
+   curl --fail --cacert /etc/neodse/server.crt https://127.0.0.1:9000/healthz
    ```
 
    From a LAN workstation with a securely obtained public certificate:
 
    ```bash
-   curl --fail --cacert ./neodse-server.crt https://192.168.50.10:8443/healthz
+   curl --fail --cacert ./neodse-server.crt https://192.168.50.10:9000/healthz
    ```
 
-   Open `https://192.168.50.10:8443/` for the dashboard or
-   `https://192.168.50.10:8443/docs/` for Swagger. Authenticate with a scoped
+   Open `https://192.168.50.10:9000/` for the dashboard or
+   `https://192.168.50.10:9000/docs/` for Swagger. Authenticate with a scoped
    service-account token. `/healthz` confirms liveness; use authenticated
    `/api/v1/system/status` to confirm readiness.
 
 The server retains its loopback listener on the same port. Leave
-`proxy.backend_url: https://127.0.0.1:8443` unchanged when changing only the address.
+`proxy.backend_url: https://127.0.0.1:9000` unchanged when changing only the address.
 If you change the port, update the proxy's loopback port, firewall rules and API URLs.
 
-To remove LAN access, restore `server.listen: 127.0.0.1:8443`, restart the server,
+To remove LAN access, restore `server.listen: 127.0.0.1:9000`, restart the server,
 run `sudo neodse-server unlock` if the database is encrypted, and follow
 [Remove LAN API access](FIREWALL.md#remove-lan-api-access) to remove the
 associated firewall rule.
@@ -404,7 +404,7 @@ associated firewall rule.
 | Field | Value or behavior |
 | --- | --- |
 | `proxy.listen` | Loopback IPv4 address and TCP port, default `127.0.0.1:3128`. |
-| `proxy.backend_url` | Required HTTPS controller URL. Port defaults to 443; an explicit port must be 1–65535. |
+| `proxy.backend_url` | Required HTTPS controller URL. Bootstrap sets `https://127.0.0.1:9000`. Omitting the port selects 443. |
 | `proxy.internal_psk` | Required 64-character hexadecimal key matching `server.proxy_internal_psk`. |
 | `proxy.tls_ca` | Optional absolute normalized CA certificate path, added to system trust. Keep the generated value for the bootstrap certificate. |
 | `proxy.authorized_networks` | Destination IPv4 CIDRs; an empty or omitted list denies every destination. Bootstrap leaves it empty. |
@@ -509,6 +509,17 @@ Restarting the agent interrupts its connection and transient operations. UI appe
 changes instead require a `neodse-ui` restart.
 
 ## Enterprise Linux
+
+The controller can bind TCP ports labeled `http_port_t`. Enterprise Linux 9
+and 10 already assign this type to the agent WSS port (8443) and the
+management HTTPS port (9000). The local content proxy uses `squid_port_t`
+on TCP 3128. The defaults require no local port mappings.
+
+For a custom controller listener, choose an unused, unprivileged port from
+`sudo semanage port -l | grep '^http_port_t '`. Keep the agent and management
+ports distinct. If a port belongs to another service, preserve its label and
+choose a different port. Update the advertised agent URL or the proxy backend
+as appropriate, along with the [firewall rules](FIREWALL.md).
 
 The SELinux policy labels the packaged paths. Files copied into `/etc/neodse`,
 such as a certificate from your CA, inherit the right label; after moving files

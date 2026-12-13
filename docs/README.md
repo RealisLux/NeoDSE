@@ -28,7 +28,7 @@ dashboard or API to manage the displays assigned to them.
 <details>
 <summary><strong>Publish content, schedule screen power or send an alert</strong></summary>
 
-Open `https://127.0.0.1:8443/` on the controller and sign in with a scoped
+Open `https://127.0.0.1:9000/` on the controller and sign in with a scoped
 service-account token. From another workstation, use an [SSH tunnel](OPERATIONS.md#api-access)
 or [restricted LAN access](CONFIGURATION.md#lan-api-access).
 
@@ -104,7 +104,7 @@ For other symptoms, see [deployment troubleshooting](DEPLOYMENT.md#troubleshooti
 
 ## API reference
 
-Open Swagger UI at `https://127.0.0.1:8443/docs/` on an unlocked controller.
+Open Swagger UI at `https://127.0.0.1:9000/docs/` on an unlocked controller.
 For a shell session, use the [authenticated API helper](OPERATIONS.md#api-access).
 To browse endpoints before installation, see the [route map](ARCHITECTURE.md#api-routes)
 and [OpenAPI specification](../internal/swagger/openapi.yaml).

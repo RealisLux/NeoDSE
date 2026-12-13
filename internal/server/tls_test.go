@@ -349,7 +349,7 @@ func TestRenewalKeepsGeneratedCertificateAddresses(t *testing.T) {
 func listenerTestFiles(t *testing.T) (bootstrapOptions, bootstrapPlan) {
 	t.Helper()
 	options := bootstrapTestPaths(t)
-	options.endpoint = "wss://devices.example:9443"
+	options.endpoint = "wss://devices.example:8443"
 	plan, err := buildBootstrapPlan(options)
 	if err != nil {
 		t.Fatal(err)
@@ -434,7 +434,7 @@ func TestListenerTLSIdentities(t *testing.T) {
 func TestRenewSelectedListener(t *testing.T) {
 	options, plan := listenerTestFiles(t)
 	settings := plan.serverConfig.Server
-	settings.AgentURL = "wss://192.0.2.42:9443"
+	settings.AgentURL = "wss://192.0.2.42:8443"
 	write := func(path string, data []byte, mode os.FileMode, _, _ string) error {
 		return provisioning.AtomicWrite(path, data, mode)
 	}

@@ -31,7 +31,7 @@ pages to display.
 | Debian 13 or Ubuntu 26.04 | `amd64`, `arm64` | `amd64`, `arm64` |
 | Enterprise Linux 9 or 10 | `amd64` | — |
 
-Expose the agent WSS listener (default TCP 9443) to display networks. Keep the API on
+Expose the agent WSS listener (default TCP 8443) to display networks. Keep the API on
 loopback or a restricted management LAN and the content proxy on loopback. Review [network isolation](docs/FIREWALL.md#network-isolation)
 and the [security model](SECURITY.md#security-model) before deployment,
 especially for an Internet-facing controller.

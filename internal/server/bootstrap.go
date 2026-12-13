@@ -38,6 +38,9 @@ func bootstrapServer(ctx context.Context, args []string) (err error) {
 	if err != nil {
 		return err
 	}
+	if err := checkBootstrapTargets(options); err != nil {
+		return err
+	}
 	var key, keyslot []byte
 	if !options.plaintextDatabase {
 		key, keyslot, err = newDatabaseKeyslot(ctx)
@@ -126,14 +129,14 @@ type bootstrapPlan struct {
 	agentCertPEM, agentKeyPEM []byte
 }
 
-// parseBootstrapOptions validates privileged flags and refuses unsafe replacement targets.
+// parseBootstrapOptions validates privileged flags and derives the output paths.
 func parseBootstrapOptions(args []string) (bootstrapOptions, error) {
 	var options bootstrapOptions
 	f := flag.NewFlagSet("bootstrap", flag.ContinueOnError)
 	f.StringVar(&options.configPath, "config", config.DefaultServerPath, "controller configuration path")
 	f.StringVar(&options.proxyPath, "proxy-config", config.DefaultProxyPath, "proxy configuration path")
 	f.StringVar(&options.endpoint, "agent-url", "", "advertised wss://hostname:port")
-	f.StringVar(&options.agentListen, "agent-listen", "0.0.0.0:9443", "agent listener IP address and TCP port")
+	f.StringVar(&options.agentListen, "agent-listen", "0.0.0.0:8443", "agent listener IP address and TCP port")
 	f.StringVar(&options.adminName, "admin-name", "initial-admin", "initial administrator account")
 	encrypted := f.Bool("encrypt-database", false, "protect the database with a passphrase at startup")
 	if err := f.Parse(args); err != nil {
@@ -157,7 +160,7 @@ func parseBootstrapOptions(args []string) (bootstrapOptions, error) {
 	options.keyPath = filepath.Join(filepath.Dir(options.configPath), "server.key")
 	options.agentCertPath = filepath.Join(filepath.Dir(options.configPath), "agent-listener.crt")
 	options.agentKeyPath = filepath.Join(filepath.Dir(options.configPath), "agent-listener.key")
-	return options, checkBootstrapTargets(options)
+	return options, nil
 }
 
 // normalizeBootstrapOptions validates operator input before prompting or writing
@@ -283,7 +286,7 @@ func buildBootstrapPlan(options bootstrapOptions) (bootstrapPlan, error) {
 	var serverConfig config.Server
 	serverConfig.Server.AgentURL = options.endpoint
 	serverConfig.Server.AgentListen = options.agentListen
-	serverConfig.Server.Listen = "127.0.0.1:8443"
+	serverConfig.Server.Listen = "127.0.0.1:9000"
 	serverConfig.Server.TLSCert, serverConfig.Server.TLSKey = options.certPath, options.keyPath
 	serverConfig.Server.AgentTLSCert, serverConfig.Server.AgentTLSKey = options.agentCertPath, options.agentKeyPath
 	serverConfig.Server.ProxyInternalPSK = proxyPSK
@@ -294,7 +297,7 @@ func buildBootstrapPlan(options bootstrapOptions) (bootstrapPlan, error) {
 	var proxyConfig config.Proxy
 
 	proxyConfig.Proxy.Listen = "127.0.0.1:3128"
-	proxyConfig.Proxy.BackendURL = "https://127.0.0.1:8443"
+	proxyConfig.Proxy.BackendURL = "https://" + serverConfig.Server.Listen
 	proxyConfig.Proxy.InternalPSK = proxyPSK
 	proxyConfig.Proxy.TLSCA = options.certPath
 	proxyConfig.Proxy.MaxConnections = config.DefaultProxyConnections

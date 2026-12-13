@@ -213,7 +213,7 @@ func TestConfiguredProxyCapacityLimitsTunnels(t *testing.T) {
 func TestProxyServeStopsWithContext(t *testing.T) {
 	var loaded Config
 	loaded.Proxy.Listen = "127.0.0.1:0"
-	loaded.Proxy.BackendURL = "https://127.0.0.1:8443"
+	loaded.Proxy.BackendURL = "https://127.0.0.1:9000"
 	proxy := &Proxy{config: loaded}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()

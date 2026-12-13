@@ -10,8 +10,8 @@ Displays need outbound TCP to the controller agent listener plus deployment infr
 
 | Default endpoint | Access |
 | --- | --- |
-| TCP 9443 | Agent enrollment, control and content streams over WSS. Apply equivalent restrictions on IPv4 and IPv6 when enabled. |
-| TCP 8443 | Management API on loopback or a source-restricted management LAN. |
+| TCP 8443 | Agent enrollment, control and content streams over WSS. Apply equivalent restrictions on IPv4 and IPv6 when enabled. |
+| TCP 9000 | Management API on loopback or a source-restricted management LAN. |
 | 127.0.0.1 TCP 3128 | Content proxy reached locally by the controller. |
 
 Permit the controller proxy to reach approved content networks and DNS. Restrict display browser egress to the agent loopback relay. Site routing and firewall policy control unrelated host traffic.
@@ -37,7 +37,7 @@ LAN address:
 
 ```bash
 lan_zone=internal
-lan_api_rule='rule family="ipv4" source address="192.168.50.0/24" destination address="192.168.50.10" port port="8443" protocol="tcp" accept'
+lan_api_rule='rule family="ipv4" source address="192.168.50.0/24" destination address="192.168.50.10" port port="9000" protocol="tcp" accept'
 sudo firewall-cmd --permanent --zone="$lan_zone" --add-rich-rule="$lan_api_rule"
 sudo firewall-cmd --check-config
 sudo firewall-cmd --reload
@@ -59,12 +59,12 @@ Enforce the same restrictions with other firewall managers. Keep the raw content
 proxy on loopback.
 
 Run the [LAN verification steps](CONFIGURATION.md#lan-api-access) from an
-allowed workstation. Direct LAN access to `8443` must fail from outside the
+allowed workstation. Direct LAN access to `9000` must fail from outside the
 permitted network. Repeat the permitted-client check after a controller reboot.
 
 ## Remove LAN API access
 
-First restore `server.listen: 127.0.0.1:8443` and restart `neodse-server`.
+First restore `server.listen: 127.0.0.1:9000` and restart `neodse-server`.
 If the database is encrypted, run `sudo neodse-server unlock` as described in
 [LAN API configuration](CONFIGURATION.md#lan-api-access).
 Then remove the firewall rule, using the same zone and exact rule as when you
@@ -72,7 +72,7 @@ added it:
 
 ```bash
 lan_zone=internal
-lan_api_rule='rule family="ipv4" source address="192.168.50.0/24" destination address="192.168.50.10" port port="8443" protocol="tcp" accept'
+lan_api_rule='rule family="ipv4" source address="192.168.50.0/24" destination address="192.168.50.10" port port="9000" protocol="tcp" accept'
 sudo firewall-cmd --permanent --zone="$lan_zone" --remove-rich-rule="$lan_api_rule"
 sudo firewall-cmd --check-config
 sudo firewall-cmd --reload
