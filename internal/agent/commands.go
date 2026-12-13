@@ -210,7 +210,7 @@ func (a *Agent) handleCommand(message protocol.Command) error {
 	// controller connection failed before we could write the acceptance.
 	switch message.Command.Payload().(type) {
 	case instruction.RebootCommand, instruction.ShutdownCommand:
-		if err := a.publishCommandReceiptWithResult(message.EventID, "accepted", operation, "", "", ""); err != nil {
+		if err := a.sendCommandReceipt(message.EventID, "accepted", operation, "", "", ""); err != nil {
 			return fmt.Errorf("send power request acceptance: %w", err)
 		}
 		if message.Command.Type() == instruction.CommandReboot {

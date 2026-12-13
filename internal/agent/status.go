@@ -145,9 +145,15 @@ func (a *Agent) publishCommandReceipt(eventID, status, operation, errorMessage s
 	a.publishCommandReceiptWithResult(eventID, status, operation, errorMessage, "", "")
 }
 
-// publishCommandReceiptWithResult includes bounded diagnostics and a normalized
-// result where a command provides one, such as display power or audio volume.
-func (a *Agent) publishCommandReceiptWithResult(eventID, status, operation, errorMessage, details, value string) error {
+// publishCommandReceiptWithResult reports delivery failures without changing the command outcome.
+func (a *Agent) publishCommandReceiptWithResult(eventID, status, operation, errorMessage, details, value string) {
+	if err := a.sendCommandReceipt(eventID, status, operation, errorMessage, details, value); err != nil {
+		a.verbosef("! Command receipt failed event_id=%s status=%s operation=%s error=%v", eventID, status, operation, err)
+	}
+}
+
+// sendCommandReceipt returns delivery errors so power actions can require acceptance.
+func (a *Agent) sendCommandReceipt(eventID, status, operation, errorMessage, details, value string) error {
 	a.sessionMu.Lock()
 	defer a.sessionMu.Unlock()
 	if a.sessionID == "" {
