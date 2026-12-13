@@ -10,7 +10,7 @@ For an overview, read the [README](../README.md).
 
 ## Prerequisites
 
-Install **Go 1.27.4** from [Go downloads](https://go.dev/dl/) and verify the archive
+Install **Go 1.27.5** from [Go downloads](https://go.dev/dl/) and verify the archive
 checksum. Put its `bin` directory first on `PATH`, then check both `go version`
 and `GOTOOLCHAIN=local go version`. Make and CI disable automatic toolchain
 switching: a plain `go version` can report a downloaded toolchain even when the
@@ -388,7 +388,7 @@ Install the reviewed stable Go release and confirm `GOTOOLCHAIN=local go version
 Set that version in the runtime module:
 
 ```bash
-version=1.27.4 # replace with the reviewed release
+version=1.27.5 # replace with the reviewed release
 go mod edit -go="${version}"
 ```
 
