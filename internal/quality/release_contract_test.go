@@ -131,9 +131,10 @@ func TestReleaseWorkflowAssetNames(t *testing.T) {
 	}
 }
 
-// TestClientRequiresWebKitRuntime checks that the client uses the distribution's runtime package.
-func TestClientRequiresWebKitRuntime(t *testing.T) {
-	source, err := os.ReadFile(filepath.Join(repositoryRoot(t), "packaging", "nfpm-client.yaml"))
+// TestClientRendererDependencies keeps the renderer's build and runtime requirements aligned.
+func TestClientRendererDependencies(t *testing.T) {
+	root := repositoryRoot(t)
+	source, err := os.ReadFile(filepath.Join(root, "packaging", "nfpm-client.yaml"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -141,10 +142,13 @@ func TestClientRequiresWebKitRuntime(t *testing.T) {
 	if err := yaml.Unmarshal(source, &manifest); err != nil {
 		t.Fatal(err)
 	}
-	if slices.Contains(manifest.Depends, "libwebkitgtk-6.0-4") {
-		return
+	if !slices.Contains(manifest.Depends, "libwebkitgtk-6.0-4") {
+		t.Errorf("client must require the distribution WebKitGTK runtime without a version floor: %v", manifest.Depends)
 	}
-	t.Fatalf("client must require the distribution WebKitGTK runtime without a version floor: %v", manifest.Depends)
+	requireFileText(t, root, "Makefile", "json-glib-1.0 >= 1.10")
+	if !slices.Contains(manifest.Depends, "libjson-glib-1.0-0 (>= 1.10)") {
+		t.Errorf("client must require JSON-GLib 1.10 or newer for strict parsing: %v", manifest.Depends)
+	}
 }
 
 // TestCodeQLBuildsEveryGoCommand prevents partial manual extraction from silently
