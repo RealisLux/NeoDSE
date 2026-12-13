@@ -6,13 +6,11 @@
 package agent
 
 import (
-	"context"
 	"crypto/rand"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"strconv"
 	"time"
 
@@ -204,7 +202,22 @@ func (a *Agent) handleCommand(message protocol.Command) error {
 	}
 	a.rememberEvent(message.EventID)
 	a.publishCommandReceipt(message.EventID, "received", operation, "")
-	if message.Command.Type() == instruction.CommandRestart {
+	if systemActionDisabled("/etc/neodse", message.Command.Type()) {
+		a.publishCommandReceipt(message.EventID, "failed", operation, "action disabled by local policy")
+		return nil
+	}
+	// Power actions end the session. Do not claim completion or exit if the
+	// controller connection failed before we could write the acceptance.
+	switch message.Command.Payload().(type) {
+	case instruction.RebootCommand, instruction.ShutdownCommand:
+		if err := a.publishCommandReceiptWithResult(message.EventID, "accepted", operation, "", "", ""); err != nil {
+			return fmt.Errorf("send power request acceptance: %w", err)
+		}
+		if message.Command.Type() == instruction.CommandReboot {
+			return exitReboot
+		}
+		return exitPowerOff
+	case instruction.RestartCommand:
 		// Keep the control session open while the UI socket is replaced. The
 		// heartbeat may reconcile only after the final receipt has been sent.
 		a.rendererReconcileMu.Lock()
@@ -223,6 +236,17 @@ func (a *Agent) handleCommand(message protocol.Command) error {
 	}
 	a.publishCommandReceiptWithResult(message.EventID, "completed", operation, "", result.details, result.value)
 	return nil
+}
+
+// systemActionDisabled honors root-managed opt-outs and fails closed on lookup errors.
+func systemActionDisabled(directory string, action instruction.CommandType) bool {
+	switch action {
+	case instruction.CommandRestart, instruction.CommandReboot, instruction.CommandShutdown:
+		_, err := os.Lstat(directory + "/disable-" + string(action))
+		return !os.IsNotExist(err)
+	default:
+		return false
+	}
 }
 
 // rememberEvent updates only volatile status information reported to the controller.
@@ -301,45 +325,13 @@ func (a *Agent) executeCommand(command instruction.Command) (commandResult, erro
 	case instruction.RestartCommand:
 		restartUI := a.restartUI
 		if restartUI == nil {
-			restartUI = restartRendererService
+			restartUI = a.restartRendererService
 		}
 		if err := restartUI(); err != nil {
 			return commandResult{}, fmt.Errorf("restart UI service: %w", err)
 		}
 		return commandResult{}, nil
-	case instruction.ShutdownCommand:
-		return commandResult{}, runSystemCommand(instruction.CommandShutdown)
-	case instruction.RebootCommand:
-		return commandResult{}, runSystemCommand(instruction.CommandReboot)
 	default:
 		return commandResult{}, fmt.Errorf("unknown command payload %T", payload)
 	}
-}
-
-// restartRendererService restarts the GTK process while the agent remains connected.
-func restartRendererService() error {
-	return runFixedSystemctl("restart", "neodse-ui.service")
-}
-
-// runFixedSystemctl executes only argument lists selected by in-process callers.
-func runFixedSystemctl(arguments ...string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	args := append([]string{"/usr/bin/systemctl"}, arguments...)
-	// #nosec G204 -- EXC-AGENT-SYSTEM-COMMAND: callers select only fixed argument lists.
-	return exec.CommandContext(ctx, "/usr/bin/sudo", args...).Run()
-}
-
-// runSystemCommand permits only fixed host power operations through the fixed sudo path.
-func runSystemCommand(action instruction.CommandType) error {
-	var arguments []string
-	switch action {
-	case instruction.CommandShutdown:
-		arguments = []string{"poweroff"}
-	case instruction.CommandReboot:
-		arguments = []string{"reboot"}
-	default:
-		return errors.New("system command is not permitted")
-	}
-	return runFixedSystemctl(arguments...)
 }

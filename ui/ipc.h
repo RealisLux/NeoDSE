@@ -17,6 +17,7 @@
 typedef enum
 {
     IPC_ACCEPTED,
+    IPC_RESTART,
     IPC_INVALID_COMMAND,
     IPC_NOT_APPLIED,
     IPC_INVALID_FRAME
@@ -30,7 +31,7 @@ void ipc_cancel_pending(void);
 ssize_t ipc_receive_message(int client, char* buffer, size_t capacity);
 
 /* Starts the authenticated Unix-domain IPC listener. */
-gboolean ipc_start(void);
+gboolean ipc_start(GMainLoop* main_loop);
 
 /* Rechecks queued playlist work after the renderer proxy state changes. */
 void ipc_proxy_state_changed(void);

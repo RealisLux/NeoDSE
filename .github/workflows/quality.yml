@@ -159,6 +159,7 @@ jobs:
           sudo install -D -m 0755 scripts/neodse-weston-config.sh /usr/lib/neodse/neodse-weston-config
           sudo install -D -m 0755 scripts/neodse-drm-connected.sh /usr/lib/neodse/neodse-drm-connected
           sudo install -D -m 0755 scripts/neodse-session-environment.sh /usr/lib/neodse/neodse-session-environment
+          sudo install -D -m 0755 scripts/neodse-power-action.sh /usr/lib/neodse/neodse-power-action
           systemd-analyze --recursive-errors=yes verify systemd/*.service
           make verify-native-sanitize CC=${{ matrix.compiler }} BUILD_DIR=build/sanitized
       - name: Analyze C sources

@@ -29,13 +29,6 @@ Controller bootstrap creates a missing configuration directory with mode `0711` 
 - Rationale: the Linux CEC userspace ABI requires pointers to fixed-layout values. NeoDSE passes only its own bounded `cec_caps`, `cec_log_addrs`, `cec_msg`, and `uint16` storage to fixed CEC ioctl numbers; no request-controlled pointer or size is used.
 - Regression evidence: `TestLinuxABILayout` verifies every ABI structure size and ioctl number on supported architectures; protocol tests inspect the exact bounded messages.
 
-### EXC-AGENT-SYSTEM-COMMAND
-
-- Rule: gosec `G204`
-- Scope: `internal/agent/commands.go`, `runFixedSystemctl`
-- Rationale: the process is the fixed `/usr/bin/sudo`; a closed switch selects one of two fixed `systemctl` host-power argument lists, and UI restart uses a fixed service name. No request value reaches the executable or arguments.
-- Regression evidence: `TestRunSystemCommandRejectsArbitraryInput`; exact sudoers commands are checked during package validation.
-
 ### EXC-AGENT-AUDIO-COMMAND
 
 - Rule: gosec `G204`

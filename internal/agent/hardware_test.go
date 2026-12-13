@@ -190,8 +190,8 @@ func TestCECPowerDiagnostics(t *testing.T) {
 
 // TestHardwareHelpersRejectUnknownCommandsBeforeExecution verifies hardware helpers reject unknown commands before execution.
 func TestHardwareHelpersRejectUnknownCommandsBeforeExecution(t *testing.T) {
-	if err := runSystemCommand("status"); err == nil {
-		t.Fatal("arbitrary system command was accepted")
+	if err := (&Agent{}).playSound("status"); err == nil {
+		t.Fatal("arbitrary sound profile was accepted")
 	}
 }
 

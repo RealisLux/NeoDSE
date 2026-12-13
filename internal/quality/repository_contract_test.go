@@ -6,6 +6,7 @@
 package quality
 
 import (
+	"archive/tar"
 	"bytes"
 	"io/fs"
 	"os"
@@ -610,7 +611,6 @@ func TestClientPostinstallRestartsRunningAgent(t *testing.T) {
 	for _, scenario := range []string{"running", "stopped", "restart-fails", "tls-setup-fails"} {
 		t.Run(scenario, func(t *testing.T) {
 			command := exec.Command("bash", "-c", `
-visudo() { return 0; }
 install() { return 0; }
 systemd-tmpfiles() { return 0; }
 systemctl() {
@@ -721,7 +721,7 @@ func TestRPMStagingExtractsBuiltPackage(t *testing.T) {
 }
 
 // TestClientFilesArePackagedAsConfiguration checks the real DEB metadata that
-// preserves operator settings and local privilege restrictions during upgrades.
+// preserves operator settings during upgrades.
 func TestClientFilesArePackagedAsConfiguration(t *testing.T) {
 	if _, err := exec.LookPath("dpkg-deb"); err != nil {
 		t.Skip("dpkg-deb is required for client configuration checks")
@@ -736,17 +736,21 @@ func TestClientFilesArePackagedAsConfiguration(t *testing.T) {
 		t.Fatal(err)
 	}
 	var manifest struct {
+		Depends  []string         `yaml:"depends"`
 		Contents []map[string]any `yaml:"contents"`
 	}
 	if err := yaml.Unmarshal(source, &manifest); err != nil {
 		t.Fatal(err)
 	}
+	if slices.Contains(manifest.Depends, "sudo") || bytes.Contains(source, []byte("/etc/sudoers.d/")) {
+		t.Fatal("client must not depend on sudo or install a sudoers grant")
+	}
 	for _, settings := range []struct {
 		path string
 		mode os.FileMode
 	}{
-		{"/etc/sudoers.d/neodse-agent", 0o440},
 		{"/etc/neodse/display.env", 0o600},
+		{"/usr/lib/neodse/neodse-power-action", 0o755},
 	} {
 		t.Run(settings.path, func(t *testing.T) {
 			var entry map[string]any
@@ -756,7 +760,7 @@ func TestClientFilesArePackagedAsConfiguration(t *testing.T) {
 				}
 			}
 			if entry == nil {
-				t.Fatalf("client package has no configuration at %s", settings.path)
+				t.Fatalf("client package has no file at %s", settings.path)
 			}
 			entry["src"] = filepath.Join(root, entry["src"].(string))
 			fixture := map[string]any{
@@ -782,16 +786,34 @@ func TestClientFilesArePackagedAsConfiguration(t *testing.T) {
 				t.Fatalf("extract configuration metadata: %v\n%s", err, output)
 			}
 			conffiles, err := os.ReadFile(filepath.Join(control, "conffiles"))
-			if err != nil || strings.TrimSpace(string(conffiles)) != settings.path {
-				t.Fatalf("configuration must be preserved on upgrade: %q, %v", conffiles, err)
+			if settings.path == "/etc/neodse/display.env" {
+				if err != nil || strings.TrimSpace(string(conffiles)) != settings.path {
+					t.Fatalf("configuration must be preserved on upgrade: %q, %v", conffiles, err)
+				}
+			} else {
+				if (err != nil && !os.IsNotExist(err)) || len(bytes.TrimSpace(conffiles)) != 0 {
+					t.Fatalf("power hook must be a package executable: %q, %v", conffiles, err)
+				}
 			}
-			payload := filepath.Join(dir, "payload")
-			if output, err := exec.Command("dpkg-deb", "--extract", pkg, payload).CombinedOutput(); err != nil {
-				t.Fatalf("extract configuration payload: %v\n%s", err, output)
+			// Inspect the archive directly. Unprivileged extraction changes
+			// ownership and may inherit a restrictive ACL from the test directory.
+			payload, err := exec.Command("dpkg-deb", "--fsys-tarfile", pkg).Output()
+			if err != nil {
+				t.Fatal(err)
 			}
-			info, err := os.Stat(filepath.Join(payload, settings.path))
-			if err != nil || info.Mode().Perm() != settings.mode {
-				t.Fatalf("configuration must have mode %04o: %v, %v", settings.mode, info, err)
+			archive := tar.NewReader(bytes.NewReader(payload))
+			for {
+				header, err := archive.Next()
+				if err != nil {
+					t.Fatalf("locate packaged %s: %v", settings.path, err)
+				}
+				if filepath.Clean("/"+header.Name) != settings.path {
+					continue
+				}
+				if header.Typeflag != tar.TypeReg || header.Uid != 0 || header.Gid != 0 || header.Mode != int64(settings.mode) {
+					t.Fatalf("want root:root mode %04o for %s, got %+v", settings.mode, settings.path, header)
+				}
+				break
 			}
 		})
 	}

@@ -12,12 +12,51 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"os"
 	"time"
 
 	"github.com/RealisLux/NeoDSE/internal/strictjson"
 )
 
 const uiCommandResponseTimeout = 20 * time.Second
+
+// restartRendererService waits for the replacement before the controller
+// sends content again. The UI unit waits 15 seconds before starting a new UI.
+func (a *Agent) restartRendererService() error {
+	previous, err := os.Stat(a.config.Agent.UISocket)
+	if err != nil {
+		return err
+	}
+	if err := a.sendUICommand(uiCommandRequest{Command: "restart"}); err != nil {
+		return err
+	}
+	parent := a.ctx
+	if parent == nil {
+		parent = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(parent, 30*time.Second)
+	defer cancel()
+	ticker := time.NewTicker(200 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("wait for replacement renderer: %w", ctx.Err())
+		case <-ticker.C:
+			current, err := os.Stat(a.config.Agent.UISocket)
+			if err != nil {
+				if os.IsNotExist(err) {
+					continue
+				}
+				return err
+			}
+			// The renderer enables group access only after listen succeeds.
+			if current.Mode()&os.ModeSocket != 0 && current.Mode().Perm()&0o020 != 0 && !sameRendererSocket(previous, current) {
+				return nil
+			}
+		}
+	}
+}
 
 // sendUICommand sends one typed UI request and requires an affirmative response.
 func (a *Agent) sendUICommand(payload any) error {

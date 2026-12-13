@@ -137,8 +137,8 @@ paths:
       description: >-
         Runs a host or renderer action on the selected agent. Requires `system_operator` and an
         online, authenticated agent within the account's scope. `restart` restarts the GTK UI
-        service while the agent remains connected; `reboot` and `shutdown` affect the Linux
-        host.
+        service while the agent remains connected. For `reboot` and `shutdown`, the final
+        `accepted` receipt confirms the request. Verify the Linux host transition separately.
       parameters:
         - { $ref: '#/components/parameters/AgentID' }
         - name: operation
@@ -383,8 +383,8 @@ paths:
       summary: Run a system operation on all agents
       description: >-
         Runs host or renderer actions across agents in the account's scope. Requires
-        `system_operator`. `restart` restarts each GTK UI service; `reboot` and `shutdown`
-        affect each Linux host.
+        `system_operator`. `restart` restarts each GTK UI service. For `reboot` and
+        `shutdown`, each agent reports `accepted` before requesting the Linux host transition.
       parameters:
         - name: operation
           in: path

@@ -12,7 +12,6 @@ install -D -m 0644 -o root -g root \
 
 /usr/lib/neodse/neodse-vnc-tls
 
-visudo -cf /etc/sudoers.d/neodse-agent
 if command -v systemd-tmpfiles >/dev/null 2>&1; then
     systemd-tmpfiles --create /usr/lib/tmpfiles.d/neodse.conf
 fi

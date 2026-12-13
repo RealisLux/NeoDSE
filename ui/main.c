@@ -44,7 +44,7 @@ int main(int argc, char** argv)
     gtk_init();
     g_autoptr(GMainLoop) main_loop = g_main_loop_new(NULL, FALSE);
     webview_init(main_loop);
-    if (!ipc_start())
+    if (!ipc_start(main_loop))
     {
         fprintf(stderr, "neodse-ui: IPC initialization failed\n");
         webview_destroy();

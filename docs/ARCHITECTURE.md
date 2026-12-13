@@ -109,6 +109,15 @@ Receipt history retains the first diagnostic for each lifecycle status, at most
 six receipts per event target. Repeated authenticated receipts advance the
 session sequence without repeating status updates or restart reconciliation.
 
+The agent runs with `NoNewPrivileges=true` and an empty capability bounding set.
+A renderer restart uses peer-authenticated IPC and the UI unit's `Restart=always`.
+Host power requests end the agent process after a signed acceptance. Only systemd
+runs the root-owned `neodse-power-action` stop hook with elevated privileges.
+The hook checks the service result and main process exit type before mapping
+status 80 to reboot and 81 to power-off. Other exits and signals do nothing.
+A compromised agent can still request either enabled host action by exiting
+with that status. The hook independently checks [local power restrictions](OPERATIONS.md#restrict-host-power-actions).
+
 ## Serial peripheral protocol
 
 Serial actions use the commands below, terminated by CRLF. A compatible peripheral
@@ -235,7 +244,6 @@ For individual files, including nested assets and vendored files, run
 | `pam/` | Weston remote-access PAM service configuration |
 | `scripts/` | Build/release validators, package lifecycle hooks, display runtime helpers and demo rendering |
 | `selinux/` | Enterprise Linux server policy and file contexts |
-| `sudoers/` | Narrow agent hardware and system-action privileges |
 | `systemd/` | Server, proxy, agent, renderer and Weston service units |
 | `udev/` | Display hotplug rule that starts the compositor when a monitor is connected after boot |
 | `ui/` | C renderer, browser policy, Unix IPC, overlays and native tests |

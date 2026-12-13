@@ -460,7 +460,8 @@ string. Do not remove or weaken a guard just to make the check pass.
   `persistAuthorization: false` and CSP/header tests.
 - **Packages:** keep client runtime state in the documented volatile `/run`
   directories and server state under `/var/lib/neodse`. Keep upgrades/removals
-  safe and sudoers narrow. Compile each EL policy on its target and inspect
+  safe and the privileged stop hook limited to fixed power actions.
+  Compile each EL policy on its target and inspect
   actual service sandboxes and SELinux denials.
 
 ## Security review

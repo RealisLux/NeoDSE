@@ -352,22 +352,38 @@ explicitly. Compare local overrides with the packaged units.
 
 ## Restrict host power actions
 
-The client grants only these privileged actions in `/etc/sudoers.d/neodse-agent`:
+On each display, the packaged agent accepts three authenticated system actions
+from a scoped `system_operator` or administrator. To disable an action locally,
+create the corresponding empty root-owned file. Changes take effect on the next
+request, without a service restart. Remove only the files for actions you want
+to re-enable.
 
-```sudoers
-neodse-agent ALL=(root) NOPASSWD: /usr/bin/systemctl reboot
-neodse-agent ALL=(root) NOPASSWD: /usr/bin/systemctl poweroff
-neodse-agent ALL=(root) NOPASSWD: /usr/bin/systemctl restart neodse-ui.service
+| Action | Local opt-out | Expected outcome |
+| --- | --- | --- |
+| `restart` | `/etc/neodse/disable-restart` | Restart the GTK renderer and restore content |
+| `reboot` | `/etc/neodse/disable-reboot` | Request a Linux host reboot |
+| `shutdown` | `/etc/neodse/disable-shutdown` | Request Linux host power-off |
+
+To allow renderer recovery while blocking both host power actions, run
+
+```bash
+sudo touch /etc/neodse/disable-reboot /etc/neodse/disable-shutdown
 ```
 
-Remove unwanted rules with `sudo visudo -f /etc/sudoers.d/neodse-agent`. Keep the
-file, even if only a comment remains: package installation validates it. If sudo
-denies an API-authorized action, the agent reports failure.
+A locally disabled action returns a `failed` receipt. HDMI-CEC screen power
+and weekly screen schedules are independent of host power.
 
-`restart` restarts the renderer; the agent stays connected to report the outcome,
-and the controller reapplies content afterward. HDMI-CEC screen power is separate
-from host power. Preserve local restrictions during package-manager prompts and
-review upstream rule changes.
+For `restart`, the renderer acknowledges the request over its Unix socket and
+exits. Systemd waits 15 seconds before relaunching it. The agent stays connected
+and waits up to 30 seconds after acknowledgement for a replacement socket before
+reporting the outcome. The controller then reapplies content. A missing or frozen
+UI may require an administrator to run `sudo systemctl restart neodse-ui.service`
+on the display.
+
+For `reboot` and `shutdown`, the final receipt is `accepted`. The agent exits
+before systemd runs the power hook. Verify the host state separately. If the
+request fails, systemd restarts the agent. Inspect `journalctl -u neodse-agent`
+on the display for the exit status and any hook errors.
 
 ## Unlocking the controller
 
@@ -470,7 +486,7 @@ dashboard afterward.
 1. Read release notes and [verify packages](DEPLOYMENT.md#packages). Keep the
    previous verified packages and record versions, checksums and host details.
 2. Record configuration, systemd overrides, firewall/trust/SELinux settings,
-   restricted sudoers rules, service-account UID/GID mappings and intentionally
+   local action restrictions, service-account UID/GID mappings and intentionally
    stopped/disabled services.
 3. Stop `neodse-agent` on every display before changing the controller. Existing
    pages may lose proxy access during the window.
@@ -507,7 +523,7 @@ dashboard afterward.
    Weston/UI, clearing volatile state, and uses `try-restart` for the agent:
    a running agent adopts the new binary; one stopped for maintenance stays stopped.
    Packages enable services, so reapply intentional disabled states afterward.
-   Retain local sudoers restrictions and review upstream changes.
+   Review [local action restrictions](#restrict-host-power-actions) before testing.
 4. Start the canary with `sudo systemctl start neodse-agent`. Check its version,
    authenticated heartbeat, content, proxy access and configured hardware. Restart
    the renderer to verify content recovery and ephemeral browser state.

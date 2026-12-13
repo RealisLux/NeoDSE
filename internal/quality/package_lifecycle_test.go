@@ -595,3 +595,60 @@ func TestSBOMChecksPrivateHelper(t *testing.T) {
 		}
 	}
 }
+
+// TestAgentPowerHook exercises the installed dispatch logic with an inert
+// systemctl stand-in and a temporary policy directory.
+func TestAgentPowerHook(t *testing.T) {
+	root := repositoryRoot(t)
+	for _, line := range []string{"User=neodse-agent", "NoNewPrivileges=true", "CapabilityBoundingSet=", "Restart=always", "ExecStopPost=+/usr/lib/neodse/neodse-power-action"} {
+		requireFileText(t, root, "systemd/neodse-agent.service", "\n"+line+"\n")
+	}
+	requireFileText(t, root, "systemd/neodse-ui.service", "\nRestart=always\n")
+	source, err := os.ReadFile(filepath.Join(root, "scripts/neodse-power-action.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	script := strings.NewReplacer("/usr/bin/systemctl", "/bin/echo", "/etc/neodse", dir).Replace(string(source))
+	if strings.Contains(script, "systemctl") {
+		t.Fatal("unexpected systemctl invocation")
+	}
+	for _, tc := range []struct{ result, code, status, want string }{
+		{"", "", "", ""},
+		{"success", "exited", "0", ""},
+		{"exit-code", "exited", "1", ""},
+		{"exit-code", "exited", "2", ""},
+		{"exit-code", "exited", "82", ""},
+		{"signal", "killed", "TERM", ""},
+		{"signal", "killed", "KILL", ""},
+		{"timeout", "exited", "80", ""},
+		{"exit-code", "killed", "81", ""},
+		{"exit-code", "exited", "80; reboot", ""},
+		{"exit-code", "exited", "80", "--no-block reboot"},
+		{"exit-code", "exited", "81", "--no-block poweroff"},
+	} {
+		for _, disabled := range []string{"", "reboot", "shutdown"} {
+			if disabled != "" {
+				marker := filepath.Join(dir, "disable-"+disabled)
+				if err := os.WriteFile(marker, nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			cmd := exec.Command("/bin/sh", "-c", script)
+			cmd.Env = []string{"SERVICE_RESULT=" + tc.result, "EXIT_CODE=" + tc.code, "EXIT_STATUS=" + tc.status}
+			out, err := cmd.CombinedOutput()
+			want := tc.want
+			if disabled == "reboot" && tc.status == "80" || disabled == "shutdown" && tc.status == "81" {
+				want = ""
+			}
+			if err != nil || strings.TrimSpace(string(out)) != want {
+				t.Fatalf("hook %+v disabled=%s: got %q, %v, want %q", tc, disabled, out, err, want)
+			}
+			if disabled != "" {
+				if err := os.Remove(filepath.Join(dir, "disable-"+disabled)); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+	}
+}

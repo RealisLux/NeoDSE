@@ -358,16 +358,6 @@ func TestInvalidTransportFrameEndsSession(t *testing.T) {
 	}
 }
 
-// TestRunSystemCommandRejectsArbitraryInput verifies run system command rejects arbitrary input.
-func TestRunSystemCommandRejectsArbitraryInput(t *testing.T) {
-	if err := runSystemCommand("restart; reboot"); err == nil {
-		t.Fatal("arbitrary system command was accepted")
-	}
-	if err := runSystemCommand(instruction.CommandRestart); err == nil {
-		t.Fatal("agent restart was delegated to a system command")
-	}
-}
-
 // TestRestartKeepsAgentRunning verifies the UI restarts without ending the receipt session.
 func TestRestartKeepsAgentRunning(t *testing.T) {
 	agent, key := newSessionAgent(t)
@@ -687,5 +677,41 @@ func TestDesiredStateWaitsForStartedReconnectReload(t *testing.T) {
 	case <-applied:
 	default:
 		t.Fatal("new content was not applied")
+	}
+}
+
+// TestSystemActionOptOut checks that local restrictions apply independently.
+func TestSystemActionOptOut(t *testing.T) {
+	dir := t.TempDir()
+	for _, action := range []instruction.CommandType{instruction.CommandRestart, instruction.CommandReboot, instruction.CommandShutdown} {
+		if systemActionDisabled(dir, action) {
+			t.Fatalf("%s disabled without a local opt-out", action)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "disable-"+string(action)), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if !systemActionDisabled(dir, action) {
+			t.Fatalf("ignored local restriction on %s", action)
+		}
+	}
+}
+
+// TestPowerRequiresDelivery ensures a lost control connection cannot trigger
+// the stop hook when the final acceptance cannot be written.
+func TestPowerRequiresDelivery(t *testing.T) {
+	agent, key := newSessionAgent(t)
+	now := time.Now().UTC()
+	message := protocol.Command{
+		Protocol: protocol.Version, SessionID: "session-1", Sequence: 1, EventID: "power",
+		AgentID: agent.config.Agent.ID, Timestamp: now.Format(time.RFC3339Nano),
+		ExpiresAt: now.Add(time.Minute).Format(time.RFC3339Nano),
+		Command:   instruction.NewCommand(instruction.RebootCommand{}),
+	}
+	if err := agent.handleCommand(message); err == nil || err == exitReboot || err == exitPowerOff {
+		t.Fatalf("unsigned command returned %v", err)
+	}
+	message.Signature, _ = protocol.SignCommand(message, key)
+	if err := agent.handleCommand(message); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("power request without a receipt connection returned %v", err)
 	}
 }

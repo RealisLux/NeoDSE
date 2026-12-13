@@ -20,6 +20,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/RealisLux/NeoDSE/internal/cli"
 	"github.com/RealisLux/NeoDSE/internal/config"
 	"github.com/RealisLux/NeoDSE/internal/device"
 	"github.com/RealisLux/NeoDSE/internal/identity"
@@ -31,6 +32,10 @@ import (
 )
 
 const (
+	// Only authenticated power requests may select these systemd stop-hook statuses.
+	exitReboot   cli.ExitStatus = 80
+	exitPowerOff cli.ExitStatus = 81
+
 	commandReplayWindow    = 5 * time.Minute
 	transportRetryMax      = 15 * time.Second
 	transportDialTimeout   = 10 * time.Second
@@ -93,6 +98,9 @@ func Run(ctx context.Context, args []string, buildVersion string) error {
 		started := time.Now()
 		progress := a.sessionProgress.Load()
 		if err := a.runSession(ctx); err != nil && ctx.Err() == nil {
+			if err == exitReboot || err == exitPowerOff {
+				return err
+			}
 			a.infof("! Transport disconnected: %v", err)
 		}
 		backoff = resetTransportBackoff(backoff, time.Since(started), a.sessionProgress.Load() != progress)
@@ -180,6 +188,11 @@ func (a *Agent) runSession(ctx context.Context) error {
 			handshakeTimer.Stop()
 		}
 		if err := a.handleTransportFrame(frame, hello, handshakeKey); err != nil {
+			if err == exitReboot || err == exitPowerOff {
+				// The signed acceptance was written. Finish the close handshake
+				// while the reader is still processing control frames.
+				_ = connection.ws.Close(websocket.StatusNormalClosure, "host power requested")
+			}
 			return err
 		}
 		if frame.Type != "welcome" {

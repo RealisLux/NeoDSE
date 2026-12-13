@@ -22,6 +22,7 @@
 #include <sys/un.h>
 #include <unistd.h>
 
+static GMainLoop* main_loop;
 static gint receive_started;
 static gint accept_calls;
 static char* fixture_socket_path;
@@ -157,12 +158,11 @@ ssize_t ipc_receive_message(int client, char* buffer, size_t capacity)
 /* The lifecycle test does not enqueue renderer work. */
 void ipc_cancel_pending(void) { }
 
-/* ipc_process_message is unreachable because the client sends no command. */
+/* Stand in for the separately tested strict JSON parser. */
 IpcResult ipc_process_message(const char* message, gboolean wait_for_application)
 {
-    (void)message;
-    (void)wait_for_application;
-    return IPC_INVALID_COMMAND;
+    g_assert_true(wait_for_application);
+    return message[0] == 'R' ? IPC_RESTART : IPC_INVALID_COMMAND;
 }
 
 /* prepare_fixture isolates the runtime directory and socket without starting the server. */
@@ -183,7 +183,7 @@ static void prepare_fixture(void)
 static const char* start_fixture(void)
 {
     prepare_fixture();
-    g_assert_true(ipc_start());
+    g_assert_true(ipc_start(main_loop));
     return fixture_actual_path;
 }
 
@@ -221,6 +221,28 @@ static int connect_client(const char* path, gint64 timeout)
     return client;
 }
 
+static gboolean restart_timeout(gpointer data)
+{
+    (void)data;
+    g_error("restart did not quit the renderer");
+    return G_SOURCE_REMOVE;
+}
+
+static void test_server_restart(void)
+{
+    int client = connect_client(start_fixture(), G_TIME_SPAN_SECOND);
+    g_assert_cmpint(send(client, "R", 1, 0), ==, 1);
+    guint timeout = g_timeout_add_seconds(3, restart_timeout, NULL);
+    g_main_loop_run(main_loop);
+    g_source_remove(timeout);
+    ipc_stop();
+    char response[64] = { 0 };
+    g_assert_cmpint(recv(client, response, sizeof(response) - 1, MSG_WAITALL), >, 0);
+    g_assert_cmpstr(response, ==, "{\"status\":\"accepted\"}\n");
+    close(client);
+    finish_fixture();
+}
+
 static void test_server_start_stop(void)
 {
     const char* path = start_fixture();
@@ -243,7 +265,7 @@ static void test_stale_socket(void)
     g_strlcpy(address.sun_path, fixture_actual_path, sizeof(address.sun_path));
     g_assert_cmpint(bind(stale, (struct sockaddr*)&address, sizeof(address)), ==, 0);
     close(stale);
-    g_assert_true(ipc_start());
+    g_assert_true(ipc_start(main_loop));
     ipc_stop();
     finish_fixture();
 }
@@ -288,7 +310,7 @@ static void test_refuse_existing_entry(gconstpointer kind)
     struct stat entry;
     g_assert_cmpint(lstat(fixture_actual_path, &entry), ==, 0);
     mode_t original_mode = entry.st_mode;
-    g_assert_false(ipc_start());
+    g_assert_false(ipc_start(main_loop));
     g_assert_cmpint(lstat(fixture_actual_path, &entry), ==, 0);
     if (strcmp(kind, "symlink") == 0)
     {
@@ -328,7 +350,7 @@ static void test_unsafe_directory(gconstpointer kind)
     fail_directory_stat = strcmp(kind, "stat") == 0;
     mode_t mode = strcmp(kind, "group") == 0 ? 0770 : strcmp(kind, "world") == 0 ? 0702 : 0700;
     g_assert_cmpint(chmod(fixture_directory, mode), ==, 0);
-    g_assert_false(ipc_start());
+    g_assert_false(ipc_start(main_loop));
     wrong_directory_owner = FALSE;
     fail_directory_stat = FALSE;
     g_assert_cmpint(chmod(fixture_directory, 0700), ==, 0);
@@ -346,7 +368,7 @@ static void test_symlink_directory(void)
     char* actual_directory = g_strconcat(fixture_directory, "-actual", NULL);
     g_assert_cmpint(rename(fixture_directory, actual_directory), ==, 0);
     g_assert_cmpint(symlink(actual_directory, fixture_directory), ==, 0);
-    g_assert_false(ipc_start());
+    g_assert_false(ipc_start(main_loop));
     g_assert_cmpint(unlink(fixture_directory), ==, 0);
     g_assert_cmpint(rename(actual_directory, fixture_directory), ==, 0);
     g_free(actual_directory);
@@ -358,12 +380,12 @@ static void test_socket_failures(gconstpointer kind)
     prepare_fixture();
     fail_socket_lookup = strcmp(kind, "lookup") == 0;
     fail_socket_chmod = strcmp(kind, "chmod") == 0;
-    g_assert_false(ipc_start());
+    g_assert_false(ipc_start(main_loop));
     fail_socket_lookup = FALSE;
     fail_socket_chmod = FALSE;
     /* Failure must release resources and allow a fresh start. */
     g_assert_cmpint(access(fixture_actual_path, F_OK), !=, 0);
-    g_assert_true(ipc_start());
+    g_assert_true(ipc_start(main_loop));
     ipc_stop();
     finish_fixture();
 }
@@ -410,6 +432,8 @@ static void test_accept_failure_pauses(void)
 int main(int argc, char** argv)
 {
     g_test_init(&argc, &argv, NULL);
+    main_loop = g_main_loop_new(NULL, FALSE);
+    g_test_add_func("/ipc-server/restart", test_server_restart);
     g_test_add_func("/ipc-server/start-stop-blocked-client", test_server_start_stop);
     g_test_add_func("/ipc-server/accept-failure-pauses", test_accept_failure_pauses);
     g_test_add_func("/ipc-server/stale-socket", test_stale_socket);
@@ -425,5 +449,7 @@ int main(int argc, char** argv)
     g_test_add_data_func("/ipc-server/lookup-failure", "lookup", test_socket_failures);
     g_test_add_data_func("/ipc-server/chmod-failure", "chmod", test_socket_failures);
     g_test_add_func("/ipc-server/stop-captured-path", test_stop_captured_path);
-    return g_test_run();
+    int result = g_test_run();
+    g_main_loop_unref(main_loop);
+    return result;
 }

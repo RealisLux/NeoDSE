@@ -16,4 +16,3 @@ Makefile text eol=lf
 *.js text eol=lf
 .gitignore text eol=lf
 LICENSE text eol=lf
-sudoers/* text eol=lf

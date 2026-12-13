@@ -147,20 +147,20 @@ func (a *Agent) publishCommandReceipt(eventID, status, operation, errorMessage s
 
 // publishCommandReceiptWithResult includes bounded diagnostics and a normalized
 // result where a command provides one, such as display power or audio volume.
-func (a *Agent) publishCommandReceiptWithResult(eventID, status, operation, errorMessage, details, value string) {
+func (a *Agent) publishCommandReceiptWithResult(eventID, status, operation, errorMessage, details, value string) error {
 	a.sessionMu.Lock()
 	defer a.sessionMu.Unlock()
 	if a.sessionID == "" {
-		return
+		return os.ErrNotExist
 	}
 	a.nextOutboundSequence++
 	r := protocol.Receipt{Protocol: protocol.Version, SessionID: a.sessionID, Sequence: a.nextOutboundSequence, EventID: eventID, AgentID: a.config.Agent.ID, Status: status, Operation: operation, Error: boundedDiagnostic(errorMessage, protocol.ReceiptErrorMaxBytes), Details: boundedDiagnostic(details, protocol.ReceiptDetailsMaxBytes), Value: boundedDiagnostic(value, protocol.ReceiptValueMaxBytes), Timestamp: time.Now().UTC().Format(time.RFC3339Nano)}
 	sig, err := protocol.SignReceipt(r, a.sessionKeys[keyderivation.TransportReceipt])
 	if err != nil {
-		return
+		return err
 	}
 	r.Signature = sig
-	_ = a.send("receipt", r)
+	return a.send("receipt", r)
 }
 
 // send serializes one protocol value and writes it through the active connection.

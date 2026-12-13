@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"flag"
+	"fmt"
 	"io"
 	"log"
 	"os"
@@ -21,11 +22,20 @@ import (
 // Service runs one NeoDSE service with its command-line arguments and build version until ctx is cancelled.
 type Service func(ctx context.Context, args []string, version string) error
 
+// ExitStatus lets a service request a specific process status after cleanup.
+// Only a direct return value is honored, never a child process's exit error.
+type ExitStatus int
+
+func (s ExitStatus) Error() string { return fmt.Sprintf("service requested exit status %d", s) }
+
 // Main configures the redacting logger and runs serve until SIGINT or SIGTERM.
-// A failure is logged and exits with status 1.
+// Ordinary failures are logged and exit with status 1.
 func Main(name string, serve Service) {
 	logging.Configure()
 	if err := runService(context.Background(), name, Version, os.Args[1:], os.Stdout, serve); err != nil {
+		if status, ok := err.(ExitStatus); ok {
+			os.Exit(int(status))
+		}
 		log.Fatal(err)
 	}
 }

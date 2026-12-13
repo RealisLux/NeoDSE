@@ -270,6 +270,9 @@ static void test_valid_messages(void)
     g_assert_true(process("{\"cmd\":\"playlist\",\"urls\":[\"https://example.test\"],"
                           "\"start_at\":0}"));
     g_assert_true(process("{\"cmd\":\"reload\"}"));
+    g_assert_cmpint(ipc_process_message("{\"cmd\":\"restart\"}", TRUE), ==, IPC_RESTART);
+    g_assert_cmpint(
+        ipc_process_message("{\"cmd\":\"restart\",\"extra\":true}", TRUE), ==, IPC_INVALID_COMMAND);
     drain_main_context();
     g_assert_cmpint(reload_calls, ==, 1);
     g_assert_true(process("{\"cmd\":\"playback\",\"interval\":30,\"start_at\":100}"));

@@ -32,6 +32,7 @@ typedef enum
     UPDATE_BANNER,
     UPDATE_BORDER,
     UPDATE_RELOAD,
+    UPDATE_RESTART,
     UPDATE_PLAYBACK
 } UpdateKind;
 
@@ -49,6 +50,7 @@ static const struct
     = { "status", { "agent_name", "friendly_name", "agent_ip", "stage", "severity", "message" } },
     [UPDATE_BANNER] = { "banner", { "message", "severity", "duration_seconds" } },
     [UPDATE_BORDER] = { "border", { "severity", "duration_seconds" } },
+    [UPDATE_RESTART] = { .name = "restart" },
     [UPDATE_RELOAD] = { .name = "reload" },
     [UPDATE_PLAYBACK] = { "playback", { "interval", "start_at" } },
 };
@@ -150,6 +152,9 @@ static void apply_message_now(Message* m)
     case UPDATE_BORDER:
         webview_show_border(m->severity, m->duration_seconds);
         break;
+    case UPDATE_RESTART:
+        /* The listener handles this synchronously before queuing GTK work. */
+        g_assert_not_reached();
     case UPDATE_RELOAD:
         playlist_reload();
         break;
@@ -373,6 +378,7 @@ static gboolean read_arguments(JsonObject* obj, Message* m)
     {
     case UPDATE_DEFAULT:
     case UPDATE_RELOAD:
+    case UPDATE_RESTART:
         return TRUE;
     case UPDATE_PROXY_CONFIG:
         m->proxy_url = string_member(obj, "url");
@@ -456,6 +462,11 @@ IpcResult ipc_process_message(const char* msg, gboolean wait_for_application)
     if (m == NULL)
     {
         return IPC_INVALID_COMMAND;
+    }
+    if (m->update == UPDATE_RESTART)
+    {
+        message_unref(m);
+        return IPC_RESTART;
     }
     if (wait_for_application)
     {

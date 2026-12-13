@@ -27,6 +27,7 @@
 static struct
 {
     GThread* thread;
+    GMainLoop* main_loop;
     GMutex mutex;
     int listener;
     int client;
@@ -52,6 +53,7 @@ static const char* socket_path(void)
 static void send_response(int client, IpcResult result)
 {
     static const char* const responses[] = {
+        [IPC_RESTART] = "{\"status\":\"accepted\"}\n",
         [IPC_ACCEPTED] = "{\"status\":\"accepted\"}\n",
         [IPC_INVALID_COMMAND] = REJECTED("invalid command"),
         [IPC_NOT_APPLIED] = REJECTED("UI application timed out, was cancelled, or was superseded"),
@@ -173,6 +175,13 @@ static int open_ipc_socket(void)
     return g_steal_fd(&fd);
 }
 
+/* Queue the quit even when the first request arrives before g_main_loop_run. */
+static gboolean quit_renderer(gpointer data)
+{
+    g_main_loop_quit(data);
+    return G_SOURCE_REMOVE;
+}
+
 /* ipc_thread authenticates peers and serves one bounded request per connection. */
 static void* ipc_thread(void* arg)
 {
@@ -230,13 +239,19 @@ static void* ipc_thread(void* arg)
         g_mutex_lock(&ipc_server.mutex);
         ipc_server.client = -1;
         g_mutex_unlock(&ipc_server.mutex);
+        if (result == IPC_RESTART)
+        {
+            /* Finish the response before shutdown can interrupt the socket. */
+            g_idle_add_full(G_PRIORITY_HIGH, quit_renderer, ipc_server.main_loop, NULL);
+            break;
+        }
     }
 
     return NULL;
 }
 
 /* ipc_start creates the listener and its owned server thread. */
-gboolean ipc_start(void)
+gboolean ipc_start(GMainLoop* main_loop)
 {
     int fd = open_ipc_socket();
     if (fd < 0)
@@ -244,6 +259,7 @@ gboolean ipc_start(void)
         return FALSE;
     }
 
+    ipc_server.main_loop = main_loop;
     g_atomic_int_set(&ipc_server.stopping, FALSE);
     ipc_server.thread = g_thread_try_new("renderer-ipc", ipc_thread, GINT_TO_POINTER(fd), NULL);
     if (ipc_server.thread == NULL)

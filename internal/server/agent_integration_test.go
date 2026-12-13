@@ -19,6 +19,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -29,6 +30,7 @@ import (
 	"time"
 
 	"github.com/RealisLux/NeoDSE/internal/agent"
+	"github.com/RealisLux/NeoDSE/internal/cli"
 	"github.com/RealisLux/NeoDSE/internal/config"
 	"github.com/RealisLux/NeoDSE/internal/device"
 	"github.com/RealisLux/NeoDSE/internal/keyderivation"
@@ -39,17 +41,18 @@ import (
 // agentUIFixture implements only the renderer's IPC boundary; GTK and browser
 // confinement remain covered by the native and installed-host harnesses.
 type agentUIFixture struct {
-	path         string
-	mu           sync.Mutex
-	mode         string
-	urls         []string
-	proxyToken   string
-	proxyURL     string
-	proxyStage   string
-	credentials  int
-	updates      int
-	failPlaylist atomic.Bool
-	stop         func()
+	path             string
+	mu               sync.Mutex
+	mode             string
+	urls             []string
+	proxyToken       string
+	proxyURL         string
+	proxyStage       string
+	credentials      int
+	updates          int
+	failPlaylist     atomic.Bool
+	restartRequested atomic.Bool
+	stop             func()
 }
 
 // newAgentUIFixture starts an isolated renderer fixture on a temporary socket.
@@ -64,6 +67,10 @@ func newAgentUIFixtureAt(t *testing.T, path string) *agentUIFixture {
 	ui := &agentUIFixture{path: path, mode: "waiting"}
 	listener, err := net.Listen("unix", ui.path)
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(ui.path, 0o660); err != nil {
+		_ = listener.Close()
 		t.Fatal(err)
 	}
 	var workers sync.WaitGroup
@@ -130,6 +137,9 @@ func newAgentUIFixtureAt(t *testing.T, path string) *agentUIFixture {
 				if err := json.NewEncoder(conn).Encode(response); err != nil &&
 					!errors.Is(err, syscall.EPIPE) && !errors.Is(err, syscall.ECONNRESET) {
 					t.Errorf("reply to renderer command %q: %v", request.Command, err)
+				}
+				if request.Command == "restart" {
+					ui.restartRequested.Store(true)
 				}
 			}()
 		}
@@ -484,4 +494,78 @@ func enrollFixture(t *testing.T, s *Server, h *httptest.Server, id string, repla
 		t.Fatalf("enrollment %q, %v", reply, err)
 	}
 	return cfg, client
+}
+
+// TestAgentSystemActions runs the agent entry point outside systemd. No power
+// hook is installed in this test, so the child can only return an exit status.
+func TestAgentSystemActions(t *testing.T) {
+	const childConfig = "NEODSE_TEST_ACTION_CONFIG"
+	if path := os.Getenv(childConfig); path != "" {
+		os.Args = []string{"neodse-agent", "--config", path}
+		cli.Main("neodse-agent", agent.Run)
+		return
+	}
+	for action, code := range map[string]int{"reboot": 80, "shutdown": 81} {
+		t.Run(action, func(t *testing.T) {
+			controller := testServerWithAgents(t, Config{})
+			edge := testDeviceListener(t, controller)
+			handler, token := testAPI(t, controller)
+			api := httptest.NewTLSServer(handler)
+			defer api.Close()
+			ui := newAgentUIFixture(t)
+			const id = "actions-display"
+			cfg, _ := enrollFixture(t, controller, edge, id, false)
+			cfg.Agent.UISocket = ui.path
+			data, err := yaml.Marshal(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(t.TempDir(), "agent.yaml")
+			if err := os.WriteFile(path, data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+			defer cancel()
+			child := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestAgentSystemActions$")
+			child.Env = append(os.Environ(), childConfig+"="+path)
+			var output bytes.Buffer
+			child.Stderr = &output
+			if err := child.Start(); err != nil {
+				t.Fatal(err)
+			}
+			defer func() {
+				if child.ProcessState == nil {
+					cancel()
+					_ = child.Wait()
+				}
+				if t.Failed() {
+					t.Log(output.String())
+				}
+			}()
+			fleetWait(t, nil, 10*time.Second, func() bool { return controller.sessionFor(id) != nil })
+			const route = "/api/v1/agents/" + id + "/"
+			if action == "reboot" {
+				// Model systemd replacing the UI only after it acknowledged restart.
+				session := controller.sessionFor(id)
+				const page = "https://display.example/restart"
+				event := fleetRequest(t, api.Client(), api.URL, token, "PUT", route+"playlist", `{"urls":["`+page+`"]}`)
+				fleetWaitEvent(t, controller, nil, event, 1, "accepted")
+				event = fleetRequest(t, api.Client(), api.URL, token, "POST", route+"restart", "")
+				fleetWait(t, nil, 5*time.Second, ui.restartRequested.Load)
+				ui.stop()
+				replacement := newAgentUIFixtureAt(t, ui.path)
+				fleetWaitEvent(t, controller, nil, event, 1, "completed")
+				fleetWait(t, nil, 5*time.Second, func() bool { return replacement.displaying(page) })
+				if session != controller.sessionFor(id) {
+					t.Fatal("restart disconnected the agent")
+				}
+			}
+			event := fleetRequest(t, api.Client(), api.URL, token, "POST", route+action, "")
+			err = child.Wait()
+			if child.ProcessState.ExitCode() != code {
+				t.Fatalf("wanted status %d, got %v", code, err)
+			}
+			fleetWaitEvent(t, controller, nil, event, 1, "accepted")
+		})
+	}
 }
