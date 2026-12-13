@@ -82,11 +82,11 @@ The [API reference](docs/README.md#api-reference) includes the route map and Ope
 A controller stores configuration and coordinates content and commands. Each
 Linux display runs an agent and a fullscreen web renderer.
 
-![Controller services, direct WebSocket connectivity and display components, including local VNC capture and the live-view return path.](neodse-architecture.svg)
+![The NeoDSE Agent opens a TLS 1.3 tunnel to the Controller's Agent listener on TCP 8443. The same service hosts the management API on TCP 9000, which defaults to loopback. The content proxy, display relay and VNC capture use loopback.](neodse-architecture.svg)
 
 | Component | Role |
 | --- | --- |
-| `neodse-server` | HTTPS API, SQLite storage, desired state and scheduling |
+| `neodse-server` | HTTPS management API, agent WebSocket listener, SQLite storage, desired state and scheduling |
 | `neodse-proxy` | Authorized HTTP(S) access to approved web destinations |
 | `neodse-agent` | Device authentication, content delivery and hardware control |
 | `neodse-ui` | Fullscreen GTK/WebKit rendering under Weston |

@@ -11,6 +11,8 @@ desired state; agents apply it and execute commands. The
 
 Solid arrows show who opens a connection or sends a request; replies can travel
 in the other direction. Dashed arrows trace live-view images over those connections.
+The diagram shows the default ports. The management API binds to loopback unless
+configured for a [restricted management LAN](CONFIGURATION.md#lan-api-access).
 
 ```mermaid
 flowchart LR
@@ -18,20 +20,20 @@ flowchart LR
   Content["Approved web content"]
 
   subgraph ControllerHost["Controller host"]
-    Server["Controller / HTTPS API"]
+    Server["Controller (neodse-server)<br/>Management API · TCP 9000<br/>Agent listener · TCP 8443"]
 
-    Proxy["Content proxy"]
+    Proxy["Content proxy<br/>127.0.0.1:3128"]
   end
 
   subgraph DisplayHost["Linux display host"]
-    Agent["Display agent"]
+    Agent["NeoDSE Agent"]
     UI["GTK / WebKit renderer"]
-    Relay["Agent loopback content relay"]
-    Weston["Weston compositor / VNC server"]
+    Relay["Agent loopback content relay<br/>Dynamic port"]
+    Weston["Weston compositor / VNC server<br/>127.0.0.1:5900"]
   end
 
   Operator -->|HTTPS requests| Server
-  Agent -->|Opens mutual-TLS control WebSocket| Server
+  Agent -->|Opens control WebSocket over mutual TLS 1.3| Server
   Agent -->|Unix IPC requests| UI
   UI -->|Wayland connection| Weston
   UI -->|HTTP proxy connection| Relay
@@ -46,7 +48,7 @@ flowchart LR
   Server -.->|Framed JPEG response stream| Operator
 ```
 
-The agent opens one control WebSocket directly to the controller. Commands travel toward displays. Status, receipts and live images return on the same connection. The separate agent listener exposes three routes under `/v2`. Management endpoints use their own HTTP mux and listener.
+The agent opens one control WebSocket directly to the controller. Commands travel toward displays. Status, receipts and live images return on the same connection. The controller's agent listener exposes three routes under `/v2`. Management endpoints use their own HTTP mux and listener.
 
 Each listener has its own server certificate, private key, routes and TCP connection limits. The management API authenticates operators with bearer tokens. The agent listener requests a client certificate during the TLS handshake and checks its public key against the invitation or enrolled identity for each device route.
 
