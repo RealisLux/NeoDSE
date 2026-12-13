@@ -132,7 +132,7 @@ func TestClientPersistenceContract(t *testing.T) {
 			}
 		}
 	}, ".go")
-	requireFileText(t, root, "ui/webview.c", "webkit_network_session_new_ephemeral()")
+	requireFileText(t, root, "ui/browser.c", "webkit_network_session_new_ephemeral()")
 	for _, value := range []string{
 		"Environment=XDG_CACHE_HOME=/run/neodse-ui/cache",
 		"Environment=XDG_CONFIG_HOME=/run/neodse-ui/config",
@@ -142,12 +142,12 @@ func TestClientPersistenceContract(t *testing.T) {
 		requireFileText(t, root, "systemd/neodse-ui.service", value)
 	}
 	for _, value := range []string{
-		"gtk_widget_set_can_target(renderer_state()->notification_banner, FALSE)",
-		"gtk_widget_set_can_target(renderer_state()->friendly_name, FALSE)",
+		"gtk_widget_set_can_target(box, FALSE)",
+		"gtk_widget_set_can_target(label, FALSE)",
 	} {
 		requireFileText(t, root, "ui/overlays.c", value)
 	}
-	requireFileText(t, root, "ui/webview.c", "gtk_widget_set_focusable(GTK_WIDGET(view), TRUE)")
+	requireFileText(t, root, "ui/browser.c", "gtk_widget_set_focusable(GTK_WIDGET(view), TRUE)")
 	requireFileText(t, root, "ui/playlist.c", "gtk_widget_grab_focus(view)")
 }
 

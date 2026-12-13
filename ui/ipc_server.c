@@ -13,8 +13,8 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <glib-unix.h>
 #include <glib/gstdio.h>
-#include <pthread.h>
 #include <pwd.h>
 #include <string.h>
 #include <sys/socket.h>
@@ -26,15 +26,14 @@
 
 static struct
 {
-    pthread_t thread;
-    pthread_mutex_t mutex;
+    GThread* thread;
+    GMutex mutex;
     int listener;
     int client;
     int directory;
     char* socket_name;
     gint stopping;
-} ipc_server
-    = { .mutex = PTHREAD_MUTEX_INITIALIZER, .listener = -1, .client = -1, .directory = -1 };
+} ipc_server = { .listener = -1, .client = -1, .directory = -1 };
 
 #define SOCKET_DIRECTORY "/run/neodse"
 #define DEFAULT_SOCKET_PATH SOCKET_DIRECTORY "/ui.sock"
@@ -48,29 +47,27 @@ static const char* socket_path(void)
     return configured != NULL && configured[0] != '\0' ? configured : DEFAULT_SOCKET_PATH;
 }
 
-/* send_response writes one bounded semantic JSON result to the connected agent. */
-static void send_response(int client, gboolean accepted, const char* error_message)
+/* Only fixed error strings are inserted into wire replies. */
+#define REJECTED(reason) "{\"status\":\"rejected\",\"error\":\"" reason "\"}\n"
+static void send_response(int client, IpcResult result)
 {
-    g_autofree char* rejection = NULL;
-    const char* response = "{\"status\":\"accepted\"}\n";
-    if (!accepted)
-    {
-        g_autofree char* escaped
-            = g_strescape(error_message != NULL ? error_message : "invalid command", NULL);
-        rejection = g_strdup_printf("{\"status\":\"rejected\",\"error\":\"%s\"}\n",
-            escaped != NULL ? escaped : "invalid command");
-        if (rejection == NULL)
-        {
-            return;
-        }
-        response = rejection;
-    }
+    static const char* const responses[] = {
+        [IPC_ACCEPTED] = "{\"status\":\"accepted\"}\n",
+        [IPC_INVALID_COMMAND] = REJECTED("invalid command"),
+        [IPC_NOT_APPLIED] = REJECTED("UI application timed out, was cancelled, or was superseded"),
+        [IPC_INVALID_FRAME] = REJECTED("invalid or oversized command"),
+    };
+    const char* response = responses[result];
     size_t total = 0;
     size_t length = strlen(response);
 
     while (total < length)
     {
         ssize_t written = send(client, response + total, length - total, MSG_NOSIGNAL);
+        if (written < 0 && errno == EINTR)
+        {
+            continue;
+        }
         if (written <= 0)
         {
             return;
@@ -183,10 +180,9 @@ static void* ipc_thread(void* arg)
 
     while (!g_atomic_int_get(&ipc_server.stopping))
     {
-        struct sockaddr_un peer_address;
-        socklen_t peer_address_length = sizeof(peer_address);
-        int client
-            = accept4(fd, (struct sockaddr*)&peer_address, &peer_address_length, SOCK_CLOEXEC);
+        struct sockaddr_un peer;
+        socklen_t peer_length = sizeof(peer);
+        g_autofd int client = accept4(fd, (struct sockaddr*)&peer, &peer_length, SOCK_CLOEXEC);
         if (client < 0)
         {
             if (g_atomic_int_get(&ipc_server.stopping))
@@ -204,62 +200,36 @@ static void* ipc_thread(void* arg)
         (void)setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
         (void)setsockopt(client, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
 
-#ifdef SO_PEERCRED
         struct ucred cred;
         socklen_t credlen = sizeof(cred);
-        if (getsockopt(client, SOL_SOCKET, SO_PEERCRED, &cred, &credlen) == 0)
-        {
-            struct passwd* agent_account = getpwnam("neodse-agent");
-            if (cred.uid != 0
-                && (agent_account == NULL
-                    || !neodse_valid_peer_uid(cred.uid, agent_account->pw_uid)))
-            {
-                g_printerr(
-                    "[IPC] ! Connection rejected: uid=%u not allowed\n", (unsigned int)cred.uid);
-                close(client);
-                continue;
-            }
-        }
-        else
+        if (getsockopt(client, SOL_SOCKET, SO_PEERCRED, &cred, &credlen) < 0)
         {
             g_printerr("[IPC] ! Peer credential lookup failed: %s\n", g_strerror(errno));
-            close(client);
             continue;
         }
-#else
-        g_printerr("[IPC] ! Peer credentials are unsupported on this platform\n");
-        close(client);
-        continue;
-#endif
+        g_autofree struct passwd* agent_account = g_unix_get_passwd_entry("neodse-agent", NULL);
+        if (!neodse_valid_peer_uid(cred.uid, agent_account != NULL ? agent_account->pw_uid : 0))
+        {
+            g_printerr("[IPC] ! Connection rejected: uid=%u not allowed\n", (unsigned int)cred.uid);
+            continue;
+        }
 
-        pthread_mutex_lock(&ipc_server.mutex);
+        g_mutex_lock(&ipc_server.mutex);
         ipc_server.client = client;
         if (g_atomic_int_get(&ipc_server.stopping))
         {
             (void)shutdown(client, SHUT_RDWR);
         }
-        pthread_mutex_unlock(&ipc_server.mutex);
-        char* buffer = g_try_malloc(NEODSE_IPC_MAX_BYTES + 2U);
+        g_mutex_unlock(&ipc_server.mutex);
+        g_autofree char* buffer = g_try_malloc(NEODSE_IPC_MAX_BYTES + 2U);
         ssize_t n
             = buffer != NULL ? ipc_receive_message(client, buffer, NEODSE_IPC_MAX_BYTES + 2U) : -1;
 
-        if (n > 0)
-        {
-            char* error_message = NULL;
-            gboolean accepted = ipc_process_message(buffer, &error_message, TRUE);
-            send_response(client, accepted, error_message);
-            g_free(error_message);
-        }
-        else
-        {
-            send_response(client, FALSE, n < 0 ? "invalid or oversized command" : "empty command");
-        }
-
-        g_free(buffer);
-        pthread_mutex_lock(&ipc_server.mutex);
-        close(client);
+        IpcResult result = n > 0 ? ipc_process_message(buffer, TRUE) : IPC_INVALID_FRAME;
+        send_response(client, result);
+        g_mutex_lock(&ipc_server.mutex);
         ipc_server.client = -1;
-        pthread_mutex_unlock(&ipc_server.mutex);
+        g_mutex_unlock(&ipc_server.mutex);
     }
 
     return NULL;
@@ -275,8 +245,8 @@ gboolean ipc_start(void)
     }
 
     g_atomic_int_set(&ipc_server.stopping, FALSE);
-    int result = pthread_create(&ipc_server.thread, NULL, ipc_thread, GINT_TO_POINTER(fd));
-    if (result != 0)
+    ipc_server.thread = g_thread_try_new("renderer-ipc", ipc_thread, GINT_TO_POINTER(fd), NULL);
+    if (ipc_server.thread == NULL)
     {
         close(fd);
         remove_socket_path();
@@ -295,14 +265,14 @@ void ipc_stop(void)
     }
     ipc_cancel_pending();
     g_atomic_int_set(&ipc_server.stopping, TRUE);
-    pthread_mutex_lock(&ipc_server.mutex);
+    g_mutex_lock(&ipc_server.mutex);
     (void)shutdown(ipc_server.listener, SHUT_RDWR);
     if (ipc_server.client >= 0)
     {
         (void)shutdown(ipc_server.client, SHUT_RDWR);
     }
-    pthread_mutex_unlock(&ipc_server.mutex);
-    (void)pthread_join(ipc_server.thread, NULL);
+    g_mutex_unlock(&ipc_server.mutex);
+    g_thread_join(g_steal_pointer(&ipc_server.thread));
     close(ipc_server.listener);
     ipc_server.listener = -1;
     remove_socket_path();

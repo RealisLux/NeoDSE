@@ -49,7 +49,6 @@ void create_border(GtkOverlay* overlay)
     {
         g_printerr("[UI] ! Invalid NEODSE_BORDER_FLASH; using off\n");
     }
-    state->border_flash_visible = TRUE;
     state->border = gtk_drawing_area_new();
     gtk_widget_set_can_target(state->border, FALSE);
     gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(state->border), draw_border, NULL, NULL);
@@ -65,11 +64,8 @@ void update_border(void)
     {
         return;
     }
-    GtkWidget* screen
-        = state->stack != NULL ? gtk_stack_get_visible_child(GTK_STACK(state->stack)) : NULL;
-    gboolean show_overlays = state->show_overlays_on_waiting || screen != state->waiting_view;
-    gboolean lit = !state->border_flash_enabled || state->border_flash_visible;
-    gtk_widget_set_visible(state->border, state->border_timer != 0 && show_overlays && lit);
+    gtk_widget_set_visible(state->border,
+        state->border_timer != 0 && state->border_flash_visible && overlays_visible(state));
 }
 
 /* expire_border hides the highlight without disturbing other overlays. */
@@ -97,18 +93,14 @@ static gboolean flash_border(gpointer user_data)
 }
 
 /* destroy_border removes the active timer before replacement or renderer teardown. */
-void destroy_border(void)
-{
-    RendererState* state = renderer_state();
-    g_clear_handle_id(&state->border_timer, g_source_remove);
-    state->border_flash_visible = TRUE;
-}
+void destroy_border(void) { g_clear_handle_id(&renderer_state()->border_timer, g_source_remove); }
 
 /* webview_show_border replaces both the color and expiry on the GTK owner thread. */
 void webview_show_border(const char* severity, guint duration_seconds)
 {
     RendererState* state = renderer_state();
     destroy_border();
+    state->border_flash_visible = TRUE;
     /* Match the banner palette: info blue, warning orange, critical red. */
     const char* color = "#1565c0";
     if (g_strcmp0(severity, "critical") == 0)

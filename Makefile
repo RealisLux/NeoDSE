@@ -88,12 +88,12 @@ ui-test ui-test-sanitize: verify-native-dependencies
 	$(CC) $(UI_TEST_CFLAGS) ui/tests/ipc_test.c ui/ipc.c ui/ipc_transport.c ui/validation.c \
 		-o "$(BUILD_DIR)/neodse-ui-ipc-test$(UI_SUFFIX)" \
 		$(call system_cflags,json-glib-1.0) $$(pkg-config --libs json-glib-1.0) \
-		-pthread -Wl,--wrap=calloc,--wrap=strdup $(UI_LDFLAGS)
+		-pthread -Wl,--wrap=calloc $(UI_LDFLAGS)
 	"$(BUILD_DIR)/neodse-ui-ipc-test$(UI_SUFFIX)"
 	$(CC) $(UI_TEST_CFLAGS) ui/tests/ipc_server_test.c ui/ipc_server.c ui/validation.c \
 		-o "$(BUILD_DIR)/neodse-ui-ipc-server-test$(UI_SUFFIX)" \
 		$(call system_cflags,glib-2.0) $$(pkg-config --libs glib-2.0) \
-		-pthread -Wl,--wrap=accept4,--wrap=bind,--wrap=open,--wrap=openat,--wrap=__open_2,--wrap=__openat_2,--wrap=fstat,--wrap=fchmodat,--wrap=getpwnam \
+		-pthread -Wl,--wrap=accept4,--wrap=bind,--wrap=open,--wrap=openat,--wrap=__open_2,--wrap=__openat_2,--wrap=fstat,--wrap=fchmodat,--wrap=g_unix_get_passwd_entry \
 		$(UI_LDFLAGS)
 	"$(BUILD_DIR)/neodse-ui-ipc-server-test$(UI_SUFFIX)"
 	# Inert GTK/WebKit stand-ins need headers only; clocks and timers are wrapped.

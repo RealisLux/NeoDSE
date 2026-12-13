@@ -55,13 +55,22 @@ static const struct
 
 typedef struct
 {
+    /* All parsed strings below borrow from this tree or use literal defaults. */
+    JsonNode* root;
+    UpdateKind update;
+    const char* urls[MAX_VIEWS];
     int count;
     int interval;
     time_t start_time;
-
-    UpdateKind update;
-    /* A command owns its string arguments, including URLs for a playlist. */
-    char* fields[MAX(MAX_VIEWS, 7)];
+    const char* proxy_url;
+    const char* agent_id;
+    const char* token;
+    const char* agent_name;
+    const char* friendly_name;
+    const char* agent_ip;
+    const char* stage;
+    const char* severity;
+    const char* text;
     guint duration_seconds;
     gint references;
     GMutex mutex;
@@ -75,19 +84,6 @@ static gint shutting_down;
 static Message* pending_message = NULL;
 static guint pending_apply_timer = 0;
 
-static Message* new_message(void)
-{
-    Message* m = calloc(1, sizeof(Message));
-    if (m == NULL)
-    {
-        return NULL;
-    }
-    m->references = 1;
-    g_mutex_init(&m->mutex);
-    g_cond_init(&m->condition);
-    return m;
-}
-
 static void message_unref(Message* m)
 {
     if (!g_atomic_int_dec_and_test(&m->references))
@@ -95,11 +91,7 @@ static void message_unref(Message* m)
         return;
     }
 
-    for (guint i = 0; i < G_N_ELEMENTS(m->fields); i++)
-    {
-        free(m->fields[i]);
-    }
-
+    json_node_unref(m->root);
     g_cond_clear(&m->condition);
     g_mutex_clear(&m->mutex);
     free(m);
@@ -115,18 +107,7 @@ static void complete_message(Message* m, gboolean applied)
     g_mutex_unlock(&m->mutex);
 }
 
-/* message_can_apply rejects work whose IPC waiter already timed out. */
-static gboolean message_can_apply(Message* m)
-{
-    gboolean allowed;
-    g_mutex_lock(&m->mutex);
-    allowed = !m->cancelled;
-    g_mutex_unlock(&m->mutex);
-    return allowed;
-}
-
-/* wait_for_message blocks for bounded GTK application and cancels on timeout.
- */
+/* The GTK callback must skip work whose waiter already timed out. */
 static gboolean wait_for_message(Message* m)
 {
     gint64 deadline = g_get_monotonic_time() + (APPLY_TIMEOUT_SECONDS * G_TIME_SPAN_SECOND);
@@ -138,7 +119,7 @@ static gboolean wait_for_message(Message* m)
         g_cond_wait_until(&m->condition, &m->mutex, MIN(deadline, now + 100000));
         now = g_get_monotonic_time();
     }
-    m->cancelled = !m->done;
+    g_atomic_int_set(&m->cancelled, !m->done);
     gboolean applied = m->applied;
     g_mutex_unlock(&m->mutex);
     return applied;
@@ -146,7 +127,7 @@ static gboolean wait_for_message(Message* m)
 
 static void apply_message_now(Message* m)
 {
-    if (!message_can_apply(m))
+    if (g_atomic_int_get(&m->cancelled))
     {
         complete_message(m, FALSE);
         return;
@@ -154,20 +135,20 @@ static void apply_message_now(Message* m)
     switch (m->update)
     {
     case UPDATE_PROXY_CONFIG:
-        webview_set_proxy_config(m->fields[0]);
+        webview_set_proxy_config(m->proxy_url);
         break;
     case UPDATE_PROXY_AUTH:
-        webview_set_proxy_auth(m->fields[0], m->fields[1]);
+        webview_set_proxy_auth(m->agent_id, m->token);
         break;
     case UPDATE_STATUS:
         webview_set_default_status(
-            m->fields[0], m->fields[1], m->fields[2], m->fields[3], m->fields[4], m->fields[5]);
+            m->agent_name, m->friendly_name, m->agent_ip, m->stage, m->severity, m->text);
         break;
     case UPDATE_BANNER:
-        webview_show_banner(m->fields[0], m->fields[1], m->duration_seconds);
+        webview_show_banner(m->text, m->severity, m->duration_seconds);
         break;
     case UPDATE_BORDER:
-        webview_show_border(m->fields[0], m->duration_seconds);
+        webview_show_border(m->severity, m->duration_seconds);
         break;
     case UPDATE_RELOAD:
         playlist_reload();
@@ -180,7 +161,7 @@ static void apply_message_now(Message* m)
         g_print("[IPC] Default display applied\n");
         break;
     case UPDATE_PLAYLIST:
-        playlist_apply(m->fields, m->count, m->interval, m->start_time);
+        playlist_apply(m->urls, m->count, m->interval, m->start_time);
         g_print("[IPC] Playlist applied count=%d interval=%d start_at=%" G_GINT64_FORMAT "\n",
             m->count, m->interval, (gint64)m->start_time);
         break;
@@ -226,7 +207,7 @@ static void discard_pending(void)
 static gboolean queue_message_idle(gpointer data)
 {
     Message* m = data;
-    if (g_atomic_int_get(&shutting_down))
+    if (g_atomic_int_get(&shutting_down) || g_atomic_int_get(&m->cancelled))
     {
         complete_message(m, FALSE);
     }
@@ -260,6 +241,11 @@ static const char* string_value(JsonNode* node)
         : NULL;
 }
 
+static const char* string_member(JsonObject* obj, const char* name)
+{
+    return string_value(json_object_get_member(obj, name));
+}
+
 /* All integer arguments are nonnegative. A present value of the wrong type must
  * fail validation even when the field would otherwise have a default. */
 static gint64 integer_member(JsonObject* obj, const char* name, gint64 fallback)
@@ -290,33 +276,14 @@ static const char* status_string(
 
 static gboolean read_status(JsonObject* obj, Message* m)
 {
-    const char* severity = status_string(obj, "severity", "info", STATUS_FIELD_MAX);
-    if (!valid_alert_severity(severity) && g_strcmp0(severity, "success") != 0)
-    {
-        return FALSE;
-    }
-    const char* values[] = {
-        status_string(obj, "agent_name", "", STATUS_FIELD_MAX),
-        status_string(obj, "friendly_name", "", STATUS_FIELD_MAX),
-        status_string(obj, "agent_ip", "", STATUS_FIELD_MAX),
-        status_string(obj, "stage", DEFAULT_STATUS_STAGE, STATUS_FIELD_MAX),
-        severity,
-        status_string(obj, "message", DEFAULT_STATUS_MESSAGE, STATUS_MESSAGE_MAX),
-    };
-    G_STATIC_ASSERT(G_N_ELEMENTS(values) <= G_N_ELEMENTS(m->fields));
-    for (guint i = 0; i < G_N_ELEMENTS(values); i++)
-    {
-        if (values[i] == NULL)
-        {
-            return FALSE;
-        }
-        m->fields[i] = strdup(values[i]);
-        if (m->fields[i] == NULL)
-        {
-            return FALSE;
-        }
-    }
-    return TRUE;
+    m->agent_name = status_string(obj, "agent_name", "", STATUS_FIELD_MAX);
+    m->friendly_name = status_string(obj, "friendly_name", "", STATUS_FIELD_MAX);
+    m->agent_ip = status_string(obj, "agent_ip", "", STATUS_FIELD_MAX);
+    m->stage = status_string(obj, "stage", DEFAULT_STATUS_STAGE, STATUS_FIELD_MAX);
+    m->severity = status_string(obj, "severity", "info", STATUS_FIELD_MAX);
+    m->text = status_string(obj, "message", DEFAULT_STATUS_MESSAGE, STATUS_MESSAGE_MAX);
+    return m->agent_name && m->friendly_name && m->agent_ip && m->stage && m->text
+        && (valid_alert_severity(m->severity) || g_strcmp0(m->severity, "success") == 0);
 }
 
 static gboolean has_nonspace(const char* text)
@@ -330,27 +297,20 @@ static gboolean has_nonspace(const char* text)
 
 static gboolean read_alert(JsonObject* obj, Message* m)
 {
-    const char* severity = string_value(json_object_get_member(obj, "severity"));
+    m->severity = string_member(obj, "severity");
     gint64 duration = integer_member(obj, "duration_seconds", -1);
-    if (!valid_alert_severity(severity) || duration < 1 || duration > 300)
+    if (!valid_alert_severity(m->severity) || duration < 1 || duration > 300)
     {
         return FALSE;
     }
     m->duration_seconds = (guint)duration;
     if (m->update == UPDATE_BORDER)
     {
-        m->fields[0] = strdup(severity);
-        return m->fields[0] != NULL;
+        return TRUE;
     }
-    const char* message = string_value(json_object_get_member(obj, "message"));
-    if (message == NULL || !g_utf8_validate(message, -1, NULL)
-        || g_utf8_strlen(message, -1) > BANNER_MESSAGE_MAX_CHARS || !has_nonspace(message))
-    {
-        return FALSE;
-    }
-    m->fields[0] = strdup(message);
-    m->fields[1] = strdup(severity);
-    return m->fields[0] != NULL && m->fields[1] != NULL;
+    m->text = string_member(obj, "message");
+    return m->text != NULL && g_utf8_validate(m->text, -1, NULL)
+        && g_utf8_strlen(m->text, -1) <= BANNER_MESSAGE_MAX_CHARS && has_nonspace(m->text);
 }
 
 static gboolean read_playback(JsonObject* obj, Message* m)
@@ -386,13 +346,8 @@ static gboolean read_playback(JsonObject* obj, Message* m)
     m->count = (int)count;
     for (guint i = 0; i < count; i++)
     {
-        const char* url = string_value(json_array_get_element(array, i));
-        if (!neodse_valid_remote_url(url))
-        {
-            return FALSE;
-        }
-        m->fields[i] = strdup(url);
-        if (m->fields[i] == NULL)
+        m->urls[i] = string_value(json_array_get_element(array, i));
+        if (!neodse_valid_remote_url(m->urls[i]))
         {
             return FALSE;
         }
@@ -420,32 +375,21 @@ static gboolean read_arguments(JsonObject* obj, Message* m)
     case UPDATE_RELOAD:
         return TRUE;
     case UPDATE_PROXY_CONFIG:
-    {
-        const char* url = string_value(json_object_get_member(obj, "url"));
-        if (!neodse_valid_proxy_url(url))
-        {
-            return FALSE;
-        }
-        m->fields[0] = strdup(url);
-        return m->fields[0] != NULL;
-    }
+        m->proxy_url = string_member(obj, "url");
+        return neodse_valid_proxy_url(m->proxy_url);
     case UPDATE_PROXY_AUTH:
-    {
-        const char* id = string_value(json_object_get_member(obj, "agent_id"));
-        const char* token = string_value(json_object_get_member(obj, "token"));
-        if (id == NULL || token == NULL)
+        m->agent_id = string_member(obj, "agent_id");
+        m->token = string_member(obj, "token");
+        if (m->agent_id == NULL || m->token == NULL)
         {
             return FALSE;
         }
-        if (!neodse_valid_agent_id(id) || !neodse_valid_proxy_token(token))
+        if (!neodse_valid_agent_id(m->agent_id) || !neodse_valid_proxy_token(m->token))
         {
             g_printerr("[IPC] ! Invalid proxy_auth credentials\n");
             return FALSE;
         }
-        m->fields[0] = strdup(id);
-        m->fields[1] = strdup(token);
-        return m->fields[0] != NULL && m->fields[1] != NULL;
-    }
+        return TRUE;
     case UPDATE_STATUS:
         return read_status(obj, m);
     case UPDATE_BORDER:
@@ -474,17 +418,21 @@ static Message* parse_message(const char* msg)
         return NULL;
     }
     JsonObject* obj = json_node_get_object(root);
-    const char* cmd = string_value(json_object_get_member(obj, "cmd"));
+    const char* cmd = string_member(obj, "cmd");
     for (guint i = 0; i < G_N_ELEMENTS(commands); i++)
     {
         if (g_strcmp0(cmd, commands[i].name) == 0)
         {
-            Message* m = new_message();
+            Message* m = calloc(1, sizeof(*m));
             if (m == NULL)
             {
                 g_printerr("[IPC] ! Allocation failed\n");
                 return NULL;
             }
+            m->root = json_parser_steal_root(parser);
+            m->references = 1;
+            g_mutex_init(&m->mutex);
+            g_cond_init(&m->condition);
             m->update = (UpdateKind)i;
             if (read_arguments(obj, m))
             {
@@ -497,17 +445,17 @@ static Message* parse_message(const char* msg)
     return NULL;
 }
 
-gboolean ipc_process_message(const char* msg, char** error_message, gboolean wait_for_application)
+IpcResult ipc_process_message(const char* msg, gboolean wait_for_application)
 {
     if (msg == NULL || strnlen(msg, NEODSE_IPC_MAX_BYTES + 1U) > NEODSE_IPC_MAX_BYTES
         || g_atomic_int_get(&shutting_down))
     {
-        return FALSE;
+        return IPC_INVALID_COMMAND;
     }
     Message* m = parse_message(msg);
     if (m == NULL)
     {
-        return FALSE;
+        return IPC_INVALID_COMMAND;
     }
     if (wait_for_application)
     {
@@ -516,15 +464,11 @@ gboolean ipc_process_message(const char* msg, char** error_message, gboolean wai
     g_idle_add(queue_message_idle, m);
     if (!wait_for_application)
     {
-        return TRUE;
+        return IPC_ACCEPTED;
     }
     gboolean applied = wait_for_message(m);
     message_unref(m);
-    if (!applied && error_message != NULL)
-    {
-        *error_message = g_strdup("UI application timed out, was cancelled, or was superseded");
-    }
-    return applied;
+    return applied ? IPC_ACCEPTED : IPC_NOT_APPLIED;
 }
 
 void ipc_cancel_pending(void)

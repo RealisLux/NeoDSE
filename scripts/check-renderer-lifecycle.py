@@ -7,6 +7,7 @@
 """Exercise real GTK/WebKit IPC and shutdown under headless Wayland."""
 
 import argparse
+from base64 import b64encode
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -187,7 +188,9 @@ def wait_and_pause_web_processes(process):
 
 
 def check_playlist_retry(ipc_path, process, log_path):
-    """Verify that synchronizing playback preserves failed-document recovery."""
+    """Verify that a pending retry survives synchronization and uses the latest proxy token."""
+    first_token, next_token = "ab" * 32, "cd" * 32
+    initial_load = threading.Event()
     recovered = threading.Event()
     restore = threading.Event()
 
@@ -197,14 +200,22 @@ def check_playlist_retry(ipc_path, process, log_path):
         def do_GET(self):
             """Record the successful retry only after playback synchronization."""
             healthy = restore.is_set()
+            token = next_token if healthy else first_token
+            credentials = b64encode(f"display-test:{token}".encode()).decode()
+            if self.headers.get("Proxy-Authorization") != f"Basic {credentials}":
+                self.send_response(407)
+                self.send_header("Proxy-Authenticate", 'Basic realm="display"')
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
             body = b"<html><body>Recovered playlist</body></html>"
             self.send_response(200 if healthy else 503)
             self.send_header("Content-Type", "text/html")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
-            if healthy and self.path == "http://playlist.example.test/":
-                recovered.set()
+            if self.path == "http://playlist.example.test/":
+                (recovered if healthy else initial_load).set()
 
         def log_message(self, _format, *args):
             """Keep fixture requests out of release diagnostics."""
@@ -215,20 +226,24 @@ def check_playlist_retry(ipc_path, process, log_path):
         try:
             for command in (
                 {"cmd": "proxy_config", "url": f"http://127.0.0.1:{proxy.server_port}"},
+                {"cmd": "proxy_auth", "agent_id": "display-test", "token": first_token},
                 {"cmd": "playlist", "urls": ["http://playlist.example.test/"], "start_at": 0},
             ):
                 response = request(ipc_path, json.dumps(command).encode() + b"\n")
                 assert response["status"] == "accepted", response
             deadline = time.monotonic() + 15
-            while "Playlist view loaded index=0" not in log_path.read_text():
+            while not initial_load.is_set() or "Playlist view loaded index=0" not in log_path.read_text():
                 if process.poll() is not None or time.monotonic() >= deadline:
                     raise RuntimeError("initial proxy failure document did not load")
                 time.sleep(0.05)
-            response = request(ipc_path, json.dumps({"cmd": "playback",
-                               "start_at": int(time.time())}).encode() + b"\n")
-            assert response["status"] == "accepted", response
+            for command in (
+                {"cmd": "playback", "start_at": int(time.time())},
+                {"cmd": "proxy_auth", "agent_id": "display-test", "token": next_token},
+            ):
+                response = request(ipc_path, json.dumps(command).encode() + b"\n")
+                assert response["status"] == "accepted", response
             restore.set()
-            assert recovered.wait(15), "playback synchronization cancelled the page retry"
+            assert recovered.wait(15), "playlist retry did not load with the rotated credential"
         finally:
             proxy.shutdown()
             worker.join(timeout=5)
@@ -443,7 +458,6 @@ def check_renderer(binary, env, ipc_path, output):
             assert response["status"] == "accepted", response
             for command in (
                 {"cmd": "proxy_config", "url": "http://127.0.0.1:3129"},
-                {"cmd": "proxy_auth", "agent_id": "display-test", "token": "ab" * 32},
                 {"cmd": "banner", "message": "IPC smoke test", "severity": "info",
                  "duration_seconds": 1},
                 {"cmd": "border", "severity": "warning", "duration_seconds": 1},

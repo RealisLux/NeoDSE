@@ -27,18 +27,20 @@ static const struct
 {
     const char* title;
     const char* subtitle;
-    const char* severity;
+    const char* color;
 } scenes[] = {
-    [SCENE_STARTING] = { "Starting display", "Waiting for the local control agent.", "info" },
-    [SCENE_CONNECTING]
-    = { "Connecting to controller", "Waiting for a connection to the control server.", "info" },
-    [SCENE_WAITING] = { "Waiting for playlist", "Assigned content will appear here.", "success" },
+    [SCENE_STARTING]
+    = { "Starting display", "Waiting for the local control agent.", STATUS_COLOR_INFO },
+    [SCENE_CONNECTING] = { "Connecting to controller",
+        "Waiting for a connection to the control server.", STATUS_COLOR_INFO },
+    [SCENE_WAITING]
+    = { "Waiting for playlist", "Assigned content will appear here.", STATUS_COLOR_SUCCESS },
     [SCENE_SCHEDULED]
-    = { "Playlist scheduled", "Playback will begin at the configured time.", "success" },
+    = { "Playlist scheduled", "Playback will begin at the configured time.", STATUS_COLOR_SUCCESS },
     [SCENE_DISCONNECTED]
-    = { "Connection lost", "Trying to reconnect to the control server.", "critical" },
-    [SCENE_PROXY_UNAVAILABLE]
-    = { "Content proxy unavailable", "Trying to reconnect to the content proxy.", "critical" },
+    = { "Connection lost", "Trying to reconnect to the control server.", STATUS_COLOR_CRITICAL },
+    [SCENE_PROXY_UNAVAILABLE] = { "Content proxy unavailable",
+        "Trying to reconnect to the content proxy.", STATUS_COLOR_CRITICAL },
 };
 
 struct WaitingScreen
@@ -85,9 +87,9 @@ static WaitingScene select_scene(const RendererState* state)
     }
 }
 
-const char* waiting_screen_severity(const RendererState* state)
+const char* waiting_screen_color(const RendererState* state)
 {
-    return scenes[select_scene(state)].severity;
+    return scenes[select_scene(state)].color;
 }
 
 static void rounded_box(cairo_t* cr, double x, double y, double width, double height, double radius)
@@ -228,16 +230,13 @@ static void sync_activity(GtkWidget* widget, gpointer data)
     WaitingScreen* screen = data;
     gboolean enabled = FALSE;
     g_object_get(gtk_widget_get_settings(widget), "gtk-enable-animations", &enabled, NULL);
-    if (enabled && screen->animation_enabled && gtk_widget_get_mapped(widget))
-    {
-        if (screen->activity_timer == 0)
-        {
-            screen->activity_timer = g_timeout_add(ACTIVITY_INTERVAL_MS, advance_activity, screen);
-        }
-    }
-    else
+    if (!enabled || !screen->animation_enabled || !gtk_widget_get_mapped(widget))
     {
         g_clear_handle_id(&screen->activity_timer, g_source_remove);
+    }
+    else if (screen->activity_timer == 0)
+    {
+        screen->activity_timer = g_timeout_add(ACTIVITY_INTERVAL_MS, advance_activity, screen);
     }
 }
 
@@ -273,7 +272,7 @@ static void fit_artwork(GtkDrawingArea* area, int width, int height, gpointer da
     /* On compact outputs the optional diagnostics can sit level with the corner N. */
     RendererState* state = renderer_state();
     int inset = 0;
-    if (compact && state->status_logo_mask != NULL)
+    if (compact && state->status_logo != NULL)
     {
         GtkWidget* logo = state->status_logo;
         int footprint = gtk_drawing_area_get_content_width(GTK_DRAWING_AREA(logo))
@@ -306,7 +305,7 @@ static void refresh_scene(const RendererState* state)
     if (screen->scene != next)
     {
         screen->scene = next;
-        logo_status_color(scenes[next].severity, &screen->accent);
+        gdk_rgba_parse(&screen->accent, scenes[next].color);
         set_text(screen->title, scenes[next].title);
         set_text(screen->subtitle, scenes[next].subtitle);
         gtk_widget_queue_draw(screen->artwork);
@@ -330,23 +329,30 @@ void show_waiting_screen(void)
     gtk_stack_set_visible_child(GTK_STACK(state->stack), state->waiting_view);
 }
 
-void update_waiting_status(
-    const char* agent_name, const char* agent_ip, const char* stage, const char* message)
+void webview_set_default_status(const char* agent_name, const char* friendly_name,
+    const char* agent_ip, const char* stage, const char* severity, const char* message)
 {
     RendererState* state = renderer_state();
-    WaitingScreen* screen = state->waiting_screen;
-    if (g_str_equal(stage, "proxy_connection_lost"))
+    gtk_label_set_text(GTK_LABEL(state->friendly_name), friendly_name != NULL ? friendly_name : "");
+    if (stage == NULL || *stage == '\0')
     {
-        state->proxy_relay_failure = TRUE;
+        stage = DEFAULT_STATUS_STAGE;
+    }
+    if (severity == NULL || *severity == '\0')
+    {
+        severity = "info";
+    }
+    g_print("[UI] Waiting status stage=%s severity=%s\n", stage, severity);
+
+    WaitingScreen* screen = state->waiting_screen;
+    gboolean proxy_lost = g_str_equal(stage, "proxy_connection_lost");
+    if (proxy_lost || g_str_equal(stage, "proxy_connection_restored"))
+    {
+        state->proxy_relay_failure = proxy_lost;
         if (screen->details != NULL)
         {
-            g_set_str(&screen->proxy_message, message);
+            g_set_str(&screen->proxy_message, proxy_lost ? message : NULL);
         }
-    }
-    else if (g_str_equal(stage, "proxy_connection_restored"))
-    {
-        state->proxy_relay_failure = FALSE;
-        g_clear_pointer(&screen->proxy_message, g_free);
     }
     else if (!g_str_equal(stage, "initializing") || state->control_state == CONTROL_STARTING)
     {
@@ -384,6 +390,8 @@ void update_waiting_status(
     {
         refresh_scene(state);
     }
+    playlist_connection_changed();
+    update_overlays();
 }
 
 static GtkWidget* append_label(GtkWidget* box, const char* style, const char* text)
@@ -396,6 +404,27 @@ static GtkWidget* append_label(GtkWidget* box, const char* style, const char* te
     gtk_label_set_max_width_chars(GTK_LABEL(label), 54);
     gtk_box_append(GTK_BOX(box), label);
     return label;
+}
+
+static GtkWidget* append_diagnostic(GtkWidget* box, const char* setting, int lines)
+{
+    if (!neodse_env_visibility(setting, FALSE))
+    {
+        return NULL;
+    }
+    GtkWidget* label = append_label(box, "waiting-details", "");
+    gtk_label_set_ellipsize(GTK_LABEL(label), PANGO_ELLIPSIZE_END);
+    gtk_label_set_lines(GTK_LABEL(label), lines);
+    return label;
+}
+
+static GtkWidget* append_drawing(WaitingScreen* screen, GtkDrawingAreaDrawFunc draw)
+{
+    GtkWidget* area = gtk_drawing_area_new();
+    gtk_widget_set_halign(area, GTK_ALIGN_CENTER);
+    gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(area), draw, screen, NULL);
+    gtk_box_append(GTK_BOX(screen->content), area);
+    return area;
 }
 
 void create_waiting_screen(void)
@@ -420,42 +449,29 @@ void create_waiting_screen(void)
     gtk_widget_set_margin_end(screen->content, SCREEN_MARGIN);
     gtk_overlay_add_overlay(GTK_OVERLAY(state->waiting_view), screen->content);
 
-    screen->artwork = gtk_drawing_area_new();
-    gtk_widget_set_halign(screen->artwork, GTK_ALIGN_CENTER);
-    gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(screen->artwork), draw_artwork, screen, NULL);
-    gtk_box_append(GTK_BOX(screen->content), screen->artwork);
+    screen->artwork = append_drawing(screen, draw_artwork);
     g_signal_connect(base, "resize", G_CALLBACK(fit_artwork), screen);
 
     screen->title = append_label(screen->content, "waiting-title", scenes[SCENE_STARTING].title);
     screen->subtitle
         = append_label(screen->content, "waiting-subtitle", scenes[SCENE_STARTING].subtitle);
-    logo_status_color(scenes[SCENE_STARTING].severity, &screen->accent);
+    gdk_rgba_parse(&screen->accent, scenes[SCENE_STARTING].color);
 
-    screen->activity = gtk_drawing_area_new();
-    gtk_widget_set_halign(screen->activity, GTK_ALIGN_CENTER);
+    screen->activity = append_drawing(screen, draw_activity);
     gtk_drawing_area_set_content_width(GTK_DRAWING_AREA(screen->activity), 44);
     gtk_drawing_area_set_content_height(GTK_DRAWING_AREA(screen->activity), 12);
-    gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(screen->activity), draw_activity, screen, NULL);
-    gtk_box_append(GTK_BOX(screen->content), screen->activity);
     g_signal_connect(screen->activity, "map", G_CALLBACK(sync_activity), screen);
     g_signal_connect(screen->activity, "unmap", G_CALLBACK(sync_activity), screen);
     g_signal_connect_object(gtk_widget_get_settings(screen->activity),
         "notify::gtk-enable-animations", G_CALLBACK(activity_preference_changed), screen->activity,
         0);
 
-    if (neodse_env_visibility("NEODSE_UI_STATUS_MESSAGE", FALSE))
+    screen->details = append_diagnostic(screen->content, "NEODSE_UI_STATUS_MESSAGE", 2);
+    if (screen->details != NULL)
     {
-        screen->details = append_label(screen->content, "waiting-details", "");
-        gtk_label_set_ellipsize(GTK_LABEL(screen->details), PANGO_ELLIPSIZE_END);
-        gtk_label_set_lines(GTK_LABEL(screen->details), 2);
         gtk_widget_set_visible(screen->details, FALSE);
     }
-    if (neodse_env_visibility("NEODSE_UI_DEVICE_INFO", FALSE))
-    {
-        screen->device_info = append_label(screen->content, "waiting-details", "");
-        gtk_label_set_ellipsize(GTK_LABEL(screen->device_info), PANGO_ELLIPSIZE_END);
-        gtk_label_set_lines(GTK_LABEL(screen->device_info), 1);
-    }
+    screen->device_info = append_diagnostic(screen->content, "NEODSE_UI_DEVICE_INFO", 1);
 
     install_overlay_css(".waiting-screen { background-color: #0b1019; }"
                         " .waiting-title { color: #f1f5fa; font-size: 54px; font-weight: 700; }"

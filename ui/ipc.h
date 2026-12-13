@@ -14,6 +14,14 @@
 
 #define NEODSE_IPC_MAX_BYTES (1024U * 1024U)
 
+typedef enum
+{
+    IPC_ACCEPTED,
+    IPC_INVALID_COMMAND,
+    IPC_NOT_APPLIED,
+    IPC_INVALID_FRAME
+} IpcResult;
+
 /* Cancels queued work and joins the IPC listener during shutdown. */
 void ipc_stop(void);
 void ipc_cancel_pending(void);
@@ -28,7 +36,6 @@ gboolean ipc_start(void);
 void ipc_proxy_state_changed(void);
 
 /* Parses one bounded command and optionally waits for main-thread application. */
-gboolean ipc_process_message(
-    const char* message, char** error_message, gboolean wait_for_application);
+IpcResult ipc_process_message(const char* message, gboolean wait_for_application);
 
 #endif

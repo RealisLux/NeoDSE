@@ -16,6 +16,12 @@
 #ifndef NEODSE_ASSET_DIR
 #define NEODSE_ASSET_DIR "/usr/share/neodse"
 #endif
+
+#define STATUS_COLOR_INFO "#6fa5fe"
+#define STATUS_COLOR_SUCCESS "#41c78f"
+#define STATUS_COLOR_WARNING "#eeab4e"
+#define STATUS_COLOR_CRITICAL "#ed6464"
+
 typedef struct WaitingScreen WaitingScreen;
 
 typedef enum
@@ -39,12 +45,37 @@ typedef struct
     GThread* owner;
     GtkWidget* window;
     GtkWidget* stack;
-    WebKitWebView* views[MAX_VIEWS];
-    Playlist playlist;
     GtkWidget* waiting_view;
     WaitingScreen* waiting_screen;
+
+    WebKitWebView* views[MAX_VIEWS];
+    Playlist playlist;
+    guint rotation_timer;
+    guint retry_timers[MAX_VIEWS];
+    guint disconnect_grace_seconds;
+    guint disconnect_timer;
+    gboolean playlist_disconnected;
+    double webview_zoom_level;
+
     WebKitNetworkSession* network_session;
+    char* proxy_url;
+    WebKitCredential* proxy_credential;
+    ControlState control_state;
+    gboolean proxy_relay_failure;
+    /* Bit i stays set until playlist view i recovers or is discarded. */
+    guint proxy_content_failures;
+
+    gboolean show_overlays_on_waiting;
+    gboolean show_friendly_name;
+    gboolean show_clock;
+    GtkWidget* friendly_name;
+    GtkWidget* clock;
+    guint clock_timer;
     GtkWidget* notification_banner;
+    GtkWidget* banner_label;
+    guint custom_banner_timer;
+    double banner_scale;
+
     GtkWidget* border;
     guint border_timer;
     gint64 border_flash_deadline;
@@ -52,37 +83,17 @@ typedef struct
     gboolean border_flash_visible;
     int border_width;
     GdkRGBA border_color;
-    GtkWidget* friendly_name;
-    GtkWidget* clock;
+
     GtkWidget* status_logo;
-    GtkWidget* banner_label;
-    guint rotation_timer;
-    guint disconnect_grace_seconds;
-    guint disconnect_timer;
-    gboolean playlist_disconnected;
-    guint retry_timers[MAX_VIEWS];
-    guint custom_banner_timer;
-    guint clock_timer;
     GdkRGBA status_logo_color;
     cairo_surface_t* status_logo_mask;
-    gboolean proxy_auth_received;
-    ControlState control_state;
-    gboolean proxy_relay_failure;
-    /* Bit i stays set until playlist view i recovers or is discarded. */
-    guint proxy_content_failures;
-    gboolean show_friendly_name;
-    gboolean show_clock;
-    gboolean show_status_logo;
-    gboolean show_overlays_on_waiting;
-    double webview_zoom_level;
-    double banner_scale;
-    double friendly_name_scale;
-    double clock_scale;
-    double status_logo_scale;
-    char* proxy_url;
-    char* proxy_agent_id;
-    char* proxy_auth_token;
 } RendererState;
+
+static inline gboolean overlays_visible(const RendererState* state)
+{
+    return state->show_overlays_on_waiting
+        || gtk_stack_get_visible_child(GTK_STACK(state->stack)) != state->waiting_view;
+}
 
 RendererState* renderer_state(void);
 void playlist_clear(void);
@@ -96,15 +107,10 @@ void destroy_border(void);
 void update_border(void);
 void update_overlays(void);
 void create_waiting_screen(void);
-void update_waiting_status(
-    const char* agent_name, const char* agent_ip, const char* stage, const char* message);
-const char* waiting_screen_severity(const RendererState* state);
+const char* waiting_screen_color(const RendererState* state);
 void destroy_waiting_screen(void);
-GtkWidget* create_status_logo(void);
+void create_status_logo(GtkOverlay* overlay);
 void update_status_logo(void);
-void logo_status_color(const char* severity, GdkRGBA* color);
 WebKitWebView* create_web_view(int index);
 void show_waiting_screen(void);
-void browser_configure_view(WebKitWebView* view);
-void browser_configure_session(WebKitNetworkSession* session);
 #endif

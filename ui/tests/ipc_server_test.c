@@ -39,7 +39,6 @@ int __real_open(const char* path, int flags, ...);
 int __real_openat(int directory, const char* path, int flags, ...);
 int __real_fstat(int fd, struct stat* information);
 int __real_fchmodat(int directory, const char* path, mode_t mode, int flags);
-struct passwd* __real_getpwnam(const char* name);
 int __open_2(const char* path, int flags);
 int __openat_2(int directory, const char* path, int flags);
 
@@ -137,16 +136,14 @@ int __wrap_fchmodat(int directory, const char* path, mode_t mode, int flags)
     return __real_fchmodat(directory, path, mode, flags);
 }
 
-/* __wrap_getpwnam makes the current unprivileged test process the configured agent. */
-struct passwd* __wrap_getpwnam(const char* name)
+/* Make the current unprivileged test process the configured agent. */
+struct passwd* __wrap_g_unix_get_passwd_entry(const char* name, GError** error)
 {
-    if (strcmp(name, "neodse-agent") == 0)
-    {
-        static struct passwd account;
-        account.pw_uid = geteuid();
-        return &account;
-    }
-    return __real_getpwnam(name);
+    (void)error;
+    g_assert_cmpstr(name, ==, "neodse-agent");
+    struct passwd* account = g_new0(struct passwd, 1);
+    account->pw_uid = geteuid();
+    return account;
 }
 
 /* ipc_receive_message blocks until the test client or server closes. */
@@ -161,13 +158,11 @@ ssize_t ipc_receive_message(int client, char* buffer, size_t capacity)
 void ipc_cancel_pending(void) { }
 
 /* ipc_process_message is unreachable because the client sends no command. */
-gboolean ipc_process_message(
-    const char* message, char** error_message, gboolean wait_for_application)
+IpcResult ipc_process_message(const char* message, gboolean wait_for_application)
 {
     (void)message;
-    (void)error_message;
     (void)wait_for_application;
-    return FALSE;
+    return IPC_INVALID_COMMAND;
 }
 
 /* prepare_fixture isolates the runtime directory and socket without starting the server. */

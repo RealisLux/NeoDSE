@@ -67,8 +67,7 @@ void playlist_clear(void)
     for (int i = 0; i < count; i++)
     {
         g_clear_handle_id(&state->retry_timers[i], g_source_remove);
-        WebKitWebView* view = state->views[i];
-        state->views[i] = NULL;
+        WebKitWebView* view = g_steal_pointer(&state->views[i]);
         webkit_web_view_stop_loading(view);
         gtk_stack_remove(GTK_STACK(state->stack), GTK_WIDGET(view));
     }
@@ -99,7 +98,7 @@ static gboolean update_from_clock(gpointer data)
     }
 
     int index = 0;
-    if (playlist->count > 1 && playlist->interval > 0)
+    if (playlist->interval > 0)
     {
         gint64 elapsed = (gint64)now - (gint64)playlist->start_time;
         index = (int)((elapsed / playlist->interval) % playlist->count);
@@ -154,7 +153,7 @@ void playlist_sync(int interval, time_t start_time)
     state->rotation_timer = g_timeout_add_seconds(1, update_from_clock, NULL);
 }
 
-void playlist_apply(char** urls, int count, int interval, time_t start_time)
+void playlist_apply(const char* const* urls, int count, int interval, time_t start_time)
 {
     RendererState* state = renderer_state();
     playlist_clear();

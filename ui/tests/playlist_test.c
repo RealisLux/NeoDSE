@@ -21,7 +21,7 @@ typedef struct
 
 typedef struct
 {
-    char* url;
+    const char* url;
     int index;
     int reloads;
     int cache_bypassing_reloads;
@@ -134,13 +134,11 @@ GtkStackPage* gtk_stack_add_child(GtkStack* stack, GtkWidget* child)
 void gtk_stack_remove(GtkStack* stack, GtkWidget* child)
 {
     (void)stack;
-    TestView* view = (TestView*)child;
     if (visible_view == child)
     {
         visible_view = NULL;
     }
-    g_free(view->url);
-    g_free(view);
+    g_free(child);
     removed_views++;
 }
 
@@ -161,9 +159,7 @@ gboolean gtk_widget_grab_focus(GtkWidget* widget)
 /* webkit_web_view_load_uri records initial loads so synchronization can preserve them. */
 void webkit_web_view_load_uri(WebKitWebView* web_view, const gchar* uri)
 {
-    TestView* view = (TestView*)web_view;
-    g_free(view->url);
-    view->url = g_strdup(uri);
+    ((TestView*)web_view)->url = uri;
     loaded_views++;
 }
 
@@ -200,7 +196,6 @@ void update_overlays(void) { }
 static void reset_fixture(void)
 {
     memset(&state, 0, sizeof(state));
-    memset(timers, 0, sizeof(timers));
     timer_count = 0;
     elapsed_seconds = 0;
     wall_clock = 1000;
@@ -214,7 +209,7 @@ static void reset_fixture(void)
 /* apply_playlist exercises the public production entry point with distinct documents. */
 static void apply_playlist(int count, int interval, time_t start)
 {
-    char* urls[]
+    const char* urls[]
         = { "https://example.test/one", "https://example.test/two", "https://example.test/three" };
     playlist_apply(urls, count, interval, start);
     for (int i = 0; i < count; i++)
@@ -229,6 +224,13 @@ static void assert_visible(int index)
     g_assert_true(
         visible_view == (index < 0 ? state.waiting_view : GTK_WIDGET(state.views[index])));
     g_assert_cmpint(state.playlist.started, ==, index >= 0);
+}
+
+/* Step the wall clock independently from the timer that observes it. */
+static void tick_at(time_t now)
+{
+    wall_clock = now;
+    advance_timers(1);
 }
 
 /* finish_fixture checks that returning to default cancels every timer and frees every view. */
@@ -364,8 +366,7 @@ static void test_waiting_clock_steps(void)
     wall_clock = 500;
     advance_timers(5);
     assert_visible(-1);
-    wall_clock = 2040;
-    advance_timers(1);
+    tick_at(2040);
     assert_visible(1);
     finish_fixture();
 }
@@ -378,8 +379,7 @@ static void test_backward_step_past_original_deadline(void)
     wall_clock = 500;
     advance_timers(5);
     assert_visible(-1);
-    wall_clock = 1002;
-    advance_timers(1);
+    tick_at(1002);
     assert_visible(0);
     finish_fixture();
 }
@@ -390,14 +390,11 @@ static void test_active_clock_rollback(void)
     reset_fixture();
     apply_playlist(3, 10, 1000);
     assert_visible(0);
-    wall_clock = 1040;
-    advance_timers(1);
+    tick_at(1040);
     assert_visible(1);
-    wall_clock = 999;
-    advance_timers(1);
+    tick_at(999);
     assert_visible(-1);
-    wall_clock = 1020;
-    advance_timers(1);
+    tick_at(1020);
     assert_visible(2);
     finish_fixture();
 }
@@ -418,13 +415,11 @@ static void test_single_page_without_interval(void)
     reset_fixture();
     apply_playlist(1, 0, 1000);
     assert_visible(0);
-    wall_clock = 1000 + PLAYLIST_INTERVAL_MAX;
-    advance_timers(1);
+    tick_at(1000 + PLAYLIST_INTERVAL_MAX);
     assert_visible(0);
     playlist_sync(0, wall_clock + 100);
     assert_visible(-1);
-    wall_clock += 100;
-    advance_timers(1);
+    tick_at(wall_clock + 100);
     assert_visible(0);
     finish_fixture();
 }
@@ -453,8 +448,7 @@ static void test_sync_preserves_views_and_retry(void)
     g_assert_cmpuint(state.retry_timers[1], ==, 0);
     playlist_sync(20, 3000);
     assert_visible(-1);
-    wall_clock = 3100;
-    advance_timers(1);
+    tick_at(3100);
     assert_visible(2);
     g_assert_cmpmem(views, sizeof(views), state.views, sizeof(state.views));
     g_assert_cmpint(loaded_views, ==, 3);

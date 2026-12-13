@@ -6,82 +6,75 @@
  */
 
 #include "renderer_state.h"
+#include "validation.h"
 
 #define STATUS_LOGO_HEIGHT 32
 #define STATUS_LOGO_ASPECT (650.0 / 430.0)
 
-/* The fallback scenes and playlist indicator share one palette. */
-void logo_status_color(const char* severity, GdkRGBA* color)
-{
-    const char* value = "#6fa5fe";
-    if (g_strcmp0(severity, "success") == 0)
-    {
-        value = "#41c78f";
-    }
-    else if (g_strcmp0(severity, "warning") == 0)
-    {
-        value = "#eeab4e";
-    }
-    else if (g_strcmp0(severity, "critical") == 0)
-    {
-        value = "#ed6464";
-    }
-    gdk_rgba_parse(color, value);
-}
-
-/* draw_status_logo tints the cached mask with the current connection color. */
 static void draw_status_logo(
     GtkDrawingArea* area, cairo_t* cr, int width, int height, gpointer user_data)
 {
     (void)area;
-    (void)user_data;
-    RendererState* state = renderer_state();
-    if (state->status_logo_mask == NULL)
+    RendererState* state = user_data;
+    cairo_surface_t* mask = state->status_logo_mask;
+    cairo_scale(cr, (double)width / cairo_image_surface_get_width(mask),
+        (double)height / cairo_image_surface_get_height(mask));
+    gdk_cairo_set_source_rgba(cr, &state->status_logo_color);
+    cairo_mask_surface(cr, mask, 0, 0);
+}
+
+void create_status_logo(GtkOverlay* overlay)
+{
+    gboolean show = neodse_env_visibility("NEODSE_UI_STATUS_LOGO", TRUE);
+    double scale = neodse_env_scale("NEODSE_STATUS_LOGO_SCALE");
+    if (!show)
     {
         return;
     }
-    cairo_scale(cr, (double)width / cairo_image_surface_get_width(state->status_logo_mask),
-        (double)height / cairo_image_surface_get_height(state->status_logo_mask));
-    gdk_cairo_set_source_rgba(cr, &state->status_logo_color);
-    cairo_mask_surface(cr, state->status_logo_mask, 0, 0);
-}
-
-/* create_status_logo builds a non-interactive, transparent bottom-right indicator. */
-GtkWidget* create_status_logo(void)
-{
+    const char* path = NEODSE_ASSET_DIR "/logo-status-mask.png";
+    cairo_surface_t* mask = cairo_image_surface_create_from_png(path);
+    cairo_status_t status = cairo_surface_status(mask);
+    if (status != CAIRO_STATUS_SUCCESS)
+    {
+        g_printerr("[UI] ! Cannot load %s: %s\n", path, cairo_status_to_string(status));
+        cairo_surface_destroy(mask);
+        return;
+    }
     RendererState* state = renderer_state();
+    state->status_logo_mask = mask;
     GtkWidget* logo = gtk_drawing_area_new();
+    state->status_logo = logo;
     gtk_widget_set_can_target(logo, FALSE);
     gtk_widget_set_halign(logo, GTK_ALIGN_END);
     gtk_widget_set_valign(logo, GTK_ALIGN_END);
-    int height = (int)(STATUS_LOGO_HEIGHT * state->status_logo_scale + 0.5);
-    int width = (int)(STATUS_LOGO_HEIGHT * STATUS_LOGO_ASPECT * state->status_logo_scale + 0.5);
-    int margin = (int)(24.0 * state->status_logo_scale + 0.5);
-    gtk_drawing_area_set_content_width(GTK_DRAWING_AREA(logo), width);
-    gtk_drawing_area_set_content_height(GTK_DRAWING_AREA(logo), height);
+    int margin = (int)(24.0 * scale + 0.5);
+    gtk_drawing_area_set_content_width(
+        GTK_DRAWING_AREA(logo), (int)(STATUS_LOGO_HEIGHT * STATUS_LOGO_ASPECT * scale + 0.5));
+    gtk_drawing_area_set_content_height(
+        GTK_DRAWING_AREA(logo), (int)(STATUS_LOGO_HEIGHT * scale + 0.5));
     gtk_widget_set_margin_end(logo, margin);
     gtk_widget_set_margin_bottom(logo, margin);
-    gtk_widget_set_visible(logo, FALSE);
-    gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(logo), draw_status_logo, NULL, NULL);
-    if (state->show_status_logo)
-    {
-        const char* path = NEODSE_ASSET_DIR "/logo-status-mask.png";
-        cairo_surface_t* mask = cairo_image_surface_create_from_png(path);
-        cairo_status_t status = cairo_surface_status(mask);
-        if (status == CAIRO_STATUS_SUCCESS)
-        {
-            state->status_logo_mask = mask;
-        }
-        else
-        {
-            g_printerr("[UI] ! Cannot load %s: %s\n", path, cairo_status_to_string(status));
-            cairo_surface_destroy(mask);
-        }
-    }
-    return logo;
+    gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(logo), draw_status_logo, state, NULL);
+    gtk_overlay_add_overlay(overlay, logo);
 }
 
-/* update_status_logo sets connection color independently from banner visibility. */
+static const char* connection_color(const RendererState* state, GtkWidget* screen)
+{
+    if (screen == state->waiting_view)
+    {
+        return waiting_screen_color(state);
+    }
+    if (state->control_state == CONTROL_DISCONNECTED || state->proxy_relay_failure)
+    {
+        return STATUS_COLOR_CRITICAL;
+    }
+    if (state->proxy_content_failures != 0)
+    {
+        return STATUS_COLOR_WARNING;
+    }
+    return webview_is_ready_for_remote_content() ? STATUS_COLOR_SUCCESS : STATUS_COLOR_INFO;
+}
+
 void update_status_logo(void)
 {
     RendererState* state = renderer_state();
@@ -89,37 +82,16 @@ void update_status_logo(void)
     {
         return;
     }
-    GtkWidget* screen
-        = state->stack != NULL ? gtk_stack_get_visible_child(GTK_STACK(state->stack)) : NULL;
-    gboolean visible = state->show_status_logo && state->status_logo_mask != NULL && screen != NULL;
-    gtk_widget_set_visible(state->status_logo, visible);
-    if (!visible)
+    GtkWidget* screen = gtk_stack_get_visible_child(GTK_STACK(state->stack));
+    gtk_widget_set_visible(state->status_logo, screen != NULL);
+    if (screen != NULL)
     {
-        return;
-    }
-
-    const char* severity = "success";
-    if (screen == state->waiting_view)
-    {
-        severity = waiting_screen_severity(state);
-    }
-    else if (state->control_state == CONTROL_DISCONNECTED || state->proxy_relay_failure)
-    {
-        severity = "critical";
-    }
-    else if (state->proxy_content_failures != 0)
-    {
-        severity = "warning";
-    }
-    else if (!webview_is_ready_for_remote_content())
-    {
-        severity = "info";
-    }
-    GdkRGBA color;
-    logo_status_color(severity, &color);
-    if (!gdk_rgba_equal(&state->status_logo_color, &color))
-    {
-        state->status_logo_color = color;
-        gtk_widget_queue_draw(state->status_logo);
+        GdkRGBA color;
+        gdk_rgba_parse(&color, connection_color(state, screen));
+        if (!gdk_rgba_equal(&state->status_logo_color, &color))
+        {
+            state->status_logo_color = color;
+            gtk_widget_queue_draw(state->status_logo);
+        }
     }
 }
