@@ -56,7 +56,7 @@ void create_border(GtkOverlay* overlay)
     gtk_overlay_add_overlay(overlay, state->border);
 }
 
-/* update_border applies the same waiting-screen gate as the banner. */
+/* A single timer and visibility decision keep the edge and symbol in phase. */
 void update_border(void)
 {
     RendererState* state = renderer_state();
@@ -64,8 +64,13 @@ void update_border(void)
     {
         return;
     }
-    gtk_widget_set_visible(state->border,
-        state->border_timer != 0 && state->border_flash_visible && overlays_visible(state));
+    gboolean visible
+        = state->border_timer != 0 && state->border_flash_visible && overlays_visible(state);
+    gtk_widget_set_visible(state->border, visible);
+    if (state->alert_symbol != NULL)
+    {
+        gtk_widget_set_visible(state->alert_symbol, visible);
+    }
 }
 
 /* expire_border hides the highlight without disturbing other overlays. */
@@ -101,18 +106,19 @@ void webview_show_border(const char* severity, guint duration_seconds)
     RendererState* state = renderer_state();
     destroy_border();
     state->border_flash_visible = TRUE;
+    state->border_severity = alert_severity(severity);
     /* Match the banner palette: info blue, warning orange, critical red. */
-    const char* color = "#1565c0";
-    if (g_strcmp0(severity, "critical") == 0)
-    {
-        color = "#c62828";
-    }
-    else if (g_strcmp0(severity, "warning") == 0)
-    {
-        color = "#ef6c00";
-    }
-    gdk_rgba_parse(&state->border_color, color);
+    static const char* const colors[] = {
+        [ALERT_INFO] = "#1565c0",
+        [ALERT_WARNING] = "#ef6c00",
+        [ALERT_CRITICAL] = "#c62828",
+    };
+    gdk_rgba_parse(&state->border_color, colors[state->border_severity]);
     gtk_widget_queue_draw(state->border);
+    if (state->alert_symbol != NULL)
+    {
+        gtk_widget_queue_draw(state->alert_symbol);
+    }
     if (state->border_flash_enabled)
     {
         state->border_flash_deadline

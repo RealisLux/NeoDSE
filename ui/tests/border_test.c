@@ -1,5 +1,5 @@
 /*
- * File purpose: Checks border pixels, input transparency, replacement, expiry, and cleanup.
+ * File purpose: Checks border and alert symbol pixels, visibility, expiry, and cleanup.
  * Copyright (c) 2026 RealisLux
  * SPDX-License-Identifier: MIT
  * Project: https://github.com/RealisLux/NeoDSE
@@ -13,6 +13,11 @@ static int waiting_marker;
 static int playlist_marker;
 static GtkWidget* visible_screen;
 static gboolean visible;
+static gboolean symbol_visible;
+static gboolean banner_visible;
+static int banner_marker;
+static int symbol_marker;
+static int icon_marker;
 static GtkDrawingAreaDrawFunc draw;
 static GSourceFunc expiry;
 static GSourceFunc flash;
@@ -35,8 +40,34 @@ void gtk_widget_set_can_target(GtkWidget* target, gboolean can_target)
 }
 void gtk_widget_set_visible(GtkWidget* target, gboolean value)
 {
+    if (target == state.border)
+    {
+        visible = value;
+    }
+    else if (target == state.alert_symbol && target != NULL)
+    {
+        symbol_visible = value;
+    }
+    else if (target == state.notification_banner && target != NULL)
+    {
+        banner_visible = value;
+    }
+}
+void update_status_logo(void) { }
+void gtk_widget_set_margin_top(GtkWidget* target, int margin)
+{
     (void)target;
-    visible = value;
+    (void)margin;
+}
+void gtk_widget_set_name(GtkWidget* target, const char* name)
+{
+    (void)target;
+    (void)name;
+}
+void gtk_label_set_text(GtkLabel* label, const char* text)
+{
+    (void)label;
+    (void)text;
 }
 void gtk_widget_queue_draw(GtkWidget* target) { (void)target; }
 void gtk_drawing_area_set_draw_func(
@@ -55,7 +86,6 @@ void gtk_overlay_add_overlay(GtkOverlay* overlay, GtkWidget* target)
 guint __wrap_g_timeout_add_seconds(guint interval, GSourceFunc function, gpointer data)
 {
     (void)data;
-    g_assert_false(state.border_flash_enabled);
     g_assert_cmpuint(interval, >=, 1);
     g_assert_cmpuint(interval, <=, 300);
     expiry = function;
@@ -272,6 +302,120 @@ static void test_border_width(void)
     g_unsetenv("NEODSE_BORDER_WIDTH");
 }
 
+static void assert_border_and_symbol(gboolean expected)
+{
+    g_assert_cmpint(visible, ==, expected);
+    g_assert_cmpint(symbol_visible, ==, expected);
+}
+
+static void test_alert_symbol(void)
+{
+    g_unsetenv("NEODSE_BORDER_FLASH");
+    create_border(NULL);
+    state.alert_symbol = (GtkWidget*)&symbol_marker;
+    state.notification_banner = (GtkWidget*)&banner_marker;
+    state.banner_icon = (GtkWidget*)&icon_marker;
+
+    /* A higher-severity banner cannot start or recolor the center symbol. */
+    webview_show_banner("Outage", "critical", 30);
+    GSourceFunc expire_banner = expiry;
+    g_assert_true(banner_visible);
+    assert_border_and_symbol(FALSE);
+    webview_show_border("info", 30);
+    guint original_timer = state.border_timer;
+    g_assert_cmpint(state.border_severity, ==, ALERT_INFO);
+    g_assert_cmpint(state.banner_severity, ==, ALERT_CRITICAL);
+    assert_border_and_symbol(TRUE);
+    g_assert_cmpint(expire_banner(NULL), ==, G_SOURCE_REMOVE);
+    g_assert_false(banner_visible);
+    g_assert_cmpuint(state.border_timer, ==, original_timer);
+    assert_border_and_symbol(TRUE);
+
+    visible_screen = state.waiting_view;
+    update_overlays();
+    assert_border_and_symbol(FALSE);
+    state.show_overlays_on_waiting = TRUE;
+    update_overlays();
+    assert_border_and_symbol(TRUE);
+    g_assert_cmpint(expiry(NULL), ==, G_SOURCE_REMOVE);
+    assert_border_and_symbol(FALSE);
+    state.show_overlays_on_waiting = FALSE;
+    visible_screen = (GtkWidget*)&playlist_marker;
+
+    /* Banner changes between flashes must preserve the hidden phase. */
+    state.border_flash_enabled = TRUE;
+    webview_show_border("warning", 30);
+    assert_border_and_symbol(TRUE);
+    dispatch_flash_after(500);
+    assert_border_and_symbol(FALSE);
+    original_timer = state.border_timer;
+    webview_show_banner("Maintenance", "info", 30);
+    guint banner_timer = state.custom_banner_timer;
+    g_assert_cmpuint(state.border_timer, ==, original_timer);
+    assert_border_and_symbol(FALSE);
+    g_assert_true(banner_visible);
+    dispatch_flash_after(500);
+    assert_border_and_symbol(TRUE);
+    dispatch_flash_after(500);
+    assert_border_and_symbol(FALSE);
+    webview_show_border("critical", 1);
+    assert_border_and_symbol(TRUE);
+    g_assert_cmpint(state.border_severity, ==, ALERT_CRITICAL);
+    dispatch_flash_after(500);
+    assert_border_and_symbol(FALSE);
+    dispatch_flash_after(500);
+    assert_border_and_symbol(FALSE);
+    g_assert_cmpuint(state.border_timer, ==, 0);
+    g_assert_true(banner_visible);
+    g_assert_cmpuint(state.custom_banner_timer, ==, banner_timer);
+    webview_show_banner(NULL, NULL, 0);
+    state.border_flash_enabled = FALSE;
+    state.alert_symbol = NULL;
+    state.notification_banner = NULL;
+    state.banner_icon = NULL;
+
+    g_setenv("NEODSE_UI_ALERT_SYMBOL", "hide", TRUE);
+    create_alert_symbol(NULL);
+    g_unsetenv("NEODSE_UI_ALERT_SYMBOL");
+    g_assert_null(state.alert_symbol);
+    webview_show_border("critical", 1);
+    g_assert_true(visible);
+    g_assert_cmpint(expiry(NULL), ==, G_SOURCE_REMOVE);
+}
+
+static void test_symbol_pixels(void)
+{
+    guint32 accents[] = { 0, 0x6fa5fe, 0xeeab4e, 0xed6464 };
+    for (AlertSeverity severity = ALERT_INFO; severity <= ALERT_CRITICAL; severity++)
+    {
+        state.border_severity = severity;
+        cairo_surface_t* surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 100, 100);
+        cairo_t* cr = cairo_create(surface);
+        draw_alert_symbol((GtkDrawingArea*)&symbol_marker, cr, 100, 100, &state);
+        cairo_destroy(cr);
+        cairo_surface_flush(surface);
+        guint32* pixels = (guint32*)cairo_image_surface_get_data(surface);
+        int stride = cairo_image_surface_get_stride(surface) / (int)sizeof(guint32);
+        g_assert_cmphex(pixels[0], ==, 0);
+        guint32 panel = pixels[60 * stride + 62] >> 24;
+        g_assert_cmpuint(panel, >, 0);
+        g_assert_cmpuint(panel, <, 255);
+        /* Distinguish the octagon's top corner and the triangle's narrow top. */
+        g_assert_cmpint(pixels[5 * stride + 31] != 0, ==, severity == ALERT_CRITICAL);
+        g_assert_cmpint(pixels[32 * stride + 20] == 0, ==, severity == ALERT_WARNING);
+        int edge = severity == ALERT_WARNING ? 93 : 92;
+        guint32 rim = pixels[edge * stride + 50];
+        for (int shift = 0; shift < 24; shift += 8)
+        {
+            int channel = (rim >> shift) & 255;
+            int expected = (accents[severity] >> shift) & 255;
+            g_assert_cmpint(ABS(channel - expected), <, 16);
+        }
+        cairo_surface_destroy(surface);
+    }
+    state.border_severity = ALERT_NONE;
+}
+
 int main(int argc, char** argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -285,5 +429,7 @@ int main(int argc, char** argv)
         "/border/flashing-finishes-visible-phase", test_flashing_finishes_visible_phase);
     g_test_add_func("/border/flash-setting", test_flash_setting);
     g_test_add_func("/border/width", test_border_width);
+    g_test_add_func("/alert/symbol", test_alert_symbol);
+    g_test_add_func("/alert/pixels", test_symbol_pixels);
     return g_test_run();
 }

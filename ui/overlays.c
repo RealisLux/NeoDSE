@@ -61,16 +61,18 @@ static GtkWidget* create_notification_banner(RendererState* state)
 {
     double scale = state->banner_scale;
     GtkWidget* box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, scaled(12, scale));
-    GtkWidget* icon = gtk_image_new_from_icon_name("dialog-information-symbolic");
+    state->banner_icon = gtk_drawing_area_new();
     state->banner_label = gtk_label_new("");
 
-    gtk_image_set_pixel_size(GTK_IMAGE(icon), scaled(24, scale));
+    gtk_widget_set_size_request(state->banner_icon, scaled(24, scale), scaled(24, scale));
+    gtk_drawing_area_set_draw_func(
+        GTK_DRAWING_AREA(state->banner_icon), draw_alert_symbol, state, NULL);
     /* Keep messages on one line, truncating them within the screen margins. */
     gtk_label_set_single_line_mode(GTK_LABEL(state->banner_label), TRUE);
     gtk_label_set_ellipsize(GTK_LABEL(state->banner_label), PANGO_ELLIPSIZE_END);
     gtk_label_set_justify(GTK_LABEL(state->banner_label), GTK_JUSTIFY_CENTER);
     gtk_widget_add_css_class(box, "notification-banner");
-    gtk_box_append(GTK_BOX(box), icon);
+    gtk_box_append(GTK_BOX(box), state->banner_icon);
     gtk_box_append(GTK_BOX(box), state->banner_label);
     gtk_widget_set_halign(box, GTK_ALIGN_CENTER);
     gtk_widget_set_valign(box, GTK_ALIGN_START);
@@ -110,6 +112,8 @@ void webview_show_banner(const char* message, const char* severity, guint durati
     g_clear_handle_id(&state->custom_banner_timer, g_source_remove);
     if (message != NULL)
     {
+        state->banner_severity = alert_severity(severity);
+        gtk_widget_queue_draw(state->banner_icon);
         gtk_label_set_text(GTK_LABEL(state->banner_label), message);
         gtk_widget_set_name(state->notification_banner, severity != NULL ? severity : "info");
         state->custom_banner_timer
@@ -140,6 +144,8 @@ void create_overlays(GtkOverlay* overlay)
     state->show_friendly_name = neodse_env_visibility("NEODSE_UI_FRIENDLY_NAME", TRUE);
     state->show_overlays_on_waiting = neodse_env_visibility(
         neodse_env_setting_name("NEODSE_UI_STATUS_OVERLAYS", "NEODSE_UI_WAITING_OVERLAYS"), FALSE);
+
+    create_alert_symbol(overlay);
 
     /* GTK measures the corner row at the taller visible label's actual height,
      * including its scaled font and padding. The banner then flows below it,

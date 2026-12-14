@@ -236,6 +236,23 @@ same three severity names, with files selected in the
 
 ### Highlight a screen that needs attention
 
+A border request also displays a translucent symbol in the center of the
+screen by default. Its shape identifies the severity even when colors are
+hard to distinguish.
+
+| Severity | Center symbol |
+| --- | --- |
+| `info` | Blue circle with an information mark |
+| `warning` | Amber triangle with an exclamation mark |
+| `critical` | Red octagon with an exclamation mark |
+
+The symbol appears and disappears with the border, including every flash
+when `NEODSE_BORDER_FLASH=on`. A banner has its own severity and duration.
+Sending a banner alone leaves the center clear, and a banner remains steady
+while a border flashes. To show only the border, set `NEODSE_UI_ALERT_SYMBOL=hide`
+in [display.env](CONFIGURATION.md#display-configuration-file) and restart
+`neodse-ui.service`.
+
 Use `alert_operator` to show a border with the same `info` (blue), `warning`
 (orange) or `critical` (red) palette as banners:
 

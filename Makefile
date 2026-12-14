@@ -103,7 +103,8 @@ ui-test ui-test-sanitize: verify-native-dependencies
 		-Wl,--wrap=time,--wrap=g_timeout_add_seconds,--wrap=g_timeout_add,--wrap=g_source_remove \
 		$(UI_LDFLAGS)
 	"$(BUILD_DIR)/neodse-ui-playlist-test$(UI_SUFFIX)"
-	$(CC) $(UI_TEST_CFLAGS) -DG_DISABLE_CAST_CHECKS ui/tests/border_test.c ui/border.c \
+	$(CC) $(UI_TEST_CFLAGS) -DG_DISABLE_CAST_CHECKS ui/tests/border_test.c \
+		ui/border.c ui/overlays.c ui/alert.c ui/validation.c \
 		-o "$(BUILD_DIR)/neodse-ui-border-test$(UI_SUFFIX)" \
 		$(call system_cflags,gtk4 webkitgtk-6.0) $$(pkg-config --libs gtk4) \
 		-Wl,--wrap=g_timeout_add_seconds,--wrap=g_timeout_add,--wrap=g_get_monotonic_time,--wrap=g_source_remove \

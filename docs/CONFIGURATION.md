@@ -261,11 +261,12 @@ the defaults below.
 | `NEODSE_UI_ZOOM` | `1.0` | WebKit content scale |
 | `NEODSE_UI_STATUS_ANIMATION` | `show` | Animate the activity dots on status screens. With `hide` or GTK animations disabled, the dots stay still |
 | `NEODSE_UI_STATUS_LOGO` | `show` | Static colored N indicating connection health on status screens and during playlist playback |
+| `NEODSE_UI_ALERT_SYMBOL` | `show` | Show a translucent symbol in the center with the screen border. It follows the border’s severity and flash timing. Banners work independently |
 | `NEODSE_UI_FRIENDLY_NAME` | `show` | Display-name overlay when `agent.friendly_name` is configured |
 | `NEODSE_UI_CLOCK` | `show` | Current device-local time in 24-hour `HH:MM:SS` format |
 | `NEODSE_UI_DEVICE_INFO` | `hide` | Agent name and LAN address on status screens |
 | `NEODSE_UI_STATUS_MESSAGE` | `hide` | Show additional agent diagnostics below the status-screen illustration and heading |
-| `NEODSE_UI_STATUS_OVERLAYS` | `hide` | Allow banners, screen borders, display name and clock on status screens, subject to their individual visibility settings |
+| `NEODSE_UI_STATUS_OVERLAYS` | `hide` | Allow banners, screen borders, the center alert symbol, display name and clock on status screens, subject to their individual visibility settings |
 
 Existing display configurations can still use these aliases. The current key
 takes precedence when both are set.

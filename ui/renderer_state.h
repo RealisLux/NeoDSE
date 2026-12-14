@@ -26,6 +26,14 @@ typedef struct WaitingScreen WaitingScreen;
 
 typedef enum
 {
+    ALERT_NONE,
+    ALERT_INFO,
+    ALERT_WARNING,
+    ALERT_CRITICAL,
+} AlertSeverity;
+
+typedef enum
+{
     CONTROL_STARTING,
     CONTROL_CONNECTING,
     CONTROL_CONNECTED,
@@ -72,11 +80,15 @@ typedef struct
     GtkWidget* clock;
     guint clock_timer;
     GtkWidget* notification_banner;
+    GtkWidget* banner_icon;
+    AlertSeverity banner_severity;
     GtkWidget* banner_label;
     guint custom_banner_timer;
     double banner_scale;
 
     GtkWidget* border;
+    GtkWidget* alert_symbol;
+    AlertSeverity border_severity;
     guint border_timer;
     gint64 border_flash_deadline;
     gboolean border_flash_enabled;
@@ -102,6 +114,9 @@ void playlist_record_view_failure(WebKitWebView* view, int index, gboolean faile
 void create_overlays(GtkOverlay* overlay);
 void install_overlay_css(const char* css);
 void destroy_overlays(void);
+AlertSeverity alert_severity(const char* severity);
+void create_alert_symbol(GtkOverlay* overlay);
+void draw_alert_symbol(GtkDrawingArea* area, cairo_t* cr, int width, int height, gpointer data);
 void create_border(GtkOverlay* overlay);
 void destroy_border(void);
 void update_border(void);
