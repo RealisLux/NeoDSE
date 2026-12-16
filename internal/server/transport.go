@@ -55,7 +55,13 @@ func (s *Server) handleHello(agentID, connectionID string, payload, channelKey, 
 	if err != nil {
 		return fmt.Errorf("derive session keys: %w", err)
 	}
-	session := &agentSession{id: sessionID, connectionID: connectionID, credential: fingerprint, done: make(chan struct{}), keys: keys}
+	ctx, cancel := boundedStoreContext()
+	defer cancel()
+	current, tenant, err := s.store.AgentIdentity(ctx, agentID)
+	if err != nil || current != fingerprint {
+		return errors.New("agent enrollment changed")
+	}
+	session := &agentSession{tenantID: tenant, id: sessionID, connectionID: connectionID, credential: fingerprint, done: make(chan struct{}), keys: keys}
 	welcome := protocol.Welcome{Protocol: protocol.Version, AgentID: agentID, ClientNonce: hello.ClientNonce, ServerNonce: serverNonce, SessionID: sessionID, Timestamp: time.Now().UTC().Format(time.RFC3339Nano)}
 	welcome.Signature, err = protocol.SignWelcome(welcome, handshakeKey)
 	if err != nil {
@@ -75,7 +81,7 @@ func (s *Server) handleHello(agentID, connectionID string, payload, channelKey, 
 		s.clearSession(agentID, session)
 		return fmt.Errorf("reconcile authoritative state: %w", err)
 	}
-	s.rejectPendingDeliveries(agentID)
+	s.rejectPendingDeliveries(tenant, agentID)
 	return nil
 }
 
@@ -157,14 +163,14 @@ func (s *Server) authenticatedSession(ctx context.Context, agentID string) *agen
 		s.clearSession(agentID, session)
 		return nil
 	}
-	current, lookupErr := s.store.AgentKey(ctx, agentID)
+	current, tenant, lookupErr := s.store.AgentIdentity(ctx, agentID)
 	// A cancelled caller cannot establish authority, but its request lifetime
 	// must not revoke an unrelated agent connection or another viewer's relay.
 	// The next call still checks SQLite before using the retained session.
 	if errors.Is(lookupErr, context.Canceled) || errors.Is(lookupErr, context.DeadlineExceeded) {
 		return nil
 	}
-	if lookupErr != nil || current != session.credential {
+	if lookupErr != nil || current != session.credential || tenant != session.tenantID {
 		s.clearSession(agentID, session)
 		return nil
 	}

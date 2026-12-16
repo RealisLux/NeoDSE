@@ -147,7 +147,7 @@ func TestDisplayStreamCancellationReleasesRelay(t *testing.T) {
 			defer host.Close()
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
-			request, err := http.NewRequestWithContext(ctx, http.MethodGet, host.URL+"/api/v1/agents/agent/display/stream", nil)
+			request, err := http.NewRequestWithContext(ctx, http.MethodGet, host.URL+testBase+"/agents/agent/display/stream", nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -215,7 +215,7 @@ func TestDisplayStreamStartupFailureReleasesRelay(t *testing.T) {
 	server := testServerWithAgents(t, Config{}, "agent")
 	handler, token := testAPI(t, server)
 	displayTestReplies(t, server, "error")
-	request := httptest.NewRequest(http.MethodGet, "/api/v1/agents/agent/display/stream", nil)
+	request := httptest.NewRequest(http.MethodGet, testBase+"/agents/agent/display/stream", nil)
 	request.Header.Set("Authorization", "Bearer "+token)
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
@@ -239,7 +239,7 @@ func TestDisplayStreamFrameBounds(t *testing.T) {
 			defer host.Close()
 			client := host.Client()
 			client.Timeout = 5 * time.Second
-			request, err := http.NewRequest(http.MethodGet, host.URL+"/api/v1/agents/agent/display/stream", nil)
+			request, err := http.NewRequest(http.MethodGet, host.URL+testBase+"/agents/agent/display/stream", nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -283,7 +283,7 @@ func TestDisplayStreamFrameBounds(t *testing.T) {
 func TestDisplayStreamRejectsRequestBody(t *testing.T) {
 	server := testServerWithAgents(t, Config{}, "agent")
 	handler, token := testAPI(t, server)
-	request := httptest.NewRequest(http.MethodGet, "/api/v1/agents/agent/display/stream", strings.NewReader("input"))
+	request := httptest.NewRequest(http.MethodGet, testBase+"/agents/agent/display/stream", strings.NewReader("input"))
 	request.Header.Set("Authorization", "Bearer "+token)
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
@@ -298,12 +298,12 @@ func TestDisplayAuthorizationTracksAccountChanges(t *testing.T) {
 		t.Run(change, func(t *testing.T) {
 			server := testServerWithAgents(t, Config{}, "agent")
 			ctx := context.Background()
-			input := serviceAccountInput{Name: "viewer", Roles: []Role{RoleViewer}, Agents: []string{"agent"}}
-			account, token, err := server.createServiceAccount(ctx, input, false)
+			input := serviceAccountInput{Name: "viewer", Administrator: false}
+			account, token, err := testOperator(t, server, "viewer", RoleViewer)
 			if err != nil {
 				t.Fatal(err)
 			}
-			relay := &displayRelay{agentID: "agent", tokenID: strings.Split(token, "_")[1], tokenDigest: sha256.Sum256([]byte(token))}
+			relay := &displayRelay{session: server.sessions["agent"], agentID: "agent", tokenID: strings.Split(token, "_")[1], tokenDigest: sha256.Sum256([]byte(token))}
 			if !server.displayAuthorized(ctx, relay) {
 				t.Fatal("fresh viewer rejected")
 			}
@@ -319,7 +319,9 @@ func TestDisplayAuthorizationTracksAccountChanges(t *testing.T) {
 				case "disable":
 					input.Disabled = true
 				case "scope":
-					input.Agents = nil
+					if err := server.store.ReplaceMembership(ctx, testTenant, account.ID, nil); err != nil {
+						t.Fatal(err)
+					}
 				case "expire":
 					expired := time.Now().Add(-time.Minute)
 					input.ExpiresAt = &expired
@@ -338,7 +340,7 @@ func TestDisplayAuthorizationTracksAccountChanges(t *testing.T) {
 
 // TestOpenDisplayClosesAfterRevocation exercises account and agent revocation on real HTTP streams.
 func TestOpenDisplayClosesAfterRevocation(t *testing.T) {
-	for _, mode := range []string{"token", "agent rotation", "agent removal", "storage failure"} {
+	for _, mode := range []string{"token", "membership", "agent rotation", "agent removal", "storage failure"} {
 		t.Run(mode, func(t *testing.T) { testOpenDisplayRevocation(t, mode) })
 	}
 }
@@ -347,7 +349,7 @@ func TestOpenDisplayClosesAfterRevocation(t *testing.T) {
 func testOpenDisplayRevocation(t *testing.T, mode string) {
 	t.Helper()
 	server := testServerWithAgents(t, Config{}, "agent")
-	account, token, err := server.createServiceAccount(context.Background(), serviceAccountInput{Name: "viewer", Roles: []Role{RoleViewer}, AllAgents: true}, false)
+	account, token, err := testOperator(t, server, "viewer", RoleViewer)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -358,7 +360,7 @@ func testOpenDisplayRevocation(t *testing.T, mode string) {
 		server.controllerHandler().ServeHTTP(w, r)
 	}))
 	defer host.Close()
-	request, err := http.NewRequest(http.MethodGet, host.URL+"/api/v1/agents/agent/display/stream", nil)
+	request, err := http.NewRequest(http.MethodGet, host.URL+testBase+"/agents/agent/display/stream", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -375,10 +377,12 @@ func testOpenDisplayRevocation(t *testing.T, mode string) {
 	switch mode {
 	case "token":
 		_, err = server.store.RotateAccountToken(context.Background(), account.ID, time.Now())
+	case "membership":
+		err = server.store.ReplaceMembership(t.Context(), testTenant, account.ID, nil)
 	case "agent rotation":
 		err = enrollTestKey(context.Background(), server.store, "agent", strings.Repeat("cd", 32), true, time.Now())
 	case "agent removal":
-		err = server.store.RemoveAgent(context.Background(), "agent")
+		err = server.store.RemoveAgent(context.Background(), testTenant, "agent")
 	case "storage failure":
 		err = server.store.Close()
 	}
@@ -412,7 +416,7 @@ func TestRevokedAgentDisplay(t *testing.T) {
 				case "rotate":
 					err = enrollTestKey(context.Background(), s.store, "display", strings.Repeat("cd", 32), true, time.Now())
 				case "remove":
-					err = s.store.RemoveAgent(context.Background(), "display")
+					err = s.store.RemoveAgent(context.Background(), testTenant, "display")
 				case "unavailable":
 					err = s.store.Close()
 				}
@@ -460,7 +464,7 @@ func TestDisplayStreamIdleDeadlineAndReplacement(t *testing.T) {
 	host.Config.WriteTimeout = 50 * time.Millisecond
 	host.Start()
 	defer host.Close()
-	request, err := http.NewRequest(http.MethodGet, host.URL+"/api/v1/agents/agent/display/stream", nil)
+	request, err := http.NewRequest(http.MethodGet, host.URL+testBase+"/agents/agent/display/stream", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -512,10 +516,10 @@ func TestDisplayStreamIdleDeadlineAndReplacement(t *testing.T) {
 	}
 }
 
-// TestDisplayStreamAccessPolicy verifies the route uses ordinary bearer and agent-scope checks.
+// TestDisplayStreamAccessPolicy verifies the route uses ordinary bearer and tenant checks.
 func TestDisplayStreamAccessPolicy(t *testing.T) {
 	server := testServerWithAgents(t, Config{}, "agent", "other")
-	_, token, err := server.createServiceAccount(context.Background(), serviceAccountInput{Name: "viewer", Roles: []Role{RoleViewer}, Agents: []string{"other"}}, false)
+	_, token, err := server.createServiceAccount(context.Background(), serviceAccountInput{Name: "viewer", Administrator: false}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -524,11 +528,11 @@ func TestDisplayStreamAccessPolicy(t *testing.T) {
 		status        int
 	}{
 		{http.MethodGet, "", http.StatusUnauthorized},
-		{http.MethodGet, token, http.StatusForbidden},
-		{http.MethodPost, token, http.StatusMethodNotAllowed},
-		{http.MethodDelete, token, http.StatusMethodNotAllowed},
+		{http.MethodGet, token, http.StatusNotFound},
+		{http.MethodPost, token, http.StatusNotFound},
+		{http.MethodDelete, token, http.StatusNotFound},
 	} {
-		request := httptest.NewRequest(scenario.method, "/api/v1/agents/agent/display/stream", nil)
+		request := httptest.NewRequest(scenario.method, testBase+"/agents/agent/display/stream", nil)
 		if scenario.token != "" {
 			request.Header.Set("Authorization", "Bearer "+scenario.token)
 		}

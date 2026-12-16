@@ -390,10 +390,10 @@ func TestFleetIntegration(t *testing.T) {
 	cycles := 0
 	for time.Since(started) < duration {
 		round := time.Now()
-		event := fleetRequest(t, client, api.URL, token, "PUT", "/api/v1/agents/broadcast/playlist", `{"urls":["https://display.example/integration"]}`)
+		event := fleetRequest(t, client, api.URL, token, "PUT", testBase+"/agents/broadcast/playlist", `{"urls":["https://display.example/integration"]}`)
 		fleetWaitEvent(t, controller, failures, event, 99, "accepted")
 		stateLatency := time.Since(round)
-		event = fleetRequest(t, client, api.URL, token, "POST", "/api/v1/agents/broadcast/banner", `{"message":"integration","severity":"info","duration_seconds":1}`)
+		event = fleetRequest(t, client, api.URL, token, "POST", testBase+"/agents/broadcast/banner", `{"message":"integration","severity":"info","duration_seconds":1}`)
 		fleetWaitEvent(t, controller, failures, event, 99, "completed")
 		bannerLatency := time.Since(round) - stateLatency
 		if cycles%5 == 0 {
@@ -407,7 +407,7 @@ func TestFleetIntegration(t *testing.T) {
 			clock := time.Now().In(time.Local)
 			fleetSchedule(t, client, api.URL, token, clock)
 			controller.runSchedules(ctx, clock)
-			event := "schedule-display-098-" + clock.Format("2006-01-02T15:04") + "-on"
+			event := "schedule-" + testTenant + "-display-098-" + clock.Format("2006-01-02T15:04") + "-on"
 			fleetWaitEvent(t, controller, failures, event, 1, "completed")
 		}
 		if cycles%18 == 0 {
@@ -507,7 +507,7 @@ func fleetResidentBytes(t *testing.T) uint64 {
 // fleetCheckOnline verifies persisted heartbeats and live authority through the public API.
 func fleetCheckOnline(t *testing.T, client *http.Client, base, token string) {
 	t.Helper()
-	request, err := http.NewRequest(http.MethodGet, base+"/api/v1/agents", nil)
+	request, err := http.NewRequest(http.MethodGet, base+testBase+"/agents", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -586,7 +586,7 @@ func fleetRequest(t *testing.T, client *http.Client, base, token, method, path, 
 func fleetWaitEvent(t *testing.T, s *Server, failures <-chan error, event string, count int, status string) {
 	t.Helper()
 	fleetWait(t, failures, 10*time.Second, func() bool {
-		state, err := s.store.Event(context.Background(), event)
+		state, err := s.store.Event(context.Background(), testTenant, event)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -624,7 +624,7 @@ func fleetSchedule(t *testing.T, client *http.Client, base, token string, now ti
 	if err != nil {
 		t.Fatal(err)
 	}
-	request, err := http.NewRequest(http.MethodPost, base+"/api/v1/agents/display-098/schedules", bytes.NewReader(body))
+	request, err := http.NewRequest(http.MethodPost, base+testBase+"/agents/display-098/schedules", bytes.NewReader(body))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -649,7 +649,7 @@ func fleetDisplayRound(t *testing.T, client *http.Client, base, token string, di
 		workers.Go(func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
 			defer cancel()
-			request, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/api/v1/agents/"+display.id+"/display/stream", nil)
+			request, err := http.NewRequestWithContext(ctx, http.MethodGet, base+testBase+"/agents/"+display.id+"/display/stream", nil)
 			if err != nil {
 				t.Error(err)
 				return

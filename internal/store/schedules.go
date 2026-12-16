@@ -15,6 +15,7 @@ import (
 
 // Schedule is the complete durable schedule record.
 type Schedule struct {
+	TenantID              string   `json:"-"`
 	ID                    string   `json:"-"`
 	AgentID               string   `json:"-"`
 	Days                  []string `json:"days"`
@@ -27,12 +28,12 @@ type Schedule struct {
 	LastWarningOccurrence string   `json:"-"`
 }
 
-const selectSchedules = `SELECT id,agent_id,days,power_on,power_off,enabled,reminder_enabled,
+const selectSchedules = `SELECT tenant_id,id,agent_id,days,power_on,power_off,enabled,reminder_enabled,
 	COALESCE(last_on_occurrence,''),COALESCE(last_off_occurrence,''),COALESCE(last_warning_occurrence,'') FROM schedules`
 
 // Schedules returns an agent's single optional schedule in stable identifier order.
-func (store *Store) Schedules(ctx context.Context, agentID string) ([]Schedule, error) {
-	return store.querySchedules(ctx, selectSchedules+` WHERE agent_id=? ORDER BY id`, agentID)
+func (store *Store) Schedules(ctx context.Context, tenant, agentID string) ([]Schedule, error) {
+	return store.querySchedules(ctx, selectSchedules+` WHERE tenant_id=? AND agent_id=? ORDER BY id`, tenant, agentID)
 }
 
 // EnabledSchedules returns all jobs considered by the scheduler.
@@ -46,14 +47,14 @@ func (store *Store) UpsertSchedule(ctx context.Context, schedule Schedule) error
 	if err != nil {
 		return err
 	}
-	_, err = store.db.ExecContext(ctx, `INSERT INTO schedules(id,agent_id,days,power_on,power_off,enabled,reminder_enabled) VALUES(?,?,?,?,?,?,?) ON CONFLICT(agent_id) DO UPDATE SET days=excluded.days,power_on=excluded.power_on,power_off=excluded.power_off,enabled=excluded.enabled,reminder_enabled=excluded.reminder_enabled`,
-		schedule.AgentID, schedule.AgentID, string(days), schedule.PowerOn, schedule.PowerOff, schedule.Enabled, schedule.ReminderEnabled)
-	return err
+	result, err := store.db.ExecContext(ctx, `INSERT INTO schedules(tenant_id,id,agent_id,days,power_on,power_off,enabled,reminder_enabled) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(agent_id) DO UPDATE SET days=excluded.days,power_on=excluded.power_on,power_off=excluded.power_off,enabled=excluded.enabled,reminder_enabled=excluded.reminder_enabled WHERE tenant_id=excluded.tenant_id`,
+		schedule.TenantID, schedule.AgentID, schedule.AgentID, string(days), schedule.PowerOn, schedule.PowerOff, schedule.Enabled, schedule.ReminderEnabled)
+	return requireChanged(result, err)
 }
 
 // DeleteSchedule removes one agent-owned schedule.
-func (store *Store) DeleteSchedule(ctx context.Context, agentID, id string) error {
-	result, err := store.db.ExecContext(ctx, `DELETE FROM schedules WHERE id=? AND agent_id=?`, id, agentID)
+func (store *Store) DeleteSchedule(ctx context.Context, tenant, agentID, id string) error {
+	result, err := store.db.ExecContext(ctx, `DELETE FROM schedules WHERE tenant_id=? AND id=? AND agent_id=?`, tenant, id, agentID)
 	return requireChanged(result, err)
 }
 
@@ -89,7 +90,7 @@ func (store *Store) ApplyScheduledDisplay(ctx context.Context, job Schedule, kin
 
 // Check the selected schedule still matches while recording its checkpoint.
 const (
-	matchSchedule = ` WHERE id=? AND agent_id=? AND enabled=1 AND days=? AND power_on=? AND power_off=? AND reminder_enabled=?`
+	matchSchedule = ` WHERE tenant_id=? AND id=? AND agent_id=? AND enabled=1 AND days=? AND power_on=? AND power_off=? AND reminder_enabled=?`
 	updateOn      = `UPDATE schedules SET last_on_occurrence=?` + matchSchedule + ` AND COALESCE(last_on_occurrence,'')<>?`
 	updateOff     = `UPDATE schedules SET last_off_occurrence=?` + matchSchedule + ` AND COALESCE(last_off_occurrence,'')<>?`
 	updateWarning = `UPDATE schedules SET last_warning_occurrence=?` + matchSchedule + ` AND COALESCE(last_warning_occurrence,'')<>?`
@@ -105,7 +106,7 @@ func (store *Store) applyOccurrence(ctx context.Context, job Schedule, update, o
 		return PendingCommand{}, err
 	}
 	defer tx.Rollback()
-	result, err := tx.ExecContext(ctx, update, occurrence, job.ID, job.AgentID, string(days), job.PowerOn, job.PowerOff, job.ReminderEnabled, occurrence)
+	result, err := tx.ExecContext(ctx, update, occurrence, job.TenantID, job.ID, job.AgentID, string(days), job.PowerOn, job.PowerOff, job.ReminderEnabled, occurrence)
 	if err != nil {
 		return PendingCommand{}, err
 	}
@@ -116,7 +117,7 @@ func (store *Store) applyOccurrence(ctx context.Context, job Schedule, update, o
 	if count == 0 {
 		return PendingCommand{}, ErrConflict
 	}
-	records, err := queueCommands(ctx, tx, eventID, "schedule:"+job.ID, []string{job.AgentID}, command, now, expiresAt)
+	records, err := queueCommands(ctx, tx, job.TenantID, eventID, "schedule:"+job.ID, []string{job.AgentID}, command, now, expiresAt)
 	if err != nil {
 		return PendingCommand{}, err
 	}
@@ -137,7 +138,7 @@ func (store *Store) querySchedules(ctx context.Context, query string, arguments 
 	for rows.Next() {
 		var schedule Schedule
 		var days string
-		if err := rows.Scan(&schedule.ID, &schedule.AgentID, &days, &schedule.PowerOn, &schedule.PowerOff, &schedule.Enabled, &schedule.ReminderEnabled, &schedule.LastOnOccurrence, &schedule.LastOffOccurrence, &schedule.LastWarningOccurrence); err != nil {
+		if err := rows.Scan(&schedule.TenantID, &schedule.ID, &schedule.AgentID, &days, &schedule.PowerOn, &schedule.PowerOff, &schedule.Enabled, &schedule.ReminderEnabled, &schedule.LastOnOccurrence, &schedule.LastOffOccurrence, &schedule.LastWarningOccurrence); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal([]byte(days), &schedule.Days); err != nil {

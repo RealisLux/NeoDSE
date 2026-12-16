@@ -63,7 +63,11 @@ func (s *Server) sendDesiredState(agentID string) error {
 	storeContext, cancel := boundedStoreContext()
 	defer cancel()
 	eventID := generateEventID()
-	record, err := s.store.CreateStateEvent(storeContext, eventID, "reconciliation", agentID, time.Now().UTC())
+	session := s.sessionFor(agentID)
+	if session == nil {
+		return errAgentOffline
+	}
+	record, err := s.store.CreateStateEvent(storeContext, session.tenantID, eventID, "reconciliation", agentID, time.Now().UTC())
 	if err != nil {
 		return err
 	}
@@ -172,7 +176,7 @@ func dueWarning(job store.Schedule, now time.Time) (scheduledWarning, bool) {
 
 // executeScheduledWarning queues the banner before attempting best-effort delivery.
 func (s *Server) executeScheduledWarning(ctx context.Context, warning scheduledWarning, now time.Time) {
-	eventID := "schedule-" + warning.job.ID + "-" + warning.occurrence
+	eventID := "schedule-" + warning.job.TenantID + "-" + warning.job.ID + "-" + warning.occurrence
 	record, err := s.store.ApplyScheduledWarning(ctx, warning.job, warning.occurrence, eventID, scheduledWarningCommand(warning.minutes), now, warning.expiresAt)
 	if errors.Is(err, store.ErrConflict) {
 		return
@@ -217,7 +221,7 @@ func dueTransitions(job store.Schedule, now time.Time) []scheduledTransition {
 
 // executeScheduledTransition checkpoints and queues a transient CEC command before delivery.
 func (s *Server) executeScheduledTransition(ctx context.Context, transition scheduledTransition, now time.Time) {
-	eventID := "schedule-" + transition.job.ID + "-" + transition.occurrence
+	eventID := "schedule-" + transition.job.TenantID + "-" + transition.job.ID + "-" + transition.occurrence
 	record, err := s.store.ApplyScheduledDisplay(ctx, transition.job, transition.kind, transition.occurrence, eventID, instruction.DisplayOperation(transition.power), now)
 	if errors.Is(err, store.ErrConflict) {
 		return

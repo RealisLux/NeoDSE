@@ -7,6 +7,25 @@ runs an agent and a GTK/WebKit renderer under Weston. The controller stores the
 desired state; agents apply it and execute commands. The
 [README](../README.md#how-it-works) gives a component overview.
 
+## Tenant isolation
+
+One controller hosts flat tenants. Each display belongs to one tenant and
+keeps a controller-wide unique ID. Enrollment binds its device key to the
+tenant chosen by the controller operator. The authenticated WSS session
+inherits ownership from that credential. A client cannot select a tenant.
+
+Bearer tokens identify global accounts. The controller resolves tenant roles
+on each request and checks display ownership inside that tenant. Global
+administrators have all capabilities but must still choose one tenant for
+each operation. Controller-wide endpoints handle discovery, identity and
+administration. An inaccessible tenant or a resource in a different tenant
+returns HTTP 404. Missing capabilities within an accessible tenant return 403.
+
+The database binds commands, schedules and their targets to the same tenant
+using composite foreign keys. A broadcast snapshots the selected tenant’s
+display IDs. Scheduled commands inherit the tenant of the saved schedule.
+Network policy, storage, listeners and process resources remain shared.
+
 ## Connections and live-view flow
 
 Solid arrows show who opens a connection or sends a request; replies can travel
@@ -158,7 +177,7 @@ Connection admission begins below TLS. Enrollment and content streams have indep
 ## Live display
 
 The browser opens bearer-authenticated
-`GET /api/v1/agents/{agentId}/display/stream`. Each frame is a four-byte unsigned
+`GET /api/v1/tenants/{tenantId}/agents/{agentId}/display/stream`. Each frame is a four-byte unsigned
 big-endian length followed by up to 2 MiB of JPEG data; HTTP chunks need not align
 with frames. Request bodies are rejected, cancellation releases capture, and each
 agent allows one dashboard viewer. A viewer that reads slowly receives the newest
@@ -181,7 +200,7 @@ Credentials expire after 30 seconds. No Unix account password or custom PAM
 module is used.
 
 Display frames use a separate session key in the ordered sequence space. Enrolled public keys are revalidated before accepting or sending frames. The controller keeps only
-the API token ID/digest and checks account, expiry and scope before streaming and
+the API token ID/digest and checks account, expiry and tenant membership before streaming and
 every five seconds. Revocation or unavailable authority closes the relay; see
 [security](../SECURITY.md) for deadlines. Startup failures return JSON; failures
 after HTTP 200 end the stream. Reverse proxies must disable buffering.

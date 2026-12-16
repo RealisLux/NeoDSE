@@ -254,7 +254,7 @@ func TestRealAgentIntegration(t *testing.T) {
 	failures := make(chan error)
 	fleetWait(t, failures, 15*time.Second, func() bool { return controller.sessionFor("real-display") != nil })
 	fleetWait(t, failures, 15*time.Second, func() bool {
-		statuses, err := controller.store.AgentStatuses(ctx)
+		statuses, err := controller.store.AgentStatuses(ctx, testTenant)
 		return err == nil && len(statuses) == 1 && statuses[0].Version == "integration-agent" && !statuses[0].LastSeen.IsZero()
 	})
 	assertProxySession := func() {
@@ -315,7 +315,7 @@ func TestRealAgentIntegration(t *testing.T) {
 		return ui.proxyStage == "proxy_connection_restored"
 	})
 
-	for path, want := range map[string]int{"/v2/content/real-display": 403, "/v2/control/another-display": 403, "/internal/v1/proxy/authorize": 404, "/api/v1/agents": 404} {
+	for path, want := range map[string]int{"/v2/content/real-display": 403, "/v2/control/another-display": 403, "/internal/v1/proxy/authorize": 404, testBase + "/agents": 404} {
 		resp, err := enrolledClient.Get(edge.URL + path)
 		if err != nil {
 			t.Fatal(err)
@@ -325,7 +325,7 @@ func TestRealAgentIntegration(t *testing.T) {
 			t.Errorf("agent listener %s: got HTTP %d, want %d", path, resp.StatusCode, want)
 		}
 	}
-	const route = "/api/v1/agents/real-display"
+	const route = testBase + "/agents/real-display"
 	const firstURL = "https://display.example/first"
 	event := fleetRequest(t, client, api.URL, token, "PUT", route+"/playlist", `{"urls":["`+firstURL+`"]}`)
 	fleetWaitEvent(t, controller, failures, event, 1, "accepted")
@@ -478,7 +478,7 @@ func enrollFixture(t *testing.T, s *Server, h *httptest.Server, id string, repla
 	}
 	t.Cleanup(client.CloseIdleConnections)
 	token := strings.Repeat("a", 64)
-	if err = s.store.Invite(t.Context(), id, token, replace, time.Now().Add(time.Minute)); err != nil {
+	if err = s.store.Invite(t.Context(), testTenant, id, token, replace, time.Now().Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	ws, _, err := websocket.Dial(t.Context(), cfg.Transport.URL+"/v2/enroll/"+id, &websocket.DialOptions{HTTPClient: client})
@@ -543,7 +543,7 @@ func TestAgentSystemActions(t *testing.T) {
 				}
 			}()
 			fleetWait(t, nil, 10*time.Second, func() bool { return controller.sessionFor(id) != nil })
-			const route = "/api/v1/agents/" + id + "/"
+			const route = testBase + "/agents/" + id + "/"
 			if action == "reboot" {
 				// Model systemd replacing the UI only after it acknowledged restart.
 				session := controller.sessionFor(id)

@@ -4,7 +4,7 @@
 
 A NeoDSE installation has one controller and one Linux client per display.
 Administrators set up hosts, network access and accounts. Operators use the
-dashboard or API to manage the displays assigned to them.
+dashboard or API to manage displays in their assigned tenants.
 
 <details>
 <summary><strong>Install the controller and enroll a display</strong></summary>
@@ -19,8 +19,8 @@ dashboard or API to manage the displays assigned to them.
    and [bootstrap each display](DEPLOYMENT.md#displays).
 4. [Authorize the content networks](DEPLOYMENT.md#authorize-content-networks)
    that host your pages and their supporting resources.
-5. [Exchange enrollment blocks](DEPLOYMENT.md#provision-displays) between the
-   display and controller. [Verify enrollment](DEPLOYMENT.md#verify-enrollment)
+5. [Create a tenant and issue a display invitation](DEPLOYMENT.md#provision-displays) on the
+   controller. [Verify enrollment](DEPLOYMENT.md#verify-enrollment)
    by checking for a recent, authenticated agent before publishing content.
 
 </details>
@@ -34,7 +34,7 @@ or [restricted LAN access](CONFIGURATION.md#lan-api-access).
 
 | Task | Where to go |
 | --- | --- |
-| Give an operator access to specific displays | [Accounts and roles](OPERATIONS.md#accounts-and-roles) |
+| Give an operator access to a tenant | [Accounts and roles](OPERATIONS.md#accounts-and-roles) |
 | Show a page or rotate up to six pages together | [Content and schedules](OPERATIONS.md#content-and-schedules) |
 | Turn a compatible screen on and off each week | [Power schedules](OPERATIONS.md#power-schedules) |
 | Show a banner, highlight a screen or activate a peripheral | [Alert examples](OPERATIONS.md#automated-alerts-and-peripherals) |

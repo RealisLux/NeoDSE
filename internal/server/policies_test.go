@@ -133,7 +133,7 @@ func TestProxySessionAuthority(t *testing.T) {
 			s := testServerWithAgents(t, cfg, id)
 			ctx := context.Background()
 			content := instruction.ContentState{Mode: instruction.ContentPlaylist, URLs: []string{"https://example.net"}}
-			if _, err := s.store.UpdateDesiredStates(ctx, "policy", "test", []string{id}, store.DesiredChange{Content: &content}, time.Now()); err != nil {
+			if _, err := s.store.UpdateDesiredStates(ctx, testTenant, "policy", "test", []string{id}, store.DesiredChange{Content: &content}, time.Now()); err != nil {
 				t.Fatal(err)
 			}
 			old := s.sessions[id]
@@ -171,17 +171,17 @@ func TestProxySessionAuthority(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				s.sessions[id] = &agentSession{id: "replacement", credential: old.credential, keys: keys}
+				s.sessions[id] = &agentSession{tenantID: testTenant, id: "replacement", credential: old.credential, keys: keys}
 			case "rotate":
 				if err := enrollTestKey(ctx, s.store, id, strings.Repeat("ef", 32), true, time.Now()); err != nil {
 					t.Fatal(err)
 				}
 			case "delete":
-				if err := s.store.RemoveAgent(ctx, id); err != nil {
+				if err := s.store.RemoveAgent(ctx, testTenant, id); err != nil {
 					t.Fatal(err)
 				}
 			case "policy":
-				if _, err := s.store.RevokeProxyPolicy(ctx, id); err != nil {
+				if _, err := s.store.RevokeProxyPolicy(ctx, testTenant, id); err != nil {
 					t.Fatal(err)
 				}
 			case "unavailable":

@@ -6,9 +6,10 @@ info:
   description: |
     Manage display content, hardware actions and service accounts through the NeoDSE HTTPS API.
 
-    Select **Authorize** and enter a service-account bearer token. The account's roles
-    determine which operations it can perform, and its agent scope determines which
-    displays it can access. Administrators have access to every operation.
+    Select **Authorize** and enter a service-account bearer token. Discover accessible tenants with
+    `GET /api/v1/session`. Every display action, broadcast and event lookup requires one
+    tenant ID. Only global administrators manage accounts, tenants, grants and schedules.
+    An inaccessible tenant or mismatched resource returns 404. Insufficient roles return 403.
 
     **Content and actions**
 
@@ -19,7 +20,7 @@ info:
     - Banners, borders, sounds, hardware and host actions require an online, authenticated agent.
       A single offline target returns `409 agent_offline`; broadcasts record failures per target.
     - A `202` response means the request was accepted. Use its `event_id` with
-      `GET /api/v1/events/{eventId}` to check results. An `uncertain` delivery may have
+      `GET /api/v1/tenants/{tenantId}/events/{eventId}` to check results. An `uncertain` delivery may have
       executed and is never automatically retried. A command that reaches its display after
       its expiry is not executed; the display reports it as `expired`.
 
@@ -37,21 +38,23 @@ tags:
     description: Process health, authenticated session identity and controller readiness.
   - name: Events
     description: Delivery results and agent receipts for accepted operations.
+  - name: Tenants
+    description: Discover accessible tenants. Global administrators manage tenants and assign roles.
   - name: Service accounts
-    description: Administrator-only account, role, agent-scope and token management.
+    description: Administrator-only account, global identity and token management.
   - name: Scheduler
     description: Weekly screen-power schedules; changes require administrator access.
   - name: Agent
-    description: Status, desired content and actions for an individual display agent. Access is limited by account roles and agent scope.
+    description: Status, desired content and actions for an individual display agent. Access is limited by tenant roles.
   - name: Agent broadcast
-    description: Content changes and actions across the agents in the account's scope. Results are reported per target.
+    description: Content changes and actions across the agents in the selected tenant. Results are reported per target.
 paths:
   /healthz:
     get:
       tags: [Server states]
       summary: Get server health
       description: >-
-        Reports process liveness without authentication. Use `GET /api/v1/system/status` to
+        Reports process liveness without authentication. Use `GET /api/v1/tenants/{tenantId}/system/status` to
         check controller database readiness.
       security: []
       responses:
@@ -64,27 +67,163 @@ paths:
                 required: [status]
                 properties:
                   status: { type: string, example: ok }
+  /api/v1/tenants:
+    get:
+      tags: [Tenants]
+      summary: List accessible tenants
+      responses:
+        '200':
+          description: List accessible tenants
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: '#/components/schemas/Tenant' } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+    post:
+      tags: [Tenants]
+      summary: Create a tenant
+      description: Requires a global administrator.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/TenantInput' }
+      responses:
+        '201':
+          description: Create a tenant
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Tenant' }
+        '400': { description: Invalid request }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+        '409': { description: Conflicting tenant or account state }
+  /api/v1/tenants/{tenantId}:
+    parameters:
+      - $ref: '#/components/parameters/TenantID'
+    get:
+      tags: [Tenants]
+      summary: Read an accessible tenant
+      responses:
+        '200':
+          description: Read an accessible tenant
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Tenant' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+    put:
+      tags: [Tenants]
+      summary: Replace tenant metadata
+      description: Requires a global administrator.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/TenantInput' }
+      responses:
+        '200':
+          description: Replace tenant metadata
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Tenant' }
+        '400': { description: Invalid request }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+        '409': { description: Conflicting tenant or account state }
+    delete:
+      tags: [Tenants]
+      summary: Delete a tenant with no displays or active invitations
+      description: Requires a global administrator.
+      responses:
+        '204':
+          description: Delete a tenant with no displays or active invitations
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+        '409': { description: Conflicting tenant or account state }
+  /api/v1/tenants/{tenantId}/members:
+    parameters:
+      - $ref: '#/components/parameters/TenantID'
+    get:
+      tags: [Tenants]
+      summary: List tenant assignments
+      description: Requires a global administrator.
+      responses:
+        '200':
+          description: List tenant assignments
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: '#/components/schemas/Membership' } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /api/v1/tenants/{tenantId}/members/{accountId}:
+    parameters:
+      - $ref: '#/components/parameters/TenantID'
+      - { in: path, name: accountId, required: true, schema: { type: string } }
+    put:
+      tags: [Tenants]
+      summary: Replace one non-administrator account’s roles in this tenant
+      description: Requires a global administrator.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/MembershipInput' }
+      responses:
+        '204':
+          description: Replace one non-administrator account’s roles in this tenant
+        '400': { description: Invalid request }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+        '409': { description: Conflicting tenant or account state }
+    delete:
+      tags: [Tenants]
+      summary: Revoke one account’s access to this tenant
+      description: Requires a global administrator.
+      responses:
+        '204':
+          description: Revoke one account’s access to this tenant
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+        '409': { description: Conflicting tenant or account state }
   /api/v1/session:
     get:
       tags: [Server states]
-      summary: Get the authenticated token identity and roles
+      summary: Get the global account identity and accessible tenants
       description: >-
-        Returns the identity and assigned roles of the service account associated with the
-        bearer token. Available to every authenticated role.
+        Returns the identity and accessible tenants of the service account associated with the
+        bearer token. Available to any authenticated account, including one without assignments.
       responses:
         '200':
-          description: Current service-account identity and assigned roles
+          description: Current service-account identity and accessible tenants
           content:
             application/json:
               schema: { $ref: '#/components/schemas/SessionIdentity' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
-  /api/v1/agents:
+  /api/v1/tenants/{tenantId}/agents:
+    parameters: [ { $ref: '#/components/parameters/TenantID' } ]
     get:
       tags: [Agent]
       summary: List visible agents
       description: >-
-        Lists provisioned agents within the account's scope, including their last reported
+        Lists provisioned agents within the selected tenant, including their last reported
         status and authentication state. Available to every authenticated role; it does not
         contact each agent on demand.
       responses:
@@ -97,13 +236,15 @@ paths:
                 items: { $ref: '#/components/schemas/AgentState' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
-  /api/v1/agents/{agentId}:
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/v1/tenants/{tenantId}/agents/{agentId}:
+    parameters: [ { $ref: '#/components/parameters/TenantID' } ]
     get:
       tags: [Agent]
       summary: Get an agent
       description: >-
         Returns the selected agent's last reported status and authentication state. Available to
-        every authenticated role within its agent scope. Use `last_seen` to assess freshness.
+        every authenticated role in the selected tenant. Use `last_seen` to assess freshness.
       parameters: [ { $ref: '#/components/parameters/AgentID' } ]
       responses:
         '200':
@@ -115,13 +256,14 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
-  /api/v1/agents/{agentId}/state:
+  /api/v1/tenants/{tenantId}/agents/{agentId}/state:
+    parameters: [ { $ref: '#/components/parameters/TenantID' } ]
     get:
       tags: [Agent]
       summary: Get the controller-authoritative desired display state
       description: >-
         Returns the desired content, generation and revision stored by the controller. Available
-        to every authenticated role within its agent scope. This describes the configured state;
+        to every authenticated role in the selected tenant. This describes the configured state;
         use the live display stream to inspect the current output.
       parameters: [ { $ref: '#/components/parameters/AgentID' } ]
       responses:
@@ -130,13 +272,14 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
-  /api/v1/agents/{agentId}/{operation}:
+  /api/v1/tenants/{tenantId}/agents/{agentId}/{operation}:
+    parameters: [ { $ref: '#/components/parameters/TenantID' } ]
     post:
       tags: [Agent]
       summary: Run a system operation on an agent
       description: >-
         Runs a host or renderer action on the selected agent. Requires `system_operator` and an
-        online, authenticated agent within the account's scope. `restart` restarts the GTK UI
+        online, authenticated agent within the selected tenant. `restart` restarts the GTK UI
         service while the agent remains connected. For `reboot` and `shutdown`, the final
         `accepted` receipt confirms the request. Verify the Linux host transition separately.
       parameters:
@@ -146,13 +289,14 @@ paths:
           required: true
           schema: { type: string, enum: [restart, reboot, shutdown] }
       responses: { '202': { $ref: '#/components/responses/QueuedEvent' }, '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '404': { $ref: '#/components/responses/NotFound' }, '409': { $ref: '#/components/responses/AgentOffline' }, '503': { $ref: '#/components/responses/ServiceUnavailable' } }
-  /api/v1/agents/{agentId}/playlist:
+  /api/v1/tenants/{tenantId}/agents/{agentId}/playlist:
+    parameters: [ { $ref: '#/components/parameters/TenantID' } ]
     put:
       tags: [Agent]
       summary: Replace the active playlist
       description: >-
         Replaces the selected agent's playlist and content-origin permissions. Requires
-        `content_manager` within the account's agent scope. The controller saves the desired
+        `content_manager` within the selected tenant. The controller saves the desired
         content even when the agent is offline and applies it after reconnect or restart.
       parameters: [ { $ref: '#/components/parameters/AgentID' } ]
       requestBody:
@@ -174,19 +318,19 @@ paths:
       summary: Clear the playlist and restore the waiting screen
       description: >-
         Clears the selected agent's playlist and restores the waiting screen. Requires
-        `content_manager` within the account's agent scope. The controller saves this state even
+        `content_manager` within the selected tenant. The controller saves this state even
         when the agent is offline and applies it after reconnect.
       parameters: [ { $ref: '#/components/parameters/AgentID' } ]
       responses: { '202': { $ref: '#/components/responses/QueuedEvent' }, '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '404': { $ref: '#/components/responses/NotFound' }, '503': { $ref: '#/components/responses/ServiceUnavailable' } }
-  /api/v1/agents/{agentId}/playlist/reload:
+  /api/v1/tenants/{tenantId}/agents/{agentId}/playlist/reload:
+    parameters: [ { $ref: '#/components/parameters/TenantID' } ]
     post:
       tags: [Agent]
       summary: Reload the active playlist pages
       description: >-
         Reloads every active playlist page, including hidden pages, bypassing cached data in
         its existing WebKit view without rebuilding the playlist or changing playback timing.
-        Requires `content_manager` and an online, authenticated agent within the account's
-        scope.
+        Requires `content_manager` and an online, authenticated agent within the selected tenant.
       parameters: [ { $ref: '#/components/parameters/AgentID' } ]
       responses:
         '202': { $ref: '#/components/responses/QueuedEvent' }
@@ -195,13 +339,14 @@ paths:
         '409': { $ref: '#/components/responses/AgentOffline' }
         '404': { $ref: '#/components/responses/NotFound' }
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
-  /api/v1/agents/{agentId}/playlist/sync:
+  /api/v1/tenants/{tenantId}/agents/{agentId}/playlist/sync:
+    parameters: [ { $ref: '#/components/parameters/TenantID' } ]
     post:
       tags: [Agent]
       summary: Synchronize the active playlist clock
       description: >-
         Updates the selected agent's playlist timing using a start time in the controller's
-        local timezone. Requires `content_manager` within the account's agent scope and an
+        local timezone. Requires `content_manager` within the selected tenant and an
         existing saved playlist. Timing changes are saved for offline agents and applied after
         reconnect.
       parameters: [ { $ref: '#/components/parameters/AgentID' } ]
@@ -220,25 +365,27 @@ paths:
         '413': { $ref: '#/components/responses/RequestTooLarge' }
         '415': { $ref: '#/components/responses/UnsupportedMediaType' }
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
-  /api/v1/agents/{agentId}/proxy/revoke:
+  /api/v1/tenants/{tenantId}/agents/{agentId}/proxy/revoke:
+    parameters: [ { $ref: '#/components/parameters/TenantID' } ]
     post:
       tags: [Agent]
       summary: Revoke proxy access for an agent
       description: >-
         Revokes the selected agent's content-proxy permissions. Requires `content_manager`
-        within the account's agent scope. New authorizations are denied after the change is
+        within the selected tenant. New authorizations are denied after the change is
         saved; active streams and tunnels close within 60 seconds. Returns `204` if no policy
         exists. Revocation survives playback synchronization, reload and reconnect;
         publishing a playlist explicitly authorizes its destinations again.
       parameters: [ { $ref: '#/components/parameters/AgentID' } ]
       responses: { '202': { description: Proxy policy deletion accepted }, '204': { description: Agent already has no proxy policy }, '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '404': { description: Agent not found, content: { application/json: { schema: { $ref: '#/components/schemas/APIError' } } } }, '500': { description: Proxy policy revocation could not be persisted, content: { application/json: { schema: { $ref: '#/components/schemas/APIError' } } } }, '503': { $ref: '#/components/responses/ServiceUnavailable' } }
-  /api/v1/agents/{agentId}/display/status:
+  /api/v1/tenants/{tenantId}/agents/{agentId}/display/status:
+    parameters: [ { $ref: '#/components/parameters/TenantID' } ]
     get:
       tags: [Agent]
       summary: Retrieve the latest HDMI-CEC display status
       description: >-
         Returns the latest HDMI-CEC configuration and power observation reported by the selected
-        agent. Available to every authenticated role within its agent scope. This does not issue
+        agent. Available to every authenticated role in the selected tenant. This does not issue
         a new hardware query; use `checked_at` to assess freshness.
       parameters: [ { $ref: '#/components/parameters/AgentID' } ]
       responses:
@@ -251,13 +398,14 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
-  /api/v1/agents/{agentId}/display/stream:
+  /api/v1/tenants/{tenantId}/agents/{agentId}/display/stream:
+    parameters: [ { $ref: '#/components/parameters/TenantID' } ]
     get:
       tags: [Agent]
       summary: Stream the agent's read-only live display
       description: |
         Opens a read-only live view of the selected display. Available to every authenticated
-        role within its agent scope. Only one viewer per agent is admitted; close or cancel
+        role in the selected tenant. Only one viewer per agent is admitted; close or cancel
         the response to release the viewer slot. Request bodies are rejected.
 
         **Frame format:** a four-byte unsigned big-endian JPEG byte length followed by
@@ -281,14 +429,15 @@ paths:
         '500': { description: Could not create or flush an HTTP display stream, content: { application/json: { schema: { $ref: '#/components/schemas/APIError' } } } }
         '503': { description: Agent could not start display capture, content: { application/json: { schema: { $ref: '#/components/schemas/APIError' } } } }
         '504': { description: Display capture startup timed out, content: { application/json: { schema: { $ref: '#/components/schemas/APIError' } } } }
-  /api/v1/agents/{agentId}/display/volume:
+  /api/v1/tenants/{tenantId}/agents/{agentId}/display/volume:
+    parameters: [ { $ref: '#/components/parameters/TenantID' } ]
     post:
       tags: [Agent]
       summary: Set the absolute HDMI-CEC audio volume
       description: >-
         Sets the selected display's audio volume using the optional CEC 2.0 Set Audio Volume
         Level command. Requires `cec_manager` and an online, authenticated agent within the
-        account's scope. HDMI-CEC must be enabled and the audio target must support the command.
+        selected tenant. HDMI-CEC must be enabled and the audio target must support the command.
       parameters: [ { $ref: '#/components/parameters/AgentID' } ]
       requestBody:
         required: true
@@ -296,13 +445,14 @@ paths:
           application/json:
             schema: { $ref: '#/components/schemas/DisplayVolumeRequest' }
       responses: { '202': { $ref: '#/components/responses/QueuedEvent' }, '400': { description: Invalid volume level, content: { application/json: { schema: { $ref: '#/components/schemas/APIError' } } } }, '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '404': { $ref: '#/components/responses/NotFound' }, '409': { $ref: '#/components/responses/AgentOffline' }, '503': { $ref: '#/components/responses/ServiceUnavailable' } }
-  /api/v1/agents/{agentId}/display/{operation}:
+  /api/v1/tenants/{tenantId}/agents/{agentId}/display/{operation}:
+    parameters: [ { $ref: '#/components/parameters/TenantID' } ]
     post:
       tags: [Agent]
       summary: Execute an HDMI-CEC display operation
       description: >-
         Controls screen power, active source, mute or relative volume through HDMI-CEC. Requires
-        `cec_manager` and an online, authenticated agent within the account's scope. Hardware
+        `cec_manager` and an online, authenticated agent within the selected tenant. Hardware
         support varies; screen power operations do not boot or shut down the Linux host.
       parameters:
         - { $ref: '#/components/parameters/AgentID' }
@@ -311,14 +461,15 @@ paths:
           required: true
           schema: { type: string, enum: [on, off, active, mute, volup, voldown] }
       responses: { '202': { $ref: '#/components/responses/QueuedEvent' }, '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '404': { $ref: '#/components/responses/NotFound' }, '409': { $ref: '#/components/responses/AgentOffline' }, '503': { $ref: '#/components/responses/ServiceUnavailable' } }
-  /api/v1/agents/{agentId}/sound/{profile}:
+  /api/v1/tenants/{tenantId}/agents/{agentId}/sound/{profile}:
+    parameters: [ { $ref: '#/components/parameters/TenantID' } ]
     post:
       tags: [Agent]
       summary: Play a notification sound
       description: >-
         Plays the local audio file configured for the `info`, `warning` or `critical` profile on
         the selected agent. Requires `alert_operator` and an online, authenticated agent
-        within the account's scope. Playback uses the agent's configured host audio output.
+        within the selected tenant. Playback uses the agent's configured host audio output.
       parameters:
         - { $ref: '#/components/parameters/AgentID' }
         - name: profile
@@ -326,14 +477,15 @@ paths:
           required: true
           schema: { type: string, enum: [info, warning, critical], description: Selects a local audio file configured on the agent }
       responses: { '202': { $ref: '#/components/responses/QueuedEvent' }, '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '404': { $ref: '#/components/responses/NotFound' }, '409': { $ref: '#/components/responses/AgentOffline' }, '503': { $ref: '#/components/responses/ServiceUnavailable' } }
-  /api/v1/agents/{agentId}/serial:
+  /api/v1/tenants/{tenantId}/agents/{agentId}/serial:
+    parameters: [ { $ref: '#/components/parameters/TenantID' } ]
     post:
       tags: [Agent]
       summary: Send a structured serial peripheral action
       description: >-
         Sends a validated beacon, buzzer, relay or query action to the selected agent's serial
         peripheral. Requires `alert_operator` and an online, authenticated agent within the
-        account's scope. Serial access must be enabled and the device must implement NeoDSE's AT
+        selected tenant. Serial access must be enabled and the device must implement NeoDSE's AT
         command protocol; arbitrary serial bytes are unsupported.
       parameters: [ { $ref: '#/components/parameters/AgentID' } ]
       requestBody:
@@ -342,13 +494,14 @@ paths:
           application/json:
             schema: { $ref: '#/components/schemas/SerialRequest' }
       responses: { '202': { $ref: '#/components/responses/QueuedEvent' }, '400': { description: Invalid serial action, content: { application/json: { schema: { $ref: '#/components/schemas/APIError' } } } }, '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '404': { $ref: '#/components/responses/NotFound' }, '409': { $ref: '#/components/responses/AgentOffline' }, '503': { $ref: '#/components/responses/ServiceUnavailable' } }
-  /api/v1/agents/{agentId}/banner:
+  /api/v1/tenants/{tenantId}/agents/{agentId}/banner:
+    parameters: [ { $ref: '#/components/parameters/TenantID' } ]
     post:
       tags: [Agent]
       summary: Display a transient message banner
       description: >-
         Displays a temporary `info`, `warning` or `critical` banner for 1–300 seconds. Requires
-        `alert_operator` and an online, authenticated agent within the account's scope. A new
+        `alert_operator` and an online, authenticated agent within the selected tenant. A new
         custom banner replaces the previous one; connection-failure warnings retain visual
         priority.
       parameters: [ { $ref: '#/components/parameters/AgentID' } ]
@@ -358,14 +511,15 @@ paths:
           application/json:
             schema: { $ref: '#/components/schemas/BannerRequest' }
       responses: { '202': { $ref: '#/components/responses/QueuedEvent' }, '400': { description: Invalid banner, content: { application/json: { schema: { $ref: '#/components/schemas/APIError' } } } }, '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '404': { $ref: '#/components/responses/NotFound' }, '409': { $ref: '#/components/responses/AgentOffline' }, '503': { $ref: '#/components/responses/ServiceUnavailable' } }
-  /api/v1/agents/{agentId}/border:
+  /api/v1/tenants/{tenantId}/agents/{agentId}/border:
+    parameters: [ { $ref: '#/components/parameters/TenantID' } ]
     post:
       tags: [Agent]
       summary: Highlight a screen with a screen border
       description: >-
         Shows a native border for 1–300 seconds using the banner palette (info blue,
         warning orange, critical red). Requires alert_operator and an online, authenticated
-        agent within the account's scope. A new border replaces the previous color and timer.
+        agent within the selected tenant. A new border replaces the previous color and timer.
         Like banners, the border is hidden on the waiting screen unless
         NEODSE_UI_WAITING_OVERLAYS=show; its timer continues while hidden. Width is configured by NEODSE_BORDER_WIDTH.
         It expires automatically and is cleared by a UI restart. Offline broadcast targets
@@ -377,12 +531,13 @@ paths:
           application/json:
             schema: { $ref: '#/components/schemas/BorderRequest' }
       responses: { '202': { $ref: '#/components/responses/QueuedEvent' }, '400': { description: Invalid border, content: { application/json: { schema: { $ref: '#/components/schemas/APIError' } } } }, '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '404': { $ref: '#/components/responses/NotFound' }, '409': { $ref: '#/components/responses/AgentOffline' }, '503': { $ref: '#/components/responses/ServiceUnavailable' } }
-  /api/v1/agents/broadcast/{operation}:
+  /api/v1/tenants/{tenantId}/agents/broadcast/{operation}:
+    parameters: [ { $ref: '#/components/parameters/TenantID' } ]
     post:
       tags: [Agent broadcast]
-      summary: Run a system operation on all agents
+      summary: Run a system operation on all agents in the tenant
       description: >-
-        Runs host or renderer actions across agents in the account's scope. Requires
+        Runs host or renderer actions across agents in the selected tenant. Requires
         `system_operator`. `restart` restarts each GTK UI service. For `reboot` and
         `shutdown`, each agent reports `accepted` before requesting the Linux host transition.
       parameters:
@@ -390,13 +545,14 @@ paths:
           in: path
           required: true
           schema: { type: string, enum: [restart, reboot, shutdown] }
-      responses: { '202': { $ref: '#/components/responses/QueuedEvent' }, '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' } }
-  /api/v1/agents/broadcast/playlist:
+      responses: { '202': { $ref: '#/components/responses/QueuedEvent' }, '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '404': { $ref: '#/components/responses/NotFound' }, '503': { $ref: '#/components/responses/ServiceUnavailable' } }
+  /api/v1/tenants/{tenantId}/agents/broadcast/playlist:
+    parameters: [ { $ref: '#/components/parameters/TenantID' } ]
     put:
       tags: [Agent broadcast]
-      summary: Replace the playlist on all agents
+      summary: Replace the playlist on all agents in the tenant
       description: >-
-        Replaces playlists and content-origin permissions across agents in the account's scope.
+        Replaces playlists and content-origin permissions across agents in the selected tenant.
         Requires `content_manager`. Changes are saved for offline agents and applied after
         reconnect.
       requestBody:
@@ -404,99 +560,106 @@ paths:
         content:
           application/json:
             schema: { $ref: '#/components/schemas/PlaylistRequest' }
-      responses: { '202': { $ref: '#/components/responses/QueuedEvent' }, '400': { description: Invalid playlist or proxy allow URL, content: { application/json: { schema: { $ref: '#/components/schemas/APIError' } } } }, '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' } }
+      responses: { '202': { $ref: '#/components/responses/QueuedEvent' }, '400': { description: Invalid playlist or proxy allow URL, content: { application/json: { schema: { $ref: '#/components/schemas/APIError' } } } }, '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '404': { $ref: '#/components/responses/NotFound' }, '503': { $ref: '#/components/responses/ServiceUnavailable' } }
     delete:
       tags: [Agent broadcast]
-      summary: Stop the playlist on all agents
+      summary: Stop the playlist on all agents in the tenant
       description: >-
-        Clears playlists and restores the waiting screen across agents in the account's scope.
+        Clears playlists and restores the waiting screen across agents in the selected tenant.
         Requires `content_manager`. The default state is saved for offline agents and applied
         after reconnect.
-      responses: { '202': { $ref: '#/components/responses/QueuedEvent' }, '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' } }
-  /api/v1/agents/broadcast/playlist/reload:
+      responses: { '202': { $ref: '#/components/responses/QueuedEvent' }, '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '404': { $ref: '#/components/responses/NotFound' }, '503': { $ref: '#/components/responses/ServiceUnavailable' } }
+  /api/v1/tenants/{tenantId}/agents/broadcast/playlist/reload:
+    parameters: [ { $ref: '#/components/parameters/TenantID' } ]
     post:
       tags: [Agent broadcast]
-      summary: Reload playlist pages on all agents
+      summary: Reload playlist pages on all agents in the tenant
       description: >-
-        Reloads documents in their existing WebKit views across agents in the account's scope.
+        Reloads documents in their existing WebKit views across agents in the selected tenant.
         Requires `content_manager`. Offline targets are rejected in the event outcomes.
-      responses: { '202': { $ref: '#/components/responses/QueuedEvent' }, '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' } }
-  /api/v1/agents/broadcast/playlist/sync:
+      responses: { '202': { $ref: '#/components/responses/QueuedEvent' }, '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '404': { $ref: '#/components/responses/NotFound' }, '503': { $ref: '#/components/responses/ServiceUnavailable' } }
+  /api/v1/tenants/{tenantId}/agents/broadcast/playlist/sync:
+    parameters: [ { $ref: '#/components/parameters/TenantID' } ]
     post:
       tags: [Agent broadcast]
-      summary: Synchronize the playlist clock on all agents
+      summary: Synchronize the playlist clock on all agents in the tenant
       description: >-
         Updates saved playlist timing using a start time in the controller's local timezone
-        across agents in the account's scope. Requires `content_manager`. Each target must have
+        across agents in the selected tenant. Requires `content_manager`. Each target must have
         a saved playlist; timing changes are retained for offline agents.
       requestBody:
         required: true
         content:
           application/json:
             schema: { $ref: '#/components/schemas/SyncRequest' }
-      responses: { '202': { $ref: '#/components/responses/QueuedEvent' }, '400': { description: Invalid synchronization timestamp, content: { application/json: { schema: { $ref: '#/components/schemas/APIError' } } } }, '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' } }
-  /api/v1/agents/broadcast/display/volume:
+      responses: { '202': { $ref: '#/components/responses/QueuedEvent' }, '400': { description: Invalid synchronization timestamp, content: { application/json: { schema: { $ref: '#/components/schemas/APIError' } } } }, '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '404': { $ref: '#/components/responses/NotFound' }, '503': { $ref: '#/components/responses/ServiceUnavailable' } }
+  /api/v1/tenants/{tenantId}/agents/broadcast/display/volume:
+    parameters: [ { $ref: '#/components/parameters/TenantID' } ]
     post:
       tags: [Agent broadcast]
-      summary: Set the absolute HDMI-CEC audio volume on all agents
+      summary: Set the absolute HDMI-CEC audio volume on all agents in the tenant
       description: >-
         Sets audio volume using the optional CEC 2.0 Set Audio Volume Level command across
-        agents in the account's scope. Requires `cec_manager`. Device support varies. Offline
+        agents in the selected tenant. Requires `cec_manager`. Device support varies. Offline
         targets are rejected in the event outcomes.
       requestBody:
         required: true
         content:
           application/json:
             schema: { $ref: '#/components/schemas/DisplayVolumeRequest' }
-      responses: { '202': { $ref: '#/components/responses/QueuedEvent' }, '400': { description: Invalid volume level, content: { application/json: { schema: { $ref: '#/components/schemas/APIError' } } } }, '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' } }
-  /api/v1/agents/broadcast/display/{operation}:
+      responses: { '202': { $ref: '#/components/responses/QueuedEvent' }, '400': { description: Invalid volume level, content: { application/json: { schema: { $ref: '#/components/schemas/APIError' } } } }, '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '404': { $ref: '#/components/responses/NotFound' }, '503': { $ref: '#/components/responses/ServiceUnavailable' } }
+  /api/v1/tenants/{tenantId}/agents/broadcast/display/{operation}:
+    parameters: [ { $ref: '#/components/parameters/TenantID' } ]
     post:
       tags: [Agent broadcast]
-      summary: Execute an HDMI-CEC display operation on all agents
+      summary: Execute an HDMI-CEC display operation on all agents in the tenant
       description: >-
         Controls screen power, active source, mute or relative volume through HDMI-CEC across
-        agents in the account's scope. Requires `cec_manager`. Hardware support varies. Offline
+        agents in the selected tenant. Requires `cec_manager`. Hardware support varies. Offline
         targets are rejected in the event outcomes.
       parameters:
         - name: operation
           in: path
           required: true
           schema: { type: string, enum: [on, off, active, mute, volup, voldown] }
-      responses: { '202': { $ref: '#/components/responses/QueuedEvent' }, '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' } }
-  /api/v1/agents/broadcast/sound/{profile}:
+      responses: { '202': { $ref: '#/components/responses/QueuedEvent' }, '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '404': { $ref: '#/components/responses/NotFound' }, '503': { $ref: '#/components/responses/ServiceUnavailable' } }
+  /api/v1/tenants/{tenantId}/agents/broadcast/sound/{profile}:
+    parameters: [ { $ref: '#/components/parameters/TenantID' } ]
     post:
       tags: [Agent broadcast]
-      summary: Play a notification sound on all agents
+      summary: Play a notification sound on all agents in the tenant
       description: >-
         Plays each agent's local audio file for the selected notification profile across agents
-        in the account's scope. Requires `alert_operator`. Offline targets are rejected in
+        in the selected tenant. Requires `alert_operator`. Offline targets are rejected in
         the event outcomes.
       parameters:
         - name: profile
           in: path
           required: true
           schema: { type: string, enum: [info, warning, critical], description: Selects a local audio file configured on the agent }
-      responses: { '202': { $ref: '#/components/responses/QueuedEvent' }, '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' } }
-  /api/v1/agents/broadcast/serial:
+      responses: { '202': { $ref: '#/components/responses/QueuedEvent' }, '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '404': { $ref: '#/components/responses/NotFound' }, '503': { $ref: '#/components/responses/ServiceUnavailable' } }
+  /api/v1/tenants/{tenantId}/agents/broadcast/serial:
+    parameters: [ { $ref: '#/components/parameters/TenantID' } ]
     post:
       tags: [Agent broadcast]
-      summary: Send a structured serial peripheral action to all agents
+      summary: Send a structured serial peripheral action to all agents in the tenant
       description: >-
         Sends a structured action to each agent's enabled serial peripheral across agents in the
-        account's scope. Requires `alert_operator`. Devices must implement NeoDSE's AT
+        selected tenant. Requires `alert_operator`. Devices must implement NeoDSE's AT
         command protocol. Offline targets are rejected in the event outcomes.
       requestBody:
         required: true
         content:
           application/json:
             schema: { $ref: '#/components/schemas/SerialRequest' }
-      responses: { '202': { $ref: '#/components/responses/QueuedEvent' }, '400': { description: Invalid serial action, content: { application/json: { schema: { $ref: '#/components/schemas/APIError' } } } }, '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' } }
-  /api/v1/agents/broadcast/banner:
+      responses: { '202': { $ref: '#/components/responses/QueuedEvent' }, '400': { description: Invalid serial action, content: { application/json: { schema: { $ref: '#/components/schemas/APIError' } } } }, '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '404': { $ref: '#/components/responses/NotFound' }, '503': { $ref: '#/components/responses/ServiceUnavailable' } }
+  /api/v1/tenants/{tenantId}/agents/broadcast/banner:
+    parameters: [ { $ref: '#/components/parameters/TenantID' } ]
     post:
       tags: [Agent broadcast]
-      summary: Display a transient message banner on all agents
+      summary: Display a transient message banner on all agents in the tenant
       description: >-
-        Displays a temporary notification banner across agents in the account's scope. Requires
+        Displays a temporary notification banner across agents in the selected tenant. Requires
         `alert_operator`. A new custom banner replaces the previous one; connection-failure
         warnings retain visual priority. Offline targets are rejected in the event outcomes.
       requestBody:
@@ -504,15 +667,16 @@ paths:
         content:
           application/json:
             schema: { $ref: '#/components/schemas/BannerRequest' }
-      responses: { '202': { $ref: '#/components/responses/QueuedEvent' }, '400': { description: Invalid banner, content: { application/json: { schema: { $ref: '#/components/schemas/APIError' } } } }, '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' } }
-  /api/v1/agents/broadcast/border:
+      responses: { '202': { $ref: '#/components/responses/QueuedEvent' }, '400': { description: Invalid banner, content: { application/json: { schema: { $ref: '#/components/schemas/APIError' } } } }, '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '404': { $ref: '#/components/responses/NotFound' }, '503': { $ref: '#/components/responses/ServiceUnavailable' } }
+  /api/v1/tenants/{tenantId}/agents/broadcast/border:
+    parameters: [ { $ref: '#/components/parameters/TenantID' } ]
     post:
       tags: [Agent broadcast]
-      summary: Highlight all scoped screens with a screen border
+      summary: Highlight all screens in the tenant with a screen border
       description: >-
         Shows a native border for 1–300 seconds using the banner palette (info blue,
         warning orange, critical red). Requires alert_operator and an online, authenticated
-        agent within the account's scope. A new border replaces the previous color and timer.
+        agent within the selected tenant. A new border replaces the previous color and timer.
         Like banners, the border is hidden on the waiting screen unless
         NEODSE_UI_WAITING_OVERLAYS=show; its timer continues while hidden. Width is configured by NEODSE_BORDER_WIDTH.
         It expires automatically and is cleared by a UI restart. Offline broadcast targets
@@ -522,15 +686,15 @@ paths:
         content:
           application/json:
             schema: { $ref: '#/components/schemas/BorderRequest' }
-      responses: { '202': { $ref: '#/components/responses/QueuedEvent' }, '400': { description: Invalid border, content: { application/json: { schema: { $ref: '#/components/schemas/APIError' } } } }, '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' } }
-  /api/v1/events/{eventId}:
+      responses: { '202': { $ref: '#/components/responses/QueuedEvent' }, '400': { description: Invalid border, content: { application/json: { schema: { $ref: '#/components/schemas/APIError' } } } }, '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '404': { $ref: '#/components/responses/NotFound' }, '503': { $ref: '#/components/responses/ServiceUnavailable' } }
+  /api/v1/tenants/{tenantId}/events/{eventId}:
+    parameters: [ { $ref: '#/components/parameters/TenantID' } ]
     get:
       tags: [Events]
       summary: Get durable event state
       description: >-
         Returns stored delivery outcomes and authenticated receipts for an accepted operation or
-        scheduled occurrence. Available to every authenticated role, provided its agent scope
-        includes every target in the event. Use the exact returned `event_id` or an agent's
+        scheduled occurrence. Available to every role in the event's tenant. Use the exact returned `event_id` or an agent's
         `last_event_id`.
       parameters: [ { $ref: '#/components/parameters/EventID' } ]
       responses:
@@ -542,14 +706,15 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
-  /api/v1/agents/{agentId}/schedules:
-    parameters: [ { $ref: '#/components/parameters/AgentID' } ]
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /api/v1/tenants/{tenantId}/agents/{agentId}/schedules:
+    parameters: [ { $ref: '#/components/parameters/TenantID' }, { $ref: '#/components/parameters/AgentID' } ]
     get:
       tags: [Scheduler]
       summary: Get an agent's optional weekly display-power schedule
       description: >-
         Returns the selected agent's optional weekly screen-power schedule. Available to
-        every authenticated role within its agent scope. An agent has at most one schedule.
+        every authenticated role in the selected tenant. An agent has at most one schedule.
       responses:
         '200':
           description: Zero or one configured schedule
@@ -565,7 +730,7 @@ paths:
       summary: Create or replace an agent's weekly power schedule
       description: >-
         Creates or replaces the selected agent's weekly HDMI-CEC screen-power schedule.
-        Requires `administrator`. The agent ID identifies the schedule, and times use the
+        Requires a global administrator. The agent ID identifies the schedule, and times use the
         controller's local timezone. Scheduled screen actions require a running Linux host.
       requestBody:
         required: true
@@ -577,7 +742,7 @@ paths:
       tags: [Scheduler]
       summary: Delete an agent's weekly power schedule
       description: >-
-        Removes the selected agent's weekly screen-power schedule. Requires `administrator`.
+        Removes the selected agent's weekly screen-power schedule. Requires a global administrator.
         This does not change the screen's current power state.
       responses: { '204': { description: Deleted }, '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '404': { $ref: '#/components/responses/NotFound' }, '503': { $ref: '#/components/responses/ServiceUnavailable' } }
   /api/v1/service-accounts:
@@ -585,8 +750,8 @@ paths:
       tags: [Service accounts]
       summary: List service accounts
       description: >-
-        Lists service accounts with their metadata, roles and agent scopes. Requires
-        `administrator`. Plaintext tokens and token hashes are never returned.
+        Lists global service accounts with their metadata and administrator status. Requires
+        a global administrator. Plaintext tokens and token hashes are never returned.
       responses:
         '200':
           description: Configured service accounts
@@ -599,8 +764,8 @@ paths:
       tags: [Service accounts]
       summary: Create a service account
       description: >-
-        Creates a service account with the supplied roles, agent scope and optional expiry.
-        Requires `administrator`. The bearer token is returned once; store it securely
+        Creates a service account with the supplied global administrator flag and optional expiry.
+        Requires a global administrator. The bearer token is returned once; store it securely
         before closing the response.
       requestBody:
         required: true
@@ -631,15 +796,15 @@ paths:
       tags: [Service accounts]
       summary: Get a service account
       description: >-
-        Returns the account's metadata, roles, agent assignments, expiry and enabled state.
-        Requires `administrator`. Plaintext tokens and token hashes are never returned.
+        Returns the account's metadata, global administrator status, expiry and enabled state.
+        Requires a global administrator. Plaintext tokens and token hashes are never returned.
       responses: { '200': { description: Service account, content: { application/json: { schema: { $ref: '#/components/schemas/ServiceAccount' } } } }, '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '404': { $ref: '#/components/responses/NotFound' } }
     put:
       tags: [Service accounts]
-      summary: Replace service-account metadata, roles, and agent scope
+      summary: Replace service-account metadata and administrator status
       description: >-
-        Replaces the account's metadata, roles, agent scope, expiry and disabled state. Requires
-        `administrator`. Changes apply to subsequent authorization checks; the caller cannot
+        Replaces the account's metadata, global administrator status, expiry and disabled state. Requires
+        a global administrator. Changes apply to subsequent authorization checks; the caller cannot
         disable itself or remove its own administrator access. Omitted optional fields reset
         to their defaults; they do not retain the account's previous values.
       requestBody:
@@ -650,7 +815,7 @@ paths:
       tags: [Service accounts]
       summary: Delete a service account and revoke its token
       description: >-
-        Deletes the account and revokes its bearer token. Requires `administrator`. The calling
+        Deletes the account and revokes its bearer token. Requires a global administrator. The calling
         administrator cannot delete its own account.
       responses: { '204': { description: Deleted }, '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '404': { $ref: '#/components/responses/NotFound' }, '409': { description: Active administrator cannot delete itself, content: { application/json: { schema: { $ref: '#/components/schemas/APIError' } } } } }
   /api/v1/service-accounts/{accountId}/rotate-token:
@@ -664,7 +829,7 @@ paths:
       summary: Replace the account's token
       description: >-
         Replaces the account's bearer token and invalidates the previous value immediately.
-        Requires `administrator`. The new token is returned once; store it securely before
+        Requires a global administrator. The new token is returned once; store it securely before
         closing the response.
       responses:
         '200':
@@ -673,7 +838,8 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
-  /api/v1/system/status:
+  /api/v1/tenants/{tenantId}/system/status:
+    parameters: [ { $ref: '#/components/parameters/TenantID' } ]
     get:
       tags: [Server states]
       summary: Get controller database readiness
@@ -691,6 +857,8 @@ paths:
                   status: { type: string, enum: [ready, degraded] }
                   database: { type: boolean }
         '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
 components:
   securitySchemes:
     bearerAuth:
@@ -698,6 +866,11 @@ components:
       scheme: bearer
       bearerFormat: API token
   parameters:
+    TenantID:
+      name: tenantId
+      in: path
+      required: true
+      schema: { type: string, pattern: '^[0-9a-f]{32}$' }
     AgentID:
       name: agentId
       in: path
@@ -725,8 +898,8 @@ components:
           schema: { $ref: '#/components/schemas/APIError' }
           example: { code: agent_offline, message: agent offline, request_id: example-request }
     Unauthorized: { description: Missing or invalid bearer token, content: { application/json: { schema: { $ref: '#/components/schemas/APIError' } } } }
-    Forbidden: { description: Service account role or agent scope does not authorize the operation, content: { application/json: { schema: { $ref: '#/components/schemas/APIError' } } } }
-    NotFound: { description: Resource is unavailable or expired, content: { application/json: { schema: { $ref: '#/components/schemas/APIError' } } } }
+    Forbidden: { description: Service account tenant role does not authorize the operation, content: { application/json: { schema: { $ref: '#/components/schemas/APIError' } } } }
+    NotFound: { description: The tenant is inaccessible or the selected resource does not exist in it, content: { application/json: { schema: { $ref: '#/components/schemas/APIError' } } } }
     ServiceUnavailable: { description: Required storage is temporarily unavailable, content: { application/json: { schema: { $ref: '#/components/schemas/APIError' } } } }
     UnsupportedMediaType: { description: Request body must use application/json, content: { application/json: { schema: { $ref: '#/components/schemas/APIError' } } } }
     RequestTooLarge: { description: Request body exceeds the 1 MiB limit, content: { application/json: { schema: { $ref: '#/components/schemas/APIError' } } } }
@@ -749,14 +922,58 @@ components:
       oneOf:
         - $ref: '#/components/schemas/CanonicalTimestamp'
         - { type: string, enum: [''] }
-    SessionIdentity:
+    TenantRole:
+      description: >-
+        All roles include viewing. content_manager manages playlists and proxy access,
+        alert_operator handles alerts and serial actions, cec_manager controls display
+        power and audio, and system_operator controls process and host lifecycle.
+      type: string
+      enum: [viewer, content_manager, alert_operator, cec_manager, system_operator]
+    TenantInput:
       type: object
-      required: [service_account_id, roles]
+      additionalProperties: false
+      required: [name]
       properties:
-        service_account_id: { type: string }
+        name: { type: string, minLength: 1, maxLength: 128 }
+        description: { type: string, maxLength: 1024 }
+    Tenant:
+      type: object
+      required: [id, name, description, created_at, updated_at, agent_count, roles]
+      properties:
+        id: { type: string, pattern: '^[0-9a-f]{32}$' }
+        name: { type: string }
+        description: { type: string }
+        created_at: { $ref: '#/components/schemas/CanonicalTimestamp' }
+        updated_at: { $ref: '#/components/schemas/CanonicalTimestamp' }
+        agent_count: { type: integer, minimum: 0 }
+        roles:
+          description: Roles of the calling account in this tenant. Global administrators have implicit full access.
+          type: array
+          items: { $ref: '#/components/schemas/TenantRole' }
+    MembershipInput:
+      type: object
+      additionalProperties: false
+      required: [roles]
+      properties:
         roles:
           type: array
-          items: { type: string, enum: [viewer, content_manager, alert_operator, cec_manager, system_operator, administrator] }
+          minItems: 1
+          maxItems: 5
+          uniqueItems: true
+          items: { $ref: '#/components/schemas/TenantRole' }
+    Membership:
+      type: object
+      required: [account_id, roles]
+      properties:
+        account_id: { type: string }
+        roles: { type: array, items: { $ref: '#/components/schemas/TenantRole' } }
+    SessionIdentity:
+      type: object
+      required: [service_account_id, is_administrator, tenants]
+      properties:
+        service_account_id: { type: string }
+        is_administrator: { type: boolean }
+        tenants: { type: array, items: { $ref: '#/components/schemas/Tenant' } }
     APIError:
       type: object
       required: [code, message, request_id]
@@ -767,46 +984,22 @@ components:
     ServiceAccountInput:
       type: object
       additionalProperties: false
-      required: [name, roles]
+      required: [name]
       properties:
         name: { type: string, minLength: 1, maxLength: 128, pattern: '^[^\u0000]+$', description: Trimmed UTF-8 name of 1-128 bytes without NUL, example: 'Display operator' }
         description: { type: string, maxLength: 1024 }
-        roles:
-          type: array
-          minItems: 1
-          maxItems: 6
-          uniqueItems: true
-          description: viewer reads state and schedules; content_manager controls playlists, reload, synchronization and proxy revocation; alert_operator controls banners, screen borders, notification sounds and serial; cec_manager controls HDMI-CEC power and audio; system_operator controls host lifecycle; administrator has all access and exclusively manages schedule changes and service accounts.
-          items: { type: string, enum: [viewer, content_manager, alert_operator, cec_manager, system_operator, administrator] }
-        all_agents: { type: boolean, default: false }
-        agents:
-          type: array
-          maxItems: 256
-          uniqueItems: true
-          default: []
-          items: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$', not: { enum: [broadcast] } }
+        is_administrator: { type: boolean, description: Grants global administration and clears tenant assignments. }
         expires_at: { type: string, format: date-time, nullable: true }
         disabled: { type: boolean, default: false }
     ServiceAccount:
       type: object
       additionalProperties: false
-      required: [id, name, roles, all_agents, agents, disabled, created_at, updated_at]
+      required: [id, name, is_administrator, disabled, created_at, updated_at]
       properties:
         id: { type: string, readOnly: true }
         name: { type: string, minLength: 1, maxLength: 128, example: 'Display operator' }
         description: { type: string, maxLength: 1024 }
-        roles:
-          type: array
-          minItems: 1
-          maxItems: 6
-          uniqueItems: true
-          items: { type: string, enum: [viewer, content_manager, alert_operator, cec_manager, system_operator, administrator] }
-        all_agents: { type: boolean }
-        agents:
-          type: array
-          maxItems: 256
-          uniqueItems: true
-          items: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$', not: { enum: [broadcast] } }
+        is_administrator: { type: boolean, description: Grants global administration and clears tenant assignments. }
         expires_at:
           type: string
           format: date-time

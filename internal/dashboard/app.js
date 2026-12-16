@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: MIT
 // Project: https://github.com/RealisLux/NeoDSE
 
+import { showAdministration } from "./admin.js";
 import { createAPI, isCancelled } from "./api.js";
 import { displayFrames } from "./display.js";
 import {
@@ -26,6 +27,12 @@ function playlistSummary(content) {
   if (count === 1) return "1 page, shown continuously";
   return `${count} pages · each shown ${content.interval}s`;
 }
+let tenants = [], tenant = null, administrator = false;
+let adminController;
+const tenantBase = () => `/api/v1/tenants/${encodeURIComponent(tenant.id)}`;
+const broadcastLabel = () => `${tenant.name} · ${agents.length} ${agents.length === 1 ? "display" : "displays"}`;
+const confirmationTarget = () => broadcast ? broadcastLabel() : `${selected.agent_id} in ${tenant.name}`;
+
 let roles = new Set();
 let token = "",
   accountID = null,
@@ -89,6 +96,8 @@ $("close-target").addEventListener("click", () => targetDialog.close());
 function showView(next) {
   targetDialog.close();
   view = next;
+  renderWorkspace();
+  loadAdministration();
   document.querySelectorAll("[data-view]").forEach((button) => {
     if (button.dataset.view === view) {
       button.setAttribute("aria-current", "page");
@@ -110,7 +119,6 @@ function showView(next) {
     if (fleet) host.prepend($("targets"));
     else host.append($("targets"));
   }
-  $("current-target").classList.toggle("hidden", fleet || $("dashboard").classList.contains("hidden"));
   if (compact.matches) setMenu(false);
   if (view !== "fleet") {
     if (displayRequest) stopDisplay();
@@ -186,9 +194,9 @@ function renderSelectedAgent() {
 // targetPath resolves an operation against the selected display or broadcast scope.
 const targetPath = (path) =>
   broadcast
-    ? `/api/v1/agents/broadcast/${path}`
+    ? `${tenantBase()}/agents/broadcast/${path}`
     : selected
-      ? `/api/v1/agents/${encodeURIComponent(selected.agent_id)}/${path}`
+      ? `${tenantBase()}/agents/${encodeURIComponent(selected.agent_id)}/${path}`
       : null;
 
 // sentence normalizes a message for notifications and status text.
@@ -223,13 +231,12 @@ function activity(text) {
 
 // trackEvent polls a controller event until every target reaches a final outcome.
 async function trackEvent(eventID, target, operation) {
+  const eventPath = `${tenantBase()}/events/${encodeURIComponent(eventID)}`;
   const item = activity(`${operation} accepted by controller for ${target}`);
   for (let attempt = 0; attempt < 30; attempt += 1) {
     await apiClient.delay(2000);
     try {
-      const event = await (
-        await api(`/api/v1/events/${encodeURIComponent(eventID)}`)
-      ).json();
+      const event = await (await api(eventPath)).json();
       const receipts = eventOutcomes(event);
       if (!receipts.length) continue;
       const summary = receipts
@@ -415,7 +422,7 @@ async function startDisplay(agentID) {
   displayRequest = request;
   let reason = "The display stream ended.";
   try {
-    const response = await api(`/api/v1/agents/${encodeURIComponent(agentID)}/display/stream`, { signal: request.controller.signal });
+    const response = await api(`${tenantBase()}/agents/${encodeURIComponent(agentID)}/display/stream`, { signal: request.controller.signal });
     if (response.headers.get("Content-Type") !== "application/octet-stream" || !response.body)
       throw new Error("Invalid display stream response.");
     const canvas = document.createElement("canvas");
@@ -514,7 +521,7 @@ async function loadState(options = {}) {
   const revision = ++stateLoadRevision;
   try {
     const state = await (
-      await api(`/api/v1/agents/${encodeURIComponent(selected.agent_id)}/state`, options)
+      await api(`${tenantBase()}/agents/${encodeURIComponent(selected.agent_id)}/state`, options)
     ).json();
     if (revision !== stateLoadRevision) return;
     const c = state.content || {};
@@ -539,7 +546,7 @@ async function loadCECStatus(agentID = selected?.agent_id, options = {}) {
   const revision = ++cecLoadRevision;
   try {
     const status = await (
-      await api(`/api/v1/agents/${encodeURIComponent(agentID)}/display/status`, options)
+      await api(`${tenantBase()}/agents/${encodeURIComponent(agentID)}/display/status`, options)
     ).json();
     if (revision !== cecLoadRevision || selected?.agent_id !== agentID) return;
     if (!status.enabled) {
@@ -576,7 +583,7 @@ async function command(path, options = {}) {
   if (!endpoint) return null;
   const operation =
     operationLabel(path, options.method) || sentence(path.replaceAll("/", " "));
-  const target = broadcast ? "all authorized displays" : selected.agent_id;
+  const target = broadcast ? broadcastLabel() : selected.agent_id;
   try {
     const res = await api(endpoint, options);
     const data = res.status === 204 ? {} : await res.json();
@@ -601,7 +608,9 @@ async function command(path, options = {}) {
 
 // setTargetControls applies scope, role, readiness, and connectivity constraints.
 function setTargetControls() {
-  const ready = (Boolean(selected) && pendingSelection === null) || broadcast;
+  const ready = Boolean(tenant && (broadcast ? agents.length > 0 : selected && pendingSelection === null));
+  $("target-broadcast").disabled = !tenant || !agents.length;
+  $("broadcast-title").textContent = tenant ? broadcastLabel() : "";
   document
     .querySelectorAll(
       "[data-action], [data-alert], [data-operation], [data-serial-command], #publish, #reload-content, #sync-playback, #send-banner",
@@ -640,7 +649,8 @@ function setTargetControls() {
     : "Select a display";
   $("picker").querySelector("span").textContent = label;
   $("current-target").classList.toggle("broadcast", broadcast);
-  $("target-label").textContent = broadcast ? "Broadcast to all authorized displays" : label;
+  $("target-label").textContent = broadcast ? `Broadcast · ${broadcastLabel()}`
+    : tenant && selected ? `${tenant.name} · ${label}` : label;
   $("current-target").title = `Change target · ${$("target-label").textContent}`;
   $("sync-playback-at").disabled = $("sync-playback").disabled;
   $("agent-detail").classList.toggle("hidden", broadcast);
@@ -662,7 +672,7 @@ async function loadSchedule(options = {}) {
   try {
     const response = await (
       await api(
-        `/api/v1/agents/${encodeURIComponent(selected.agent_id)}/schedules`,
+        `${tenantBase()}/agents/${encodeURIComponent(selected.agent_id)}/schedules`,
         options,
       )
     ).json();
@@ -719,7 +729,7 @@ async function mutateSchedule(options, message) {
   setTargetControls();
   try {
     const id = selected.agent_id;
-    await api(`/api/v1/agents/${encodeURIComponent(id)}/schedules`, options);
+    await api(`${tenantBase()}/agents/${encodeURIComponent(id)}/schedules`, options);
     notify(message);
     activity(`${message} for ${id}`);
     await loadSchedule();
@@ -750,7 +760,78 @@ async function refreshVisibleDetails(agentID, options) {
   ]);
 }
 
-// refresh atomically replaces session, readiness, and fleet state.
+// Discard tenant-owned drafts, streams and command tracking before switching.
+function clearTenant() {
+  apiClient.resetTarget();
+  targetDialog.close();
+  tenant = null;
+  roles.clear();
+  pendingSelection = null;
+  agents = [];
+  selected = null;
+  schedule = null;
+  broadcast = false;
+  clearSelectedView();
+  renderAgents();
+  renderMetrics();
+  for (const input of $("tenant-operations").querySelectorAll("textarea, input")) {
+    if (input.type === "checkbox") input.checked = input.defaultChecked;
+    else input.value = input.defaultValue;
+  }
+  for (const select of $("tenant-operations").querySelectorAll("select"))
+    select.selectedIndex = 0;
+  clearTimeout(toastTimer);
+  $("toast").textContent = "";
+  $("toast").className = "toast";
+  $("server").textContent = "Unknown";
+  $("server-note").textContent = "Connect to inspect controller readiness";
+  $("activity").innerHTML =
+    '<div class="empty">Commands will appear here.</div>';
+}
+
+function isAdminView() {
+  return ["accounts", "tenants", "permissions"].includes(view);
+}
+
+function renderWorkspace() {
+  $("tenant-name").textContent = tenant?.name || "Control center";
+  $("tenant-context").textContent = tenant?.name || "";
+  $("tenant-operations").classList.toggle("hidden", !tenant || isAdminView());
+  $("administration").classList.toggle("hidden", !isAdminView());
+  $("tenant-empty").classList.toggle("hidden", Boolean(tenant) || isAdminView());
+  $("tenant-prompt").textContent = tenants.length
+    ? "Choose a tenant to view its displays."
+    : administrator ? "Create your first tenant to start enrolling displays."
+    : "No tenant assignments. Contact a global administrator for access.";
+  $("tenant-start").classList.toggle("hidden", !tenants.length && !administrator);
+  $("tenant-start").textContent = tenants.length ? "Choose tenant" : "Manage tenants";
+  $("current-target").classList.toggle("hidden", !tenant || view === "fleet" || isAdminView());
+}
+
+function loadAdministration() {
+  adminController?.abort();
+  $("administration").replaceChildren();
+  if (!administrator || !isAdminView()) return;
+  adminController = new AbortController();
+  showAdministration($("administration"), view, tenant, accountID, api, adminController.signal, async () => {
+    if (await refresh()) loadAdministration();
+  }, notify);
+}
+
+$("tenant-start").addEventListener("click", () => {
+  if (!tenants.length && administrator) return showView("tenants");
+  setMenu(true);
+  $("tenant-picker").focus();
+});
+
+$("tenant-picker").addEventListener("change", () => {
+  refreshController?.abort();
+  clearTenant();
+  tenant = tenants.find((item) => item.id === $("tenant-picker").value) || null;
+  showView(view === "permissions" ? view : "fleet");
+  refresh();
+});
+
 async function refresh() {
   if (!token) return;
   refreshController?.abort();
@@ -758,17 +839,7 @@ async function refresh() {
   const options = { signal: refreshController.signal };
   const revision = ++refreshRevision;
   try {
-    const [agentRes, systemRes, sessionRes] = await Promise.all([
-      api("/api/v1/agents", options),
-      api("/api/v1/system/status", options).catch(() => null),
-      api("/api/v1/session", options),
-    ]);
-    const [nextAgents, session, system] = await Promise.all([
-      agentRes.json(),
-      sessionRes.json(),
-      systemRes ? systemRes.json() : null,
-    ]);
-    sessionRes.check();
+    const session = await (await api("/api/v1/session", options)).json();
     if (revision !== refreshRevision) return;
     // Display IDs are meaningful only within the authenticated account.
     if (accountID !== null && accountID !== session.service_account_id) {
@@ -776,17 +847,42 @@ async function refresh() {
       notify("The service account changed. Connect again.", true);
       return;
     }
+    const initial = accountID === null;
     accountID = session.service_account_id;
     $("account-id").textContent = accountID;
-    agents = nextAgents;
-    roles = new Set(session.roles || []);
-    $("connection-role").textContent =
-      "Role: " +
-      ((session.roles || [])
-        .map((role) => sentence(role.replaceAll("_", " ")))
-        .join(", ") || "Unknown");
+    administrator = session.is_administrator;
+    tenants = session.tenants;
+    const current = tenants.find((item) => item.id === tenant?.id);
+    if (tenant && !current) {
+      clearTenant();
+      if (view === "permissions") loadAdministration();
+    }
+    tenant = current || (initial && tenants.length === 1 ? tenants[0] : null);
+    roles = new Set(administrator ? ["administrator"] : tenant?.roles || []);
+    $("connection-role").textContent = "Role: " +
+      ([...roles].map((role) => sentence(role.replaceAll("_", " "))).join(", ") || "—");
     $("connection-dot").className = "dot online";
     $("connection-label").textContent = "Connected securely";
+    if (!$("dashboard").classList.contains("hidden"))
+      $("admin-nav").classList.toggle("hidden", !administrator);
+    const picker = $("tenant-picker");
+    picker.replaceChildren(new Option("Choose a tenant", ""),
+      ...tenants.map((item) => new Option(item.name, item.id)));
+    picker.value = tenant?.id || "";
+    picker.disabled = !tenants.length;
+    if (!administrator && isAdminView()) showView("fleet");
+    renderWorkspace();
+    setTargetControls();
+    if (!tenant) return true;
+    const [agentRes, systemRes] = await Promise.all([
+      api(`${tenantBase()}/agents`, options),
+      api(`${tenantBase()}/system/status`, options).catch(() => null),
+    ]);
+    const [nextAgents, system] = await Promise.all([
+      agentRes.json(), systemRes ? systemRes.json() : null,
+    ]);
+    if (revision !== refreshRevision) return;
+    agents = nextAgents;
     $("server").textContent = system?.status === "ready" ? "Ready" : "Degraded";
     $("server-note").textContent = system
       ? `Database: ${system.database ? "ready" : "unavailable"}`
@@ -835,7 +931,9 @@ $("reveal").addEventListener("click", () => revealToken($("token").type === "pas
 
 function showSession(connected) {
   $("setup").classList.toggle("hidden", connected);
-  $("current-target").classList.toggle("hidden", !connected || view === "fleet");
+  $("tenant-switch").classList.toggle("hidden", !connected);
+  $("admin-nav").classList.toggle("hidden", !connected || !administrator);
+  $("current-target").classList.toggle("hidden", !connected || !tenant || isAdminView() || view === "fleet");
   for (const id of ["dashboard", "account", "refresh"]) {
     $(id).classList.toggle("hidden", !connected);
   }
@@ -844,6 +942,8 @@ function showSession(connected) {
 $("connect").addEventListener("click", async () => {
   token = $("token").value.trim();
   if (!token) return notify("Enter a bearer token to connect.", true);
+  accountID = null;
+  tenant = null;
   apiClient.setToken(token);
   revealToken(false);
   $("connect").querySelector("span").textContent = "Connecting…";
@@ -863,7 +963,9 @@ $("connect").addEventListener("click", async () => {
 $("token").addEventListener("keydown", (e) => {
   if (e.key === "Enter") $("connect").click();
 });
-$("refresh").addEventListener("click", refresh);
+$("refresh").addEventListener("click", async () => {
+  if (await refresh() && isAdminView()) loadAdministration();
+});
 
 // logout invalidates authenticated work and clears account-owned UI state.
 function logout() {
@@ -874,24 +976,11 @@ function logout() {
   token = "";
   accountID = null;
   $("account-id").textContent = "";
-  pendingSelection = null;
-  agents = [];
-  selected = null;
-  schedule = null;
-  broadcast = false;
   clearInterval(refreshTimer);
-  clearSelectedView();
-  renderAgents();
-  renderMetrics();
-  for (const input of $("dashboard").querySelectorAll("textarea, input:not([type=checkbox])"))
-    input.value = input.defaultValue;
-  $("banner-severity").selectedIndex = 0;
-  $("filter").selectedIndex = 0;
-  clearTimeout(toastTimer);
-  $("toast").textContent = "";
-  $("toast").className = "toast";
-  $("server").textContent = "Unknown";
-  $("server-note").textContent = "Connect to inspect controller readiness";
+  administrator = false;
+  tenants = [];
+  $("tenant-picker").replaceChildren();
+  clearTenant();
   $("token").value = "";
   revealToken(false);
   showSession(false);
@@ -900,8 +989,6 @@ function logout() {
   $("connection-dot").className = "dot";
   $("connection-label").textContent = "Not connected";
   $("connection-role").textContent = "Role: —";
-  $("activity").innerHTML =
-    '<div class="empty">Commands will appear here.</div>';
 }
 $("logout").addEventListener("click", logout);
 $("target-single").addEventListener("click", async () => {
@@ -919,7 +1006,7 @@ $("target-single").addEventListener("click", async () => {
   if (online(selected)) startDisplay(selected.agent_id);
 });
 $("target-broadcast").addEventListener("click", async () => {
-  if (broadcast) return;
+  if (broadcast || !tenant || !agents.length) return;
   apiClient.resetTarget();
   broadcast = true;
   pendingSelection = null;
@@ -974,7 +1061,7 @@ document.querySelectorAll("[data-action]").forEach((el) =>
     if (
       action === "display/off" &&
       !confirm(
-        `Power off ${broadcast ? "all authorized displays" : selected?.hostname || selected?.agent_id}?`,
+        `Power off ${confirmationTarget()}?`,
       )
     )
       return;
@@ -995,7 +1082,7 @@ document.querySelectorAll("[data-operation]").forEach((el) =>
     const operation = el.dataset.operation;
     if (
       !confirm(
-        `${operation[0].toUpperCase() + operation.slice(1)} ${broadcast ? "all authorized displays" : selected?.hostname || selected?.agent_id}?`,
+        `${operation[0].toUpperCase() + operation.slice(1)} ${confirmationTarget()}?`,
       )
     )
       return;

@@ -389,7 +389,7 @@ LAN interface.
    Open `https://192.168.50.10:9000/` for the dashboard or
    `https://192.168.50.10:9000/docs/` for Swagger. Authenticate with a scoped
    service-account token. `/healthz` confirms liveness; use authenticated
-   `/api/v1/system/status` to confirm readiness.
+   `/api/v1/tenants/{tenantId}/system/status` to confirm readiness.
 
 The server retains its loopback listener on the same port. Leave
 `proxy.backend_url: https://127.0.0.1:9000` unchanged when changing only the address.

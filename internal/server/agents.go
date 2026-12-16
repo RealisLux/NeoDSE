@@ -10,27 +10,11 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"sort"
 	"strings"
 	"time"
 
 	"github.com/RealisLux/NeoDSE/internal/store"
 )
-
-// sessionRoute returns the authenticated account identity and its assigned roles.
-func (s *Server) sessionRoute(w http.ResponseWriter, r *http.Request) {
-	principal, ok := principalFor(r)
-	if !ok {
-		writeAPIError(w, http.StatusUnauthorized, "unauthorized")
-		return
-	}
-	roles := make([]string, 0, len(principal.Roles))
-	for role := range principal.Roles {
-		roles = append(roles, string(role))
-	}
-	sort.Strings(roles)
-	writeJSON(w, http.StatusOK, map[string]any{"service_account_id": principal.ServiceAccountID, "roles": roles})
-}
 
 // healthz reports process liveness without exposing dependency or configuration details.
 func (s *Server) healthz(w http.ResponseWriter, r *http.Request) {
@@ -41,10 +25,10 @@ func (s *Server) healthz(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
-// listAgents returns durable agents filtered by the authenticated account scope.
+// listAgents returns durable agents in the selected tenant.
 func (s *Server) listAgents(w http.ResponseWriter, r *http.Request) {
 	p, _ := principalFor(r)
-	out, err := s.loadAgentStates(r.Context(), p)
+	out, err := s.loadAgentStates(r.Context(), p.TenantID)
 	if err != nil {
 		writeAPIError(w, http.StatusServiceUnavailable, "database unavailable")
 		return
@@ -85,19 +69,17 @@ func newAgentResponse(record store.AgentStatus, connected bool) agentResponse {
 	}
 }
 
-func (s *Server) loadAgentStates(ctx context.Context, p Principal) ([]agentResponse, error) {
+func (s *Server) loadAgentStates(ctx context.Context, tenant string) ([]agentResponse, error) {
 	ctx, cancel := context.WithTimeout(ctx, storeOperationTimeout)
 	defer cancel()
-	records, err := s.store.AgentStatuses(ctx)
+	records, err := s.store.AgentStatuses(ctx, tenant)
 	if err != nil {
 		return nil, err
 	}
 	out := make([]agentResponse, 0)
 	for _, record := range records {
-		if !p.allowsAgent(record.AgentID) {
-			continue
-		}
-		connected := s.authenticatedSession(ctx, record.AgentID) != nil
+		session := s.authenticatedSession(ctx, record.AgentID)
+		connected := session != nil && session.tenantID == tenant
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
@@ -110,7 +92,7 @@ func (s *Server) getAgentRoute(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), storeOperationTimeout)
 	defer cancel()
 	id := r.PathValue("agentId")
-	record, err := s.store.AgentStatus(ctx, id)
+	record, err := s.store.AgentStatus(ctx, r.PathValue("tenantId"), id)
 	if errors.Is(err, store.ErrNotFound) {
 		writeAPIError(w, http.StatusNotFound, "agent not found")
 		return
@@ -119,7 +101,8 @@ func (s *Server) getAgentRoute(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, http.StatusServiceUnavailable, "database unavailable")
 		return
 	}
-	connected := s.authenticatedSession(ctx, id) != nil
+	session := s.authenticatedSession(ctx, id)
+	connected := session != nil && session.tenantID == r.PathValue("tenantId")
 	if ctx.Err() != nil {
 		writeAPIError(w, http.StatusServiceUnavailable, "database unavailable")
 		return
@@ -129,7 +112,7 @@ func (s *Server) getAgentRoute(w http.ResponseWriter, r *http.Request) {
 
 // getDisplayStatusRoute returns the last CEC observation reported by the selected agent.
 func (s *Server) getDisplayStatusRoute(w http.ResponseWriter, r *http.Request) {
-	status, err := s.store.CECStatus(r.Context(), r.PathValue("agentId"))
+	status, err := s.store.CECStatus(r.Context(), r.PathValue("tenantId"), r.PathValue("agentId"))
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			writeJSON(w, http.StatusOK, map[string]any{"agent_id": r.PathValue("agentId"), "enabled": false, "power_status": "unknown", "output": "", "checked_at": ""})
@@ -143,7 +126,7 @@ func (s *Server) getDisplayStatusRoute(w http.ResponseWriter, r *http.Request) {
 
 // revokeWebRoute invalidates the durable proxy policy for one agent.
 func (s *Server) revokeWebRoute(w http.ResponseWriter, r *http.Request) {
-	revoked, err := s.store.RevokeProxyPolicy(r.Context(), r.PathValue("agentId"))
+	revoked, err := s.store.RevokeProxyPolicy(r.Context(), r.PathValue("tenantId"), r.PathValue("agentId"))
 	if err != nil {
 		writeAPIError(w, http.StatusInternalServerError, "could not persist proxy policy revocation")
 		return

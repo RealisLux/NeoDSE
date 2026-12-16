@@ -37,7 +37,7 @@ func TestDatabaseFilesContainNoPlaintext(t *testing.T) {
 		t.Fatal(err)
 	}
 	content := instruction.ContentState{Mode: instruction.ContentPlaylist, URLs: []string{"https://plaintext-probe.example/secret-path"}}
-	if _, err := database.UpdateDesiredStates(ctx, "content", "test", []string{"plaintext-probe-agent"}, DesiredChange{Content: &content}, now); err != nil {
+	if _, err := database.UpdateDesiredStates(ctx, testTenant, "content", "test", []string{"plaintext-probe-agent"}, DesiredChange{Content: &content}, now); err != nil {
 		t.Fatal(err)
 	}
 	markers := [][]byte{[]byte(fingerprint), []byte("plaintext-probe-agent"), []byte("plaintext-probe.example"), []byte("SQLite format 3")}

@@ -37,17 +37,17 @@ type AgentStatus struct {
 }
 
 // RemoveAgent deletes an agent and all dependent operational records.
-func (store *Store) RemoveAgent(ctx context.Context, agentID string) error {
+func (store *Store) RemoveAgent(ctx context.Context, tenant, agentID string) error {
 	tx, err := store.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	invitation := requireChanged(tx.ExecContext(ctx, "DELETE FROM enrollment_invitations WHERE agent_id=?", agentID))
+	invitation := requireChanged(tx.ExecContext(ctx, "DELETE FROM enrollment_invitations WHERE agent_id=? AND tenant_id=?", agentID, tenant))
 	if invitation != nil && !errors.Is(invitation, ErrNotFound) {
 		return invitation
 	}
-	err = requireChanged(tx.ExecContext(ctx, "DELETE FROM agent_credentials WHERE agent_id=?", agentID))
+	err = requireChanged(tx.ExecContext(ctx, "DELETE FROM agent_credentials WHERE agent_id=? AND tenant_id=?", agentID, tenant))
 	if err != nil && !(errors.Is(err, ErrNotFound) && invitation == nil) {
 		return err
 	}
@@ -56,29 +56,48 @@ func (store *Store) RemoveAgent(ctx context.Context, agentID string) error {
 
 // AgentKey returns the SHA-256 fingerprint of the enrolled SubjectPublicKeyInfo.
 func (store *Store) AgentKey(ctx context.Context, id string) (string, error) {
-	var key string
-	err := store.statements.agentKey.QueryRowContext(ctx, id).Scan(&key)
-	return key, mapSQLError(err)
+	key, _, err := store.AgentIdentity(ctx, id)
+	return key, err
+}
+
+// AgentIdentity ties an authenticated transport session to the enrolled tenant.
+func (store *Store) AgentIdentity(ctx context.Context, id string) (string, string, error) {
+	var key, tenant string
+	err := store.statements.agentKey.QueryRowContext(ctx, id).Scan(&key, &tenant)
+	return key, tenant, mapSQLError(err)
 }
 
 // Invite binds redemption to the current enrollment, including its absence.
-func (store *Store) Invite(ctx context.Context, id, token string, replace bool, expires time.Time) error {
+func (store *Store) Invite(ctx context.Context, tenant, id, token string, replace bool, expires time.Time) error {
 	tx, err := store.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	var previous string
-	err = tx.QueryRowContext(ctx, "SELECT key_fingerprint FROM agent_credentials WHERE agent_id=?", id).Scan(&previous)
+	var previous, owner string
+	err = tx.QueryRowContext(ctx, "SELECT key_fingerprint,tenant_id FROM agent_credentials WHERE agent_id=?", id).Scan(&previous, &owner)
+	if err == nil && owner != tenant {
+		return ErrConflict
+	}
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
+	}
+	var exists bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM tenants WHERE id=?)`, tenant).Scan(&exists); err != nil {
+		return err
+	}
+	if !exists {
+		return ErrNotFound
 	}
 	if replace != (previous != "") {
 		return ErrConflict
 	}
 	digest := sha256.Sum256([]byte(token))
-	_, err = tx.ExecContext(ctx, `INSERT INTO enrollment_invitations(agent_id,digest,expires_at,previous_key) VALUES(?,?,?,?)
- ON CONFLICT(agent_id) DO UPDATE SET digest=excluded.digest,expires_at=excluded.expires_at,previous_key=excluded.previous_key`, id, digest[:], expires.Unix(), previous)
+	err = requireChanged(tx.ExecContext(ctx, `INSERT INTO enrollment_invitations(tenant_id,agent_id,digest,expires_at,previous_key) VALUES(?,?,?,?,?)
+ ON CONFLICT(agent_id) DO UPDATE SET digest=excluded.digest,expires_at=excluded.expires_at,previous_key=excluded.previous_key WHERE tenant_id=excluded.tenant_id`, tenant, id, digest[:], expires.Unix(), previous))
+	if errors.Is(err, ErrNotFound) {
+		return ErrConflict
+	}
 	if err != nil {
 		return err
 	}
@@ -93,9 +112,9 @@ func (store *Store) Redeem(ctx context.Context, id, token, fingerprint string, n
 	}
 	defer tx.Rollback()
 	digest := sha256.Sum256([]byte(token))
-	var previous string
+	var previous, tenant string
 	err = tx.QueryRowContext(ctx, `DELETE FROM enrollment_invitations WHERE agent_id=? AND digest=? AND expires_at>? AND
- previous_key=COALESCE((SELECT key_fingerprint FROM agent_credentials WHERE agent_id=?),'') RETURNING previous_key`, id, digest[:], now.Unix(), id).Scan(&previous)
+ previous_key=COALESCE((SELECT key_fingerprint FROM agent_credentials WHERE agent_id=? AND tenant_id=enrollment_invitations.tenant_id),'') RETURNING previous_key,tenant_id`, id, digest[:], now.Unix(), id).Scan(&previous, &tenant)
 	if err != nil {
 		return mapSQLError(err)
 	}
@@ -104,14 +123,14 @@ func (store *Store) Redeem(ctx context.Context, id, token, fingerprint string, n
 	}
 	stamp := storeTimestamp(now)
 	if previous == "" {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO agent_credentials(agent_id,key_fingerprint,created_at,updated_at) VALUES(?,?,?,?)`, id, fingerprint, stamp, stamp); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO agent_credentials(tenant_id,agent_id,key_fingerprint,created_at,updated_at) VALUES(?,?,?,?,?)`, tenant, id, fingerprint, stamp, stamp); err != nil {
 			return mapSQLError(err)
 		}
 		state := instruction.DefaultState()
 		_, err = tx.ExecContext(ctx, `INSERT INTO desired_states(agent_id,generation,revision,content_mode,interval_seconds,start_at,updated_at) VALUES(?,?,1,?,0,0,?)`,
 			id, identity.RandomHex(16), state.Content.Mode, stamp)
 	} else {
-		_, err = tx.ExecContext(ctx, `UPDATE agent_credentials SET key_fingerprint=?,updated_at=? WHERE agent_id=?`, fingerprint, stamp, id)
+		_, err = tx.ExecContext(ctx, `UPDATE agent_credentials SET key_fingerprint=?,updated_at=? WHERE agent_id=? AND tenant_id=?`, fingerprint, stamp, id, tenant)
 	}
 	if err != nil {
 		return mapSQLError(err)
@@ -120,15 +139,15 @@ func (store *Store) Redeem(ctx context.Context, id, token, fingerprint string, n
 }
 
 // AgentExists reports whether an identifier has an enrolled key.
-func (store *Store) AgentExists(ctx context.Context, agentID string) (bool, error) {
+func (store *Store) AgentExists(ctx context.Context, tenant, agentID string) (bool, error) {
 	var exists bool
-	err := store.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM agent_credentials WHERE agent_id=?)`, agentID).Scan(&exists)
+	err := store.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM agent_credentials WHERE agent_id=? AND tenant_id=?)`, agentID, tenant).Scan(&exists)
 	return exists, mapSQLError(err)
 }
 
 // AgentIDs returns every provisioned agent in stable identifier order.
-func (store *Store) AgentIDs(ctx context.Context) ([]string, error) {
-	return collectStrings(store.db.QueryContext(ctx, `SELECT agent_id FROM agent_credentials ORDER BY agent_id`))
+func (store *Store) AgentIDs(ctx context.Context, tenant string) ([]string, error) {
+	return collectStrings(store.db.QueryContext(ctx, `SELECT agent_id FROM agent_credentials WHERE tenant_id=? ORDER BY agent_id`, tenant))
 }
 
 const selectAgentStatus = `SELECT c.agent_id,COALESCE(st.friendly_name,''),COALESCE(st.protocol,?),
@@ -138,15 +157,15 @@ const selectAgentStatus = `SELECT c.agent_id,COALESCE(st.friendly_name,''),COALE
 	FROM agent_credentials c LEFT JOIN agent_status st ON st.agent_id=c.agent_id`
 
 // AgentStatus returns the durable offline projection for one provisioned agent.
-func (store *Store) AgentStatus(ctx context.Context, id string) (AgentStatus, error) {
-	row := store.db.QueryRowContext(ctx, selectAgentStatus+` WHERE c.agent_id=?`, protocol.Version, id)
+func (store *Store) AgentStatus(ctx context.Context, tenant, id string) (AgentStatus, error) {
+	row := store.db.QueryRowContext(ctx, selectAgentStatus+` WHERE c.agent_id=? AND c.tenant_id=?`, protocol.Version, id, tenant)
 	record, err := scanAgentStatus(row)
 	return record, mapSQLError(err)
 }
 
 // AgentStatuses returns every provisioned agent with an offline durable projection.
-func (store *Store) AgentStatuses(ctx context.Context) ([]AgentStatus, error) {
-	rows, err := store.db.QueryContext(ctx, selectAgentStatus+` ORDER BY c.agent_id`, protocol.Version)
+func (store *Store) AgentStatuses(ctx context.Context, tenant string) ([]AgentStatus, error) {
+	rows, err := store.db.QueryContext(ctx, selectAgentStatus+` WHERE c.tenant_id=? ORDER BY c.agent_id`, protocol.Version, tenant)
 	if err != nil {
 		return nil, err
 	}
@@ -177,15 +196,15 @@ func scanAgentStatus(row rowScanner) (AgentStatus, error) {
 }
 
 // SaveStatus replaces the latest authenticated status for one provisioned agent.
-func (store *Store) SaveStatus(ctx context.Context, status protocol.Status, seenAt time.Time) error {
-	_, err := store.statements.saveStatus.ExecContext(ctx,
-		status.AgentID, status.FriendlyName, status.Protocol, status.Hostname, status.Version, status.Status, status.StartedAt, status.UptimeSeconds, status.LastEventID, status.CECEnabled, status.CECPower, status.CECOutput, status.CECCheckedAt, status.Timestamp, storeTimestamp(seenAt))
+func (store *Store) SaveStatus(ctx context.Context, tenant string, status protocol.Status, seenAt time.Time) error {
+	err := requireChanged(store.statements.saveStatus.ExecContext(ctx,
+		status.AgentID, status.FriendlyName, status.Protocol, status.Hostname, status.Version, status.Status, status.StartedAt, status.UptimeSeconds, status.LastEventID, status.CECEnabled, status.CECPower, status.CECOutput, status.CECCheckedAt, status.Timestamp, storeTimestamp(seenAt), status.AgentID, tenant))
 	return err
 }
 
 // CECStatus returns the latest CEC configuration and power probe reported by an agent.
-func (store *Store) CECStatus(ctx context.Context, agentID string) (AgentStatus, error) {
+func (store *Store) CECStatus(ctx context.Context, tenant, agentID string) (AgentStatus, error) {
 	var record AgentStatus
-	err := store.db.QueryRowContext(ctx, `SELECT agent_id,cec_enabled,cec_power_status,cec_output,cec_checked_at FROM agent_status WHERE agent_id=?`, agentID).Scan(&record.AgentID, &record.CECEnabled, &record.CECPower, &record.CECOutput, &record.CECCheckedAt)
+	err := store.db.QueryRowContext(ctx, `SELECT agent_id,cec_enabled,cec_power_status,cec_output,cec_checked_at FROM agent_status WHERE agent_id=? AND EXISTS(SELECT 1 FROM agent_credentials c WHERE c.agent_id=agent_status.agent_id AND c.tenant_id=?)`, agentID, tenant).Scan(&record.AgentID, &record.CECEnabled, &record.CECPower, &record.CECOutput, &record.CECCheckedAt)
 	return record, mapSQLError(err)
 }

@@ -13,7 +13,6 @@ import (
 	"errors"
 	"image/jpeg"
 	"net/http"
-	"slices"
 	"sync"
 	"time"
 
@@ -74,7 +73,7 @@ func (s *Server) displayStreamRoute(w http.ResponseWriter, r *http.Request) {
 	}
 	agentID := r.PathValue("agentId")
 	agentSession := s.sessionFor(agentID)
-	if agentSession == nil {
+	if agentSession == nil || agentSession.tenantID != r.PathValue("tenantId") {
 		writeAPIError(w, http.StatusConflict, "agent is offline")
 		return
 	}
@@ -282,8 +281,13 @@ func (s *Server) displayAuthorized(ctx context.Context, relay *displayRelay) boo
 	if err != nil {
 		return false
 	}
-	if authentication.AllAgents {
-		return true
+	if relay.session == nil {
+		return false
 	}
-	return slices.Contains(authentication.Agents, relay.agentID)
+	_, err = s.store.TenantRoles(ctx, authentication, relay.session.tenantID)
+	if err != nil {
+		return false
+	}
+	exists, err := s.store.AgentExists(ctx, relay.session.tenantID, relay.agentID)
+	return err == nil && exists
 }

@@ -18,13 +18,13 @@ func TestScreenBorderConstraints(t *testing.T) {
 	putTestAgent(t, db, "display-01")
 	now := time.Now()
 	border := instruction.NewCommand(instruction.BorderCommand{Severity: "warning", DurationSeconds: 30})
-	if _, err := db.CreateCommand(ctx, "border", "test", []string{"display-01"}, border, now, now.Add(time.Minute)); err != nil {
+	if _, err := db.CreateCommand(ctx, testTenant, "border", "test", []string{"display-01"}, border, now, now.Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.CreateCommand(ctx, "queued", "test", []string{"display-01"}, border, now, now.Add(time.Minute)); err != nil {
+	if _, err := db.CreateCommand(ctx, testTenant, "queued", "test", []string{"display-01"}, border, now, now.Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.SaveReceipt(ctx, "border", Receipt{AgentID: "display-01", Status: "completed", Operation: "border", Timestamp: now}); err != nil {
+	if _, err := db.SaveReceipt(ctx, testTenant, "border", Receipt{AgentID: "display-01", Status: "completed", Operation: "border", Timestamp: now}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.db.ExecContext(ctx, `UPDATE command_receipts SET operation='unknown' WHERE event_id='border'`); err == nil {

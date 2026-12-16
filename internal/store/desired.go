@@ -16,6 +16,7 @@ import (
 
 // DesiredRecord combines durable state with reconciliation metadata.
 type DesiredRecord struct {
+	TenantID   string
 	AgentID    string
 	Generation string
 	Revision   uint64
@@ -30,13 +31,13 @@ type DesiredChange struct {
 }
 
 // DesiredState loads metadata, playlist, and policy from one committed snapshot.
-func (store *Store) DesiredState(ctx context.Context, agentID string) (DesiredRecord, error) {
+func (store *Store) DesiredState(ctx context.Context, tenant, agentID string) (DesiredRecord, error) {
 	tx, err := store.db.BeginTx(ctx, nil)
 	if err != nil {
 		return DesiredRecord{}, mapSQLError(err)
 	}
 	defer tx.Rollback()
-	record, err := loadDesired(ctx, tx, agentID)
+	record, err := loadDesired(ctx, tx, tenant, agentID)
 	if err != nil {
 		return DesiredRecord{}, err
 	}
@@ -47,7 +48,7 @@ func (store *Store) DesiredState(ctx context.Context, agentID string) (DesiredRe
 }
 
 // UpdateDesiredStates records an event and applies one typed state change to every target atomically.
-func (store *Store) UpdateDesiredStates(ctx context.Context, eventID, source string, targets []string, change DesiredChange, now time.Time) ([]DesiredRecord, error) {
+func (store *Store) UpdateDesiredStates(ctx context.Context, tenant, eventID, source string, targets []string, change DesiredChange, now time.Time) ([]DesiredRecord, error) {
 	if len(targets) == 0 {
 		return nil, errorsInvalid("desired-state update has no targets")
 	}
@@ -56,12 +57,12 @@ func (store *Store) UpdateDesiredStates(ctx context.Context, eventID, source str
 		return nil, err
 	}
 	defer tx.Rollback()
-	if err := insertEvent(ctx, tx, eventID, source, storeTimestamp(now)); err != nil {
+	if err := insertEvent(ctx, tx, tenant, eventID, source, storeTimestamp(now)); err != nil {
 		return nil, err
 	}
 	records := make([]DesiredRecord, 0, len(targets))
 	for _, agentID := range targets {
-		record, loadErr := loadDesired(ctx, tx, agentID)
+		record, loadErr := loadDesired(ctx, tx, tenant, agentID)
 		if loadErr != nil {
 			return nil, loadErr
 		}
@@ -81,8 +82,8 @@ func (store *Store) UpdateDesiredStates(ctx context.Context, eventID, source str
 		record.UpdatedAt = now.UTC()
 		// The target records the revision it delivers so a later acceptance of
 		// this or a newer revision can resolve it after reconnection.
-		if _, err = tx.ExecContext(ctx, `INSERT INTO event_targets(event_id,agent_id,desired_generation,desired_revision) VALUES(?,?,?,?)`,
-			eventID, agentID, record.Generation, record.Revision); err != nil {
+		if _, err = tx.ExecContext(ctx, `INSERT INTO event_targets(tenant_id,event_id,agent_id,desired_generation,desired_revision) VALUES(?,?,?,?,?)`,
+			tenant, eventID, agentID, record.Generation, record.Revision); err != nil {
 			return nil, err
 		}
 		if err := replaceDesired(ctx, tx, record, change.Content != nil); err != nil {
@@ -97,10 +98,10 @@ func (store *Store) UpdateDesiredStates(ctx context.Context, eventID, source str
 }
 
 // loadDesired reads the complete state from the caller's transaction.
-func loadDesired(ctx context.Context, tx *sql.Tx, agentID string) (DesiredRecord, error) {
-	var record DesiredRecord
+func loadDesired(ctx context.Context, tx *sql.Tx, tenant, agentID string) (DesiredRecord, error) {
+	record := DesiredRecord{TenantID: tenant}
 	var updated string
-	err := tx.QueryRowContext(ctx, `SELECT agent_id,generation,revision,content_mode,interval_seconds,start_at,updated_at FROM desired_states WHERE agent_id=?`, agentID).Scan(
+	err := tx.QueryRowContext(ctx, `SELECT agent_id,generation,revision,content_mode,interval_seconds,start_at,updated_at FROM desired_states WHERE agent_id=? AND EXISTS(SELECT 1 FROM agent_credentials c WHERE c.agent_id=desired_states.agent_id AND c.tenant_id=?)`, agentID, tenant).Scan(
 		&record.AgentID, &record.Generation, &record.Revision, &record.State.Content.Mode,
 		&record.State.Content.Interval, &record.State.Content.StartAt, &updated,
 	)

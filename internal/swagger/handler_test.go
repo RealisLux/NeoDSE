@@ -32,13 +32,13 @@ func TestOpenAPISpecificationParses(t *testing.T) {
 	}
 	for _, path := range []string{
 		"/healthz",
-		"/api/v1/agents/{agentId}",
-		"/api/v1/agents/{agentId}/{operation}",
-		"/api/v1/agents/broadcast/{operation}",
-		"/api/v1/events/{eventId}",
-		"/api/v1/agents/{agentId}/state",
-		"/api/v1/system/status",
-		"/api/v1/agents/{agentId}/display/stream",
+		"/api/v1/tenants/{tenantId}/agents/{agentId}",
+		"/api/v1/tenants/{tenantId}/agents/{agentId}/{operation}",
+		"/api/v1/tenants/{tenantId}/agents/broadcast/{operation}",
+		"/api/v1/tenants/{tenantId}/events/{eventId}",
+		"/api/v1/tenants/{tenantId}/agents/{agentId}/state",
+		"/api/v1/tenants/{tenantId}/system/status",
+		"/api/v1/tenants/{tenantId}/agents/{agentId}/display/stream",
 	} {
 		if _, ok := document.Paths[path]; !ok {
 			t.Errorf("OpenAPI specification does not document %s", path)
@@ -50,14 +50,14 @@ func TestOpenAPISpecificationParses(t *testing.T) {
 		method string
 		status string
 	}{
-		{path: "/api/v1/agents/{agentId}/proxy/revoke", method: "post", status: "202"},
-		{path: "/api/v1/agents/{agentId}/proxy/revoke", method: "post", status: "204"},
-		{path: "/api/v1/agents/{agentId}/proxy/revoke", method: "post", status: "404"},
-		{path: "/api/v1/agents/{agentId}/proxy/revoke", method: "post", status: "500"},
-		{path: "/api/v1/agents/broadcast/playlist", method: "put", status: "400"},
-		{path: "/api/v1/agents/{agentId}/display/stream", method: "get", status: "200"},
-		{path: "/api/v1/agents/{agentId}/display/stream", method: "get", status: "503"},
-		{path: "/api/v1/agents/{agentId}/display/stream", method: "get", status: "504"},
+		{path: "/api/v1/tenants/{tenantId}/agents/{agentId}/proxy/revoke", method: "post", status: "202"},
+		{path: "/api/v1/tenants/{tenantId}/agents/{agentId}/proxy/revoke", method: "post", status: "204"},
+		{path: "/api/v1/tenants/{tenantId}/agents/{agentId}/proxy/revoke", method: "post", status: "404"},
+		{path: "/api/v1/tenants/{tenantId}/agents/{agentId}/proxy/revoke", method: "post", status: "500"},
+		{path: "/api/v1/tenants/{tenantId}/agents/broadcast/playlist", method: "put", status: "400"},
+		{path: "/api/v1/tenants/{tenantId}/agents/{agentId}/display/stream", method: "get", status: "200"},
+		{path: "/api/v1/tenants/{tenantId}/agents/{agentId}/display/stream", method: "get", status: "503"},
+		{path: "/api/v1/tenants/{tenantId}/agents/{agentId}/display/stream", method: "get", status: "504"},
 	} {
 		operation, ok := document.Paths[response.path][response.method].(map[string]any)
 		if !ok {
@@ -224,14 +224,16 @@ func TestOpenAPIReferencesAndAuthenticatedOperations(t *testing.T) {
 			if _, ok := responses["401"]; !ok {
 				t.Errorf("authenticated operation %s %s does not document 401", method, path)
 			}
-			// The router checks scope, agent existence and storage before
-			// any agent-scoped handler runs.
-			if strings.Contains(path, "{agentId}") {
-				for _, status := range []string{"403", "404", "503"} {
+			// Tenant discovery and storage checks precede every scoped route.
+			if strings.Contains(path, "{tenantId}") {
+				for _, status := range []string{"404", "503"} {
 					if _, ok := responses[status]; !ok {
-						t.Errorf("agent-scoped operation %s %s does not document %s", method, path, status)
+						t.Errorf("tenant operation %s %s does not document %s", method, path, status)
 					}
 				}
+			}
+			if _, ok := responses["403"]; !ok && strings.Contains(path, "{agentId}") {
+				t.Errorf("agent operation %s %s does not document 403", method, path)
 			}
 		}
 	}

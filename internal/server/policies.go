@@ -63,7 +63,7 @@ func (s *Server) proxyAuthorizeHandler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid target", http.StatusBadRequest)
 		return
 	}
-	allowed, err := s.store.ProxyAllowed(r.Context(), req.AgentID, key)
+	allowed, err := s.store.ProxyAllowed(r.Context(), session.tenantID, req.AgentID, key)
 	if err != nil {
 		http.Error(w, "authorization unavailable", http.StatusServiceUnavailable)
 		return

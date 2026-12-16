@@ -100,3 +100,18 @@ func TestServerCommandsRejectUnexpectedArguments(t *testing.T) {
 		}
 	}
 }
+
+func TestDeviceMaintenanceRequiresTenant(t *testing.T) {
+	for _, tenant := range []string{"", "all", "invalid"} {
+		for _, invite := range []bool{true, false} {
+			args := []string{"--tenant", tenant}
+			if invite {
+				args = append(args, "--id")
+			}
+			args = append(args, "display")
+			if err := manageDevice(t.Context(), invite, args); err == nil || !strings.Contains(err.Error(), "--tenant") {
+				t.Fatalf("invite=%t tenant=%q: %v", invite, tenant, err)
+			}
+		}
+	}
+}

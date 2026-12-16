@@ -1,4 +1,4 @@
-// File purpose: Persists service accounts, scopes, token rotation, and constant-time authentication data.
+// File purpose: Persists global service accounts, token rotation, and constant-time authentication data.
 // Copyright (c) 2026 RealisLux
 // SPDX-License-Identifier: MIT
 // Project: https://github.com/RealisLux/NeoDSE
@@ -10,7 +10,6 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -20,36 +19,30 @@ import (
 
 // Account is the durable public projection of a service account without its token.
 type Account struct {
-	ID          string     `json:"id"`
-	Name        string     `json:"name"`
-	Description string     `json:"description"`
-	Roles       []string   `json:"roles"`
-	AllAgents   bool       `json:"all_agents"`
-	Agents      []string   `json:"agents"`
-	ExpiresAt   *time.Time `json:"expires_at,omitempty"`
-	Disabled    bool       `json:"disabled"`
-	CreatedAt   time.Time  `json:"created_at"`
-	UpdatedAt   time.Time  `json:"updated_at"`
-	LastUsedAt  *time.Time `json:"last_used_at,omitempty"`
+	ID            string     `json:"id"`
+	Name          string     `json:"name"`
+	Description   string     `json:"description"`
+	Administrator bool       `json:"is_administrator"`
+	ExpiresAt     *time.Time `json:"expires_at,omitempty"`
+	Disabled      bool       `json:"disabled"`
+	CreatedAt     time.Time  `json:"created_at"`
+	UpdatedAt     time.Time  `json:"updated_at"`
+	LastUsedAt    *time.Time `json:"last_used_at,omitempty"`
 }
 
 // AccountInput contains validated account attributes supplied by the server API.
 type AccountInput struct {
-	Name        string
-	Description string
-	Roles       []string
-	AllAgents   bool
-	Agents      []string
-	ExpiresAt   *time.Time
-	Disabled    bool
+	Name          string
+	Description   string
+	Administrator bool
+	ExpiresAt     *time.Time
+	Disabled      bool
 }
 
-// Authentication is the scoped identity returned after token verification.
+// Authentication is the global identity returned after token verification.
 type Authentication struct {
-	AccountID string
-	Roles     []string
-	AllAgents bool
-	Agents    []string
+	AccountID     string
+	Administrator bool
 }
 
 // CreateAccount atomically creates an account and returns its token exactly once.
@@ -71,13 +64,10 @@ func (store *Store) CreateAccount(ctx context.Context, input AccountInput, requi
 		}
 	}
 	stamp := storeTimestamp(now)
-	_, err = tx.ExecContext(ctx, `INSERT INTO service_accounts(id,name,description,all_agents,token_id,token_hash,expires_at,disabled,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)`,
-		identifier, input.Name, input.Description, input.AllAgents, tokenID, digest[:], accountExpiry(input.ExpiresAt), input.Disabled, stamp, stamp)
+	_, err = tx.ExecContext(ctx, `INSERT INTO service_accounts(id,name,description,is_administrator,token_id,token_hash,expires_at,disabled,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)`,
+		identifier, input.Name, input.Description, input.Administrator, tokenID, digest[:], accountExpiry(input.ExpiresAt), input.Disabled, stamp, stamp)
 	if err != nil {
 		return Account{}, "", mapSQLError(err)
-	}
-	if err := replaceAccountScopes(ctx, tx, identifier, input.Roles, input.Agents); err != nil {
-		return Account{}, "", err
 	}
 	// Resolve the response before committing. A failed projection must not leave
 	// a bootstrap account whose one-time token can no longer be retrieved.
@@ -91,20 +81,17 @@ func (store *Store) CreateAccount(ctx context.Context, input AccountInput, requi
 	return account, token, nil
 }
 
-// ReplaceAccount updates mutable account attributes and replaces all scopes atomically.
+// ReplaceAccount updates global identity attributes independently of tenant grants.
 func (store *Store) ReplaceAccount(ctx context.Context, id string, input AccountInput, now time.Time) (Account, error) {
 	tx, err := store.db.BeginTx(ctx, nil)
 	if err != nil {
 		return Account{}, err
 	}
 	defer tx.Rollback()
-	result, err := tx.ExecContext(ctx, `UPDATE service_accounts SET name=?,description=?,all_agents=?,expires_at=?,disabled=?,updated_at=? WHERE id=?`,
-		input.Name, input.Description, input.AllAgents, accountExpiry(input.ExpiresAt), input.Disabled, storeTimestamp(now), id)
+	result, err := tx.ExecContext(ctx, `UPDATE service_accounts SET name=?,description=?,is_administrator=?,expires_at=?,disabled=?,updated_at=? WHERE id=?`,
+		input.Name, input.Description, input.Administrator, accountExpiry(input.ExpiresAt), input.Disabled, storeTimestamp(now), id)
 	if err := requireChanged(result, err); err != nil {
 		return Account{}, mapSQLError(err)
-	}
-	if err := replaceAccountScopes(ctx, tx, id, input.Roles, input.Agents); err != nil {
-		return Account{}, err
 	}
 	account, err := scanAccount(tx.QueryRowContext(ctx, accountByID, id))
 	if err != nil {
@@ -127,7 +114,7 @@ func (store *Store) RotateAccountToken(ctx context.Context, id string, now time.
 }
 
 // RestoreAdministrator creates the named account, or restores it, as an
-// enabled, non-expiring administrator for all agents and returns its new token
+// enabled, non-expiring administrator for the controller and returns its new token
 // exactly once. Host-local recovery uses it when every administrator token has
 // been lost, disabled or has expired.
 func (store *Store) RestoreAdministrator(ctx context.Context, name string, now time.Time) (Account, string, error) {
@@ -139,15 +126,12 @@ func (store *Store) RestoreAdministrator(ctx context.Context, name string, now t
 	}
 	defer tx.Rollback()
 	stamp := storeTimestamp(now)
-	err = tx.QueryRowContext(ctx, `INSERT INTO service_accounts(id,name,description,all_agents,token_id,token_hash,created_at,updated_at)
+	err = tx.QueryRowContext(ctx, `INSERT INTO service_accounts(id,name,description,is_administrator,token_id,token_hash,created_at,updated_at)
 		VALUES(?,?, 'Restored on the controller host',1,?,?,?,?)
-		ON CONFLICT(name) DO UPDATE SET all_agents=1,token_id=excluded.token_id,token_hash=excluded.token_hash,
+		ON CONFLICT(name) DO UPDATE SET is_administrator=1,token_id=excluded.token_id,token_hash=excluded.token_hash,
 			expires_at=NULL,disabled=0,updated_at=excluded.updated_at
 		RETURNING id`, identifier, name, tokenID, digest[:], stamp, stamp).Scan(&identifier)
 	if err != nil {
-		return Account{}, "", mapSQLError(err)
-	}
-	if err := replaceAccountScopes(ctx, tx, identifier, []string{"administrator"}, nil); err != nil {
 		return Account{}, "", mapSQLError(err)
 	}
 	account, err := scanAccount(tx.QueryRowContext(ctx, accountByID, identifier))
@@ -160,17 +144,13 @@ func (store *Store) RestoreAdministrator(ctx context.Context, name string, now t
 	return account, token, nil
 }
 
-// DeleteAccount removes an account and its scopes.
+// DeleteAccount removes an account and its tenant assignments.
 func (store *Store) DeleteAccount(ctx context.Context, id string) error {
 	return requireChanged(store.db.ExecContext(ctx, `DELETE FROM service_accounts WHERE id=?`, id))
 }
 
-// Read account metadata and both sorted scope lists from the same snapshot.
-const selectAccounts = `SELECT id,name,description,all_agents,expires_at,disabled,created_at,updated_at,last_used_at,
-	(SELECT nullif(json_group_array(role ORDER BY role),'[]') FROM service_account_roles WHERE service_account_id=a.id),
-	(SELECT nullif(json_group_array(agent_id ORDER BY agent_id),'[]') FROM service_account_agents WHERE service_account_id=a.id)
-	FROM service_accounts a`
-const accountByID = selectAccounts + ` WHERE a.id=?`
+const selectAccounts = `SELECT id,name,description,is_administrator,expires_at,disabled,created_at,updated_at,last_used_at FROM service_accounts`
+const accountByID = selectAccounts + ` WHERE id=?`
 
 // Accounts lists public account projections in stable name order.
 func (store *Store) Accounts(ctx context.Context) ([]Account, error) {
@@ -190,7 +170,7 @@ func (store *Store) Accounts(ctx context.Context) ([]Account, error) {
 	return accounts, rows.Err()
 }
 
-// Account returns one public account projection with sorted roles and agents.
+// Account returns one public account projection.
 func (store *Store) Account(ctx context.Context, id string) (Account, error) {
 	return scanAccount(store.db.QueryRowContext(ctx, accountByID, id))
 }
@@ -199,9 +179,9 @@ func scanAccount(row rowScanner) (Account, error) {
 	var account Account
 	var expiry, lastUsed sql.NullString
 	var created, updated string
-	var roles, agents []byte
-	err := row.Scan(&account.ID, &account.Name, &account.Description, &account.AllAgents, &expiry,
-		&account.Disabled, &created, &updated, &lastUsed, &roles, &agents)
+
+	err := row.Scan(&account.ID, &account.Name, &account.Description, &account.Administrator, &expiry,
+		&account.Disabled, &created, &updated, &lastUsed)
 	if err != nil {
 		return account, mapSQLError(err)
 	}
@@ -217,18 +197,10 @@ func scanAccount(row rowScanner) (Account, error) {
 	if account.LastUsedAt, err = parseNullableTime(lastUsed); err != nil {
 		return account, err
 	}
-	if roles != nil {
-		if err := json.Unmarshal(roles, &account.Roles); err != nil {
-			return account, err
-		}
-	}
-	if agents != nil {
-		err = json.Unmarshal(agents, &account.Agents)
-	}
 	return account, err
 }
 
-// AuthenticateAccount verifies token material and loads account scopes in one transaction.
+// AuthenticateAccount verifies token material and loads global identity in one transaction.
 func (store *Store) AuthenticateAccount(ctx context.Context, tokenID, token string, now time.Time) (Authentication, error) {
 	return store.AuthenticateAccountDigest(ctx, tokenID, sha256.Sum256([]byte(token)), now)
 }
@@ -244,8 +216,8 @@ func (store *Store) AuthenticateAccountDigest(ctx context.Context, tokenID strin
 	var digest []byte
 	var disabled bool
 	var expiry sql.NullString
-	err = tx.QueryRowContext(ctx, `SELECT id,token_hash,disabled,all_agents,expires_at FROM service_accounts WHERE token_id=?`, tokenID).Scan(
-		&authentication.AccountID, &digest, &disabled, &authentication.AllAgents, &expiry)
+	err = tx.QueryRowContext(ctx, `SELECT id,token_hash,disabled,is_administrator,expires_at FROM service_accounts WHERE token_id=?`, tokenID).Scan(
+		&authentication.AccountID, &digest, &disabled, &authentication.Administrator, &expiry)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Authentication{}, ErrNotFound
 	}
@@ -261,44 +233,12 @@ func (store *Store) AuthenticateAccountDigest(ctx context.Context, tokenID strin
 			return Authentication{}, ErrNotFound
 		}
 	}
-	authentication.Roles, err = collectStrings(tx.QueryContext(ctx, `SELECT role FROM service_account_roles WHERE service_account_id=?`, authentication.AccountID))
-	if err != nil {
-		return Authentication{}, mapSQLError(err)
-	}
-	if len(authentication.Roles) == 0 {
-		return Authentication{}, ErrNotFound
-	}
-	authentication.Agents, err = collectStrings(tx.QueryContext(ctx, `SELECT agent_id FROM service_account_agents WHERE service_account_id=?`, authentication.AccountID))
-	if err != nil {
-		return Authentication{}, mapSQLError(err)
-	}
 	_, err = tx.ExecContext(ctx, `UPDATE service_accounts SET last_used_at=? WHERE id=? AND (last_used_at IS NULL OR last_used_at<?)`,
 		storeTimestamp(now), authentication.AccountID, storeTimestamp(now.Add(-5*time.Minute)))
 	if err != nil {
 		return Authentication{}, mapSQLError(err)
 	}
 	return authentication, mapSQLError(tx.Commit())
-}
-
-// replaceAccountScopes replaces role and agent join rows inside the caller's transaction.
-func replaceAccountScopes(ctx context.Context, tx *sql.Tx, id string, roles, agents []string) error {
-	if _, err := tx.ExecContext(ctx, `DELETE FROM service_account_roles WHERE service_account_id=?`, id); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM service_account_agents WHERE service_account_id=?`, id); err != nil {
-		return err
-	}
-	for _, role := range roles {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO service_account_roles(service_account_id,role) VALUES(?,?)`, id, role); err != nil {
-			return err
-		}
-	}
-	for _, agent := range agents {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO service_account_agents(service_account_id,agent_id) VALUES(?,?)`, id, agent); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 func newAccountToken() (id, token string, digest [sha256.Size]byte) {

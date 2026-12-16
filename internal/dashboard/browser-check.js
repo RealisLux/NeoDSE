@@ -49,16 +49,31 @@
         : token === "Bearer admin" || token === "Bearer empty"
           ? "administrator"
           : token.slice(7);
+    const tenants = role === "unassigned" ? [] :
+      [{ id: "demo", name: "Production", roles: [role === "multi" ? "content_manager" : role] }];
+    if (role === "multi") tenants.push({ id: "lab", name: "Lab", roles: ["viewer"] });
     if (path === "/api/v1/session")
-      return json({ service_account_id: `account-${token.slice(7)}`, roles: [role] });
-    if (path === "/api/v1/system/status") {
+      return json({ service_account_id: `account-${token.slice(7)}`,
+        is_administrator: role === "administrator", tenants });
+    if (path === "/api/v1/tenants") return json(tenants);
+    if (path === "/api/v1/service-accounts")
+      return options.method === "POST" ? json({ token: "secret-once" }, 201) :
+        json([{ id: "operator", name: "Operator" }, { id: "account-admin", name: "Admin", is_administrator: true }]);
+    if (path === "/api/v1/tenants/demo/members")
+      return json([{ account_id: "operator", roles: ["viewer"] }]);
+    if (path === "/api/v1/tenants/demo/members/operator")
+      return new Response(null, { status: 204 });
+    if (path === "/api/v1/tenants/lab/agents")
+      return json([{ agent_id: "gamma", status: "offline" }]);
+    if (path === "/api/v1/tenants/lab/system/status") return json({ status: "ready", database: true });
+    if (path === "/api/v1/tenants/demo/system/status") {
       return degraded
         ? json({ message: "unavailable" }, 503)
         : json({ status: "ready", database: true });
     }
-    if (path === "/api/v1/agents" && agentsUnavailable)
+    if (path === "/api/v1/tenants/demo/agents" && agentsUnavailable)
       return json({ message: "unavailable" }, 503);
-    if (path === "/api/v1/agents")
+    if (path === "/api/v1/tenants/demo/agents")
       return json(
         token === "Bearer empty"
           ? []
@@ -72,9 +87,9 @@
               uptime_seconds: 60,
             })),
       );
-    if (path.startsWith("/api/v1/events/"))
+    if (path.startsWith("/api/v1/tenants/demo/events/"))
       return json(events.get(path.split("/").at(-1)));
-    const target = path.split("/")[4];
+    const target = path.split("/")[6];
     if (path.endsWith("/state"))
       return json({
         revision: target === "alpha" ? 11 : 22,
@@ -158,7 +173,7 @@
 
   // select chooses a display and waits until its private state is rendered.
   const select = async (id) => {
-    const path = `GET /api/v1/agents/${encodeURIComponent(id)}/state`;
+    const path = `GET /api/v1/tenants/demo/agents/${encodeURIComponent(id)}/state`;
     const previous = requests.filter(request => request === path).length;
     document.querySelector(`[data-id="${id}"]`).click();
     await until(
@@ -184,6 +199,69 @@
       }
     };
     try {
+      await test("tenant switching clears private state and cancels old requests", async () => {
+        const start = requests.length;
+        await login("unassigned");
+        assert($("tenant-empty").textContent.includes("No tenant assignments"), "missing empty state");
+        await login("multi");
+        assert($("admin-nav").classList.contains("hidden"), "operator saw administrator controls");
+        assert(!requests.slice(start).some((key) => key.includes("/agents")), "unscoped agent request");
+        const choose = (id) => {
+          $("tenant-picker").value = id;
+          $("tenant-picker").dispatchEvent(new Event("change"));
+        };
+        choose("demo");
+        await until(() => document.querySelector('[data-id="alpha"]'), "first tenant");
+        await select("alpha");
+        $("target-broadcast").click();
+        $("urls").value = "https://private.example/";
+        const pending = hold("PUT /api/v1/tenants/demo/agents/broadcast/playlist");
+        $("publish").click();
+        await until(() => pending.called, "tenant broadcast");
+        choose("lab");
+        await until(() => document.querySelector('[data-id="gamma"]'), "second tenant");
+        assert(pending.signal.aborted, "pending broadcast not aborted");
+        pending.release({ event_id: "stale" }, 202);
+        await pause(50);
+        assert(!$("urls").value && !$("content-detail").textContent.includes("private"), "tenant data retained");
+        assert($("target-single").getAttribute("aria-pressed") === "true", "broadcast stayed active");
+        $("target-broadcast").click();
+        assert($("publish").disabled && $("broadcast-title").textContent.includes("Lab"), "wrong tenant permissions");
+        assert(!requests.includes("GET /api/v1/tenants/lab/events/stale"), "event crossed tenant boundary");
+      });
+      await test("revocation drops the current tenant without selecting a replacement", async () => {
+        await login("content");
+        await select("alpha");
+        const next = hold("GET /api/v1/session");
+        $("refresh").click();
+        await until(() => next.called, "revocation refresh");
+        next.release({ service_account_id: "account-content", is_administrator: false,
+          tenants: [{ id: "lab", name: "Lab", roles: ["viewer"] }] });
+        await until(() => !$("tenant-empty").classList.contains("hidden"), "cleared tenant");
+        assert(!$("tenant-picker").value && !$("content-detail").textContent.includes("private"),
+          "revocation retained a display or changed tenants");
+      });
+      await test("administrator manages global accounts and selected tenant grants", async () => {
+        await login();
+        const open = (name) => document.querySelector(`[data-view="${name}"]`).click();
+        open("tenants");
+        await until(() => $("administration").textContent.includes("Production"), "tenant list");
+        open("accounts");
+        await until(() => $("administration").querySelector("button"), "account list");
+        $("administration").querySelector("button").click();
+        $("administration").querySelector("input").value = "Operator";
+        $("administration").querySelector("form").requestSubmit();
+        await until(() => document.querySelector(".admin-secret[open]"), "one-time token");
+        document.querySelector(".admin-secret button").click();
+        await until(() => !document.querySelector(".admin-secret"), "dismiss token");
+        open("permissions");
+        await until(() => document.querySelector(".admin-row input"), "permission matrix");
+        const roles = document.querySelectorAll(".admin-row input");
+        assert(roles.length === 5 && roles[0].checked, "incorrect role assignments");
+        roles[1].click();
+        document.querySelector(".admin-row").requestSubmit();
+        await until(() => requests.includes("PUT /api/v1/tenants/demo/members/operator"), "save tenant roles");
+      });
       await test("readiness and administrator controls", async () => {
         await login();
         await select("alpha");
@@ -200,9 +278,9 @@
       });
       await test("refresh reloads every visible display component", async () => {
         const paths = [
-          "GET /api/v1/agents/alpha/state",
-          "GET /api/v1/agents/alpha/schedules",
-          "GET /api/v1/agents/alpha/display/status",
+          "GET /api/v1/tenants/demo/agents/alpha/state",
+          "GET /api/v1/tenants/demo/agents/alpha/schedules",
+          "GET /api/v1/tenants/demo/agents/alpha/display/status",
         ];
         const before = new Map(
           paths.map((path) => [
@@ -231,11 +309,11 @@
         const monday = document.querySelector('#schedule-days input[value="monday"]');
         monday.click();
         $("refresh").focus();
-        const path = "GET /api/v1/agents/alpha/schedules";
+        const path = "GET /api/v1/tenants/demo/agents/alpha/schedules";
         const count = requests.filter(request => request === path).length;
-        const stateCount = requests.filter(request => request === "GET /api/v1/agents/alpha/state").length;
+        const stateCount = requests.filter(request => request === "GET /api/v1/tenants/demo/agents/alpha/state").length;
         $("refresh").click();
-        await until(() => requests.filter(request => request === "GET /api/v1/agents/alpha/state").length > stateCount,
+        await until(() => requests.filter(request => request === "GET /api/v1/tenants/demo/agents/alpha/state").length > stateCount,
           "refresh while a schedule draft exists");
         await pause(100);
         assert($("power-on").value === "06:30", "refresh discarded an unsaved power-on time");
@@ -256,7 +334,7 @@
         await login();
         await select("alpha");
         await until(() => !$("save-schedule").disabled, "loaded schedule");
-        const loaded = hold("GET /api/v1/agents/alpha/schedules");
+        const loaded = hold("GET /api/v1/tenants/demo/agents/alpha/schedules");
         try {
           $("refresh").focus();
           $("refresh").click();
@@ -270,19 +348,19 @@
         $("power-on").value = "06:45";
         $("power-on").dispatchEvent(new Event("input", { bubbles: true }));
         for (const [method, button] of [["POST", "save-schedule"], ["DELETE", "delete-schedule"]]) {
-          const pending = hold(`${method} /api/v1/agents/alpha/schedules`);
+          const pending = hold(`${method} /api/v1/tenants/demo/agents/alpha/schedules`);
           try {
             $(button).click();
             await until(() => pending.called, `pending schedule ${method}`);
             assert($("power-on").disabled && $("schedule-reminder").disabled
               && $("save-schedule").disabled && $("delete-schedule").disabled,
               `schedule remained editable during ${method}`);
-            const path = "GET /api/v1/agents/alpha/schedules";
+            const path = "GET /api/v1/tenants/demo/agents/alpha/schedules";
             const count = requests.filter(request => request === path).length;
-            const stateCount = requests.filter(request => request === "GET /api/v1/agents/alpha/state").length;
+            const stateCount = requests.filter(request => request === "GET /api/v1/tenants/demo/agents/alpha/state").length;
             $("refresh").focus();
             $("refresh").click();
-            await until(() => requests.filter(request => request === "GET /api/v1/agents/alpha/state").length > stateCount,
+            await until(() => requests.filter(request => request === "GET /api/v1/tenants/demo/agents/alpha/state").length > stateCount,
               `refresh during schedule ${method}`);
             assert(requests.filter(request => request === path).length === count,
               `refresh reloaded a pending schedule ${method}`);
@@ -348,7 +426,7 @@
         await login();
       });
       await test("schedule belongs to the new target", async () => {
-        const pending = hold("GET /api/v1/agents/beta/schedules");
+        const pending = hold("GET /api/v1/tenants/demo/agents/beta/schedules");
         try {
           await select("beta");
           await until(() => pending.called, "schedule request");
@@ -393,7 +471,7 @@
       });
       await test("playlist details render controller values as text", async () => {
         await login();
-        const state = hold("GET /api/v1/agents/alpha/state");
+        const state = hold("GET /api/v1/tenants/demo/agents/alpha/state");
         document.querySelector('[data-id="alpha"]').click();
         await until(() => state.called, "playlist state request");
         const url = "https://example.test/?label=<em>display</em>";
@@ -403,7 +481,7 @@
       });
       await test("late target response cannot replace current content", async () => {
         await login();
-        const pending = hold("GET /api/v1/agents/alpha/state");
+        const pending = hold("GET /api/v1/tenants/demo/agents/alpha/state");
         document.querySelector('[data-id="alpha"]').click();
         await until(() => pending.called, "old state request");
         await select("beta");
@@ -419,18 +497,18 @@
       });
       await test("cancelled publication starts no new target request", async () => {
         await select("alpha");
-        const pending = hold("PUT /api/v1/agents/alpha/playlist");
+        const pending = hold("PUT /api/v1/tenants/demo/agents/alpha/playlist");
         $("urls").value = "https://new.example/";
         $("publish").click();
         await until(() => pending.called, "publish request");
         await select("beta");
         const count = requests.filter(
-          (path) => path === "GET /api/v1/agents/beta/state",
+          (path) => path === "GET /api/v1/tenants/demo/agents/beta/state",
         ).length;
         pending.release({ event_id: "cancelled" });
         await pause(100);
         assert(
-          requests.filter((path) => path === "GET /api/v1/agents/beta/state")
+          requests.filter((path) => path === "GET /api/v1/tenants/demo/agents/beta/state")
             .length === count,
           "old operation started a request under the new target",
         );
@@ -462,9 +540,9 @@
         await login();
         await select("alpha");
         const paths = [
-          "GET /api/v1/agents/alpha/state",
-          "GET /api/v1/agents/alpha/schedules",
-          "GET /api/v1/agents/alpha/display/status",
+          "GET /api/v1/tenants/demo/agents/alpha/state",
+          "GET /api/v1/tenants/demo/agents/alpha/schedules",
+          "GET /api/v1/tenants/demo/agents/alpha/display/status",
         ];
         const pending = paths.map(hold);
         try {
@@ -490,14 +568,14 @@
       await test("publication reconciliation supersedes an older refresh read", async () => {
         await login();
         await select("alpha");
-        const pending = hold("GET /api/v1/agents/alpha/state");
+        const pending = hold("GET /api/v1/tenants/demo/agents/alpha/state");
         try {
           $("refresh").click();
           await until(() => pending.called, "pending refresh content");
-          const count = requests.filter(path => path === "GET /api/v1/agents/alpha/state").length;
+          const count = requests.filter(path => path === "GET /api/v1/tenants/demo/agents/alpha/state").length;
           $("urls").value = "https://new.example/";
           $("publish").click();
-          await until(() => requests.filter(path => path === "GET /api/v1/agents/alpha/state").length > count,
+          await until(() => requests.filter(path => path === "GET /api/v1/tenants/demo/agents/alpha/state").length > count,
             "publication content reconciliation");
           await pause(100);
           pending.release({ revision: 1, content: { mode: "playlist", urls: ["https://stale.example/"] } });
@@ -510,7 +588,7 @@
       await test("refresh replacement preserves pending operator commands", async () => {
         await login();
         await select("alpha");
-        const publication = hold("PUT /api/v1/agents/alpha/playlist");
+        const publication = hold("PUT /api/v1/tenants/demo/agents/alpha/playlist");
         const snapshot = hold("GET /api/v1/session");
         try {
           $("urls").value = "https://new.example/";
@@ -522,9 +600,9 @@
           await until(() => snapshot.signal.aborted
             && $("schedule-note").textContent === "Weekly schedule loaded", "replacement refresh");
           assert(!publication.signal.aborted, "refresh replacement cancelled an operator command");
-          const count = requests.filter(path => path === "GET /api/v1/agents/alpha/state").length;
+          const count = requests.filter(path => path === "GET /api/v1/tenants/demo/agents/alpha/state").length;
           publication.release({});
-          await until(() => requests.filter(path => path === "GET /api/v1/agents/alpha/state").length > count,
+          await until(() => requests.filter(path => path === "GET /api/v1/tenants/demo/agents/alpha/state").length > count,
             "publication content reconciliation");
         } finally {
           publication.release({});
@@ -716,7 +794,7 @@
           await select("alpha");
           await until(() => releases.length, "pending bitmap");
           document.querySelector('[data-id="beta"]').click();
-          delayedState = hold("GET /api/v1/agents/alpha/state");
+          delayedState = hold("GET /api/v1/tenants/demo/agents/alpha/state");
           $("refresh").click();
           await until(() => delayedState.called, "previous-target refresh response");
           holdBitmaps = false;
@@ -895,7 +973,7 @@
         $("current-target").click();
         $("target-broadcast").click();
         document.querySelector('[data-view="playlists"]').click();
-        assert(!$("target-dialog").open && $("current-target").textContent.includes("all authorized"),
+        assert(!$("target-dialog").open && $("current-target").textContent.includes("Production"),
           "broadcast did not persist");
         document.querySelector('[data-view="fleet"]').click();
         assert($("workspace").contains(picker) && $("broadcast-detail").getClientRects().length,
@@ -920,14 +998,14 @@
         assert($("current-target").textContent.includes("beta"), "filter retargeted selection");
         const volume = document.querySelector('[data-action="display/volup"]');
         volume.click();
-        await until(() => requests.includes("POST /api/v1/agents/beta/display/volup"), "selected volume command");
+        await until(() => requests.includes("POST /api/v1/tenants/demo/agents/beta/display/volup"), "selected volume command");
         $("current-target").click();
         $("target-broadcast").click();
-        assert(!$("inventory").getClientRects().length && $("current-target").textContent.includes("all authorized"),
+        assert(!$("inventory").getClientRects().length && $("current-target").textContent.includes("Production"),
           "broadcast scope not explicit");
         assert(!$("save-schedule").getClientRects().length, "schedule available in broadcast");
         volume.click();
-        await until(() => requests.includes("POST /api/v1/agents/broadcast/display/volup"), "broadcast volume command");
+        await until(() => requests.includes("POST /api/v1/tenants/demo/agents/broadcast/display/volup"), "broadcast volume command");
         $("current-target").click();
         $("target-single").click();
         $("close-target").click();

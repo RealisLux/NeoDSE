@@ -679,3 +679,26 @@ input[type="checkbox"] { accent-color: var(--accent); width: 16px; height: 16px;
   .form-row .field { flex-basis: 100%; }
   .schedule-grid:has(#banner-severity) { grid-template-columns: minmax(0, 1fr); }
 }
+
+/* Tenant selection and global administration */
+#tenant-switch { display: grid; gap: 6px; margin: 0 6px 10px; }
+#tenant-picker { min-width: 0; width: 100%; }
+#tenant-start { margin-top: 16px; }
+#admin-nav button { padding-left: 42px; }
+#tenant-switch:not(.hidden) + nav h2 { margin-top: 18px; }
+#tenant-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 24ch; }
+.admin-panel, .admin-editor { display: grid; gap: 18px; overflow-wrap: anywhere; }
+.admin-panel > button { justify-self: start; }
+.admin-editor { width: min(100%, 540px); }
+.admin-editor .field, .admin-secret .field { width: 100%; margin-top: 6px; }
+.admin-row, .admin-check { display: flex; align-items: center; gap: 8px; }
+.admin-row { flex-wrap: wrap; gap: 14px; border-top: 1px solid var(--line); padding-top: 16px; }
+.admin-row > :first-child { flex: 1 1 180px; min-width: 0; }
+.admin-row p, .admin-row code { color: var(--muted); margin: 5px 0; }
+.admin-check { text-transform: capitalize; cursor: pointer; }
+.admin-check input { accent-color: var(--accent); }
+.admin-secret { width: min(90vw, 480px); color: var(--ink); background: var(--card); border: 1px solid var(--line); border-radius: 14px; }
+.admin-secret .button { margin-top: 18px; }
+.admin-secret::backdrop { background: rgb(0 0 0 / .5); }
+#tenant-context { margin: 0 0 12px; overflow-wrap: anywhere; }
+@media (min-width: 1201px) { #tenant-context { display: none; } }

@@ -89,14 +89,15 @@ func TestTimestampResponseProjectionsNormalizeEveryField(t *testing.T) {
 // TestDesiredStateResponseUsesCanonicalTimestamps verifies handler-level output.
 func TestDesiredStateResponseUsesCanonicalTimestamps(t *testing.T) {
 	server := testServerWithAgents(t, Config{}, "display-01")
-	record, err := server.store.DesiredState(context.Background(), "display-01")
+	record, err := server.store.DesiredState(context.Background(), testTenant, "display-01")
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	request := httptest.NewRequest(http.MethodGet, "/api/v1/agents/display-01/state", nil)
+	request := httptest.NewRequest(http.MethodGet, testBase+"/agents/display-01/state", nil)
 	response := httptest.NewRecorder()
 	request.SetPathValue("agentId", "display-01")
+	request.SetPathValue("tenantId", testTenant)
 	server.getAgentStateRoute(response, request)
 	var state struct {
 		UpdatedAt string `json:"updated_at"`

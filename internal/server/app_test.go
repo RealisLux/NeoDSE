@@ -41,7 +41,7 @@ func TestAPIDenialLogsRedactedOutcome(t *testing.T) {
 	t.Cleanup(func() { slog.SetDefault(original) })
 	server := newServer(Config{}, "test")
 	server.verbose = true
-	request := httptest.NewRequest(http.MethodPost, "/api/v1/agents/display-01/restart", nil)
+	request := httptest.NewRequest(http.MethodPost, testBase+"/agents/display-01/restart", nil)
 	request = request.WithContext(context.WithValue(request.Context(), requestIDContextKey{}, "request-1"))
 	server.logAPIOutcome(request, "account-1", http.StatusForbidden)
 	logged := output.String()
@@ -57,7 +57,7 @@ func TestAPIDenialLogsRedactedOutcome(t *testing.T) {
 func TestServiceAccountNameConflictsReturnConflict(t *testing.T) {
 	server := testServerWithAgents(t, Config{})
 	handler, token := testAPI(t, server)
-	input := serviceAccountInput{Name: "operator", Roles: []Role{RoleViewer}, AllAgents: true}
+	input := serviceAccountInput{Name: "operator", Administrator: false}
 	if _, _, err := server.createServiceAccount(context.Background(), input, false); err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +71,7 @@ func TestServiceAccountNameConflictsReturnConflict(t *testing.T) {
 		{http.MethodPut, "/api/v1/service-accounts/" + second.ID},
 	} {
 		request := httptest.NewRequest(operation.method, operation.path,
-			strings.NewReader(`{"name":"operator","roles":["viewer"],"all_agents":true}`))
+			strings.NewReader(`{"name":"operator","is_administrator":false}`))
 		request.Header.Set("Authorization", "Bearer "+token)
 		request.Header.Set("Content-Type", "application/json")
 		response := httptest.NewRecorder()
@@ -87,7 +87,7 @@ func TestServiceAccountNameConflictsReturnConflict(t *testing.T) {
 func TestServiceAccountNamesRejectNUL(t *testing.T) {
 	server := testServerWithAgents(t, Config{})
 	handler, token := testAPI(t, server)
-	account, _, err := server.createServiceAccount(context.Background(), serviceAccountInput{Name: "operator", Roles: []Role{RoleViewer}, AllAgents: true}, false)
+	account, _, err := server.createServiceAccount(context.Background(), serviceAccountInput{Name: "operator", Administrator: false}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,7 +97,7 @@ func TestServiceAccountNamesRejectNUL(t *testing.T) {
 	} {
 		for _, name := range []string{`\u0000operator`, `operator\u0000suffix`} {
 			request := httptest.NewRequest(operation.method, operation.path,
-				strings.NewReader(`{"name":"`+name+`","roles":["viewer"],"all_agents":true}`))
+				strings.NewReader(`{"name":"`+name+`","is_administrator":false}`))
 			request.Header.Set("Authorization", "Bearer "+token)
 			request.Header.Set("Content-Type", "application/json")
 			response := httptest.NewRecorder()
@@ -113,7 +113,7 @@ func TestServiceAccountNamesRejectNUL(t *testing.T) {
 	}
 }
 
-// TestServiceAccountResponses checks the public scope and expiry on each account route.
+// TestServiceAccountResponses checks the global administrator flag and expiry on each account route.
 func TestServiceAccountResponses(t *testing.T) {
 	server := testServerWithAgents(t, Config{})
 	handler, token := testAPI(t, server)
@@ -131,7 +131,7 @@ func TestServiceAccountResponses(t *testing.T) {
 		}
 		return response.Body.String()
 	}
-	body := `{"name":"content","roles":["content_manager"],"all_agents":true,"expires_at":"9999-01-01T01:00:00.123456789+01:00"}`
+	body := `{"name":"content","is_administrator":false,"expires_at":"9999-01-01T01:00:00.123456789+01:00"}`
 	created := call(http.MethodPost, "/api/v1/service-accounts", body)
 	var creation struct {
 		ServiceAccount struct {
@@ -148,8 +148,8 @@ func TestServiceAccountResponses(t *testing.T) {
 		"get":    call(http.MethodGet, path, ""),
 		"update": call(http.MethodPut, path, body),
 	} {
-		if strings.Contains(response, `"agents":null`) || !strings.Contains(response, `"agents":[]`) {
-			t.Errorf("%s response does not report agents as an empty array", name)
+		if strings.Contains(response, `"agents"`) || !strings.Contains(response, `"is_administrator"`) {
+			t.Errorf("%s response does not report global identity", name)
 		}
 		if !strings.Contains(response, `"expires_at":"9999-01-01T00:00:00.123456789Z"`) {
 			t.Errorf("%s response lost the account expiry precision", name)
@@ -182,26 +182,26 @@ func TestActiveAdministratorCannotRemoveItsOwnAccess(t *testing.T) {
 	}
 	expiry := time.Now().UTC().Add(time.Hour).Format(time.RFC3339)
 	for name, body := range map[string]string{
-		"disable": `{"name":"test administrator","roles":["administrator"],"all_agents":true,"disabled":true}`,
-		"demote":  `{"name":"test administrator","roles":["viewer"],"all_agents":true}`,
-		"expire":  fmt.Sprintf(`{"name":"test administrator","roles":["administrator"],"all_agents":true,"expires_at":%q}`, expiry),
+		"disable": `{"name":"test administrator","is_administrator":true,"disabled":true}`,
+		"demote":  `{"name":"test administrator","is_administrator":false}`,
+		"expire":  fmt.Sprintf(`{"name":"test administrator","is_administrator":true,"expires_at":%q}`, expiry),
 	} {
 		if response := call(http.MethodPut, "/api/v1/service-accounts/"+identity.ID, body); response.Code != http.StatusConflict {
 			t.Errorf("%s own account status=%d body=%s", name, response.Code, response.Body.String())
 		}
 	}
-	if response := call(http.MethodPut, "/api/v1/service-accounts/"+identity.ID, `{"name":"renamed administrator","roles":["administrator"],"all_agents":true}`); response.Code != http.StatusOK {
+	if response := call(http.MethodPut, "/api/v1/service-accounts/"+identity.ID, `{"name":"renamed administrator","is_administrator":true}`); response.Code != http.StatusOK {
 		t.Fatalf("permitted self-update status=%d body=%s", response.Code, response.Body.String())
 	}
 	account, recovered, err := server.store.RestoreAdministrator(context.Background(), "renamed administrator", time.Now().UTC())
 	if err != nil || account.ID != identity.ID {
 		t.Fatalf("recovery account=%#v error=%v", account, err)
 	}
-	if response := call(http.MethodGet, "/api/v1/agents", ""); response.Code != http.StatusUnauthorized {
+	if response := call(http.MethodGet, testBase+"/agents", ""); response.Code != http.StatusUnauthorized {
 		t.Fatalf("token replaced by recovery still works: %d", response.Code)
 	}
 	token = recovered
-	if response := call(http.MethodGet, "/api/v1/agents", ""); response.Code != http.StatusOK {
+	if response := call(http.MethodGet, testBase+"/agents", ""); response.Code != http.StatusOK {
 		t.Fatalf("recovered token status=%d", response.Code)
 	}
 }
@@ -285,7 +285,7 @@ func TestUnauthenticatedAuditIsRateLimitedPerSource(t *testing.T) {
 	slog.SetDefault(slog.New(slog.NewTextHandler(&output, nil)))
 	defer slog.SetDefault(previous)
 	request := func(source string) {
-		request := httptest.NewRequest(http.MethodGet, "/api/v1/agents", nil)
+		request := httptest.NewRequest(http.MethodGet, testBase+"/agents", nil)
 		request.RemoteAddr = source + ":40000"
 		request.Header.Set("Authorization", "Bearer nds_"+strings.Repeat("ab", 16)+"_"+strings.Repeat("cd", 32))
 		server.authMiddleware(func(http.ResponseWriter, *http.Request) { t.Fatal("unauthenticated request reached its handler") })(httptest.NewRecorder(), request)
@@ -319,7 +319,7 @@ func TestUnauthenticatedAuditTableEvictsOnlyWhenFull(t *testing.T) {
 	slog.SetDefault(slog.New(slog.NewTextHandler(&output, nil)))
 	defer slog.SetDefault(previous)
 	audit := func(source string) {
-		request := httptest.NewRequest(http.MethodGet, "/api/v1/agents", nil)
+		request := httptest.NewRequest(http.MethodGet, testBase+"/agents", nil)
 		request.RemoteAddr = source + ":40000"
 		server.logUnauthenticatedOutcome(request, http.StatusUnauthorized)
 	}
@@ -410,10 +410,10 @@ func TestPrincipalContextRejectsUntypedValues(t *testing.T) {
 	if _, ok := principalFor(untyped); ok {
 		t.Fatal("untyped authorization context was accepted")
 	}
-	want := Principal{ServiceAccountID: "account-01", Roles: map[Role]bool{RoleViewer: true}, AllAgents: true}
+	want := Principal{ServiceAccountID: "account-01", Roles: map[Role]bool{RoleViewer: true}, TenantID: testTenant}
 	typed := request.WithContext(context.WithValue(request.Context(), authorizationContextKey{}, want))
 	got, ok := principalFor(typed)
-	if !ok || got.ServiceAccountID != want.ServiceAccountID || !got.AllAgents || !got.Roles[RoleViewer] {
+	if !ok || got.ServiceAccountID != want.ServiceAccountID || got.TenantID != testTenant || !got.Roles[RoleViewer] {
 		t.Fatalf("typed principal = %#v, accepted=%t", got, ok)
 	}
 }
@@ -447,23 +447,23 @@ func TestRouteRegistryContainsEveryDocumentedPath(t *testing.T) {
 	server := testServerWithAgents(t, Config{}, "display-01")
 	handler, token := testAPI(t, server)
 	paths := []string{
-		"/api/v1/agents", "/api/v1/agents/display-01", "/api/v1/agents/display-01/state",
-		"/api/v1/agents/display-01/restart", "/api/v1/agents/display-01/reboot", "/api/v1/agents/display-01/shutdown",
-		"/api/v1/agents/display-01/proxy/revoke",
-		"/api/v1/agents/display-01/display/on", "/api/v1/agents/display-01/display/mute", "/api/v1/agents/display-01/display/volume",
-		"/api/v1/agents/display-01/playlist", "/api/v1/agents/display-01/playlist/sync", "/api/v1/agents/display-01/playlist/reload",
-		"/api/v1/agents/display-01/sound/info", "/api/v1/agents/display-01/serial",
-		"/api/v1/agents/display-01/banner",
-		"/api/v1/agents/display-01/border",
-		"/api/v1/agents/broadcast/playlist", "/api/v1/agents/broadcast/playlist/sync", "/api/v1/agents/broadcast/playlist/reload",
-		"/api/v1/agents/broadcast/display/on", "/api/v1/agents/broadcast/display/mute", "/api/v1/agents/broadcast/display/volume",
-		"/api/v1/agents/broadcast/sound/info", "/api/v1/agents/broadcast/serial",
-		"/api/v1/agents/broadcast/banner",
-		"/api/v1/agents/broadcast/border",
-		"/api/v1/agents/broadcast/restart", "/api/v1/events/event-1",
-		"/api/v1/agents/display-01/schedules",
+		testBase + "/agents", testBase + "/agents/display-01", testBase + "/agents/display-01/state",
+		testBase + "/agents/display-01/restart", testBase + "/agents/display-01/reboot", testBase + "/agents/display-01/shutdown",
+		testBase + "/agents/display-01/proxy/revoke",
+		testBase + "/agents/display-01/display/on", testBase + "/agents/display-01/display/mute", testBase + "/agents/display-01/display/volume",
+		testBase + "/agents/display-01/playlist", testBase + "/agents/display-01/playlist/sync", testBase + "/agents/display-01/playlist/reload",
+		testBase + "/agents/display-01/sound/info", testBase + "/agents/display-01/serial",
+		testBase + "/agents/display-01/banner",
+		testBase + "/agents/display-01/border",
+		testBase + "/agents/broadcast/playlist", testBase + "/agents/broadcast/playlist/sync", testBase + "/agents/broadcast/playlist/reload",
+		testBase + "/agents/broadcast/display/on", testBase + "/agents/broadcast/display/mute", testBase + "/agents/broadcast/display/volume",
+		testBase + "/agents/broadcast/sound/info", testBase + "/agents/broadcast/serial",
+		testBase + "/agents/broadcast/banner",
+		testBase + "/agents/broadcast/border",
+		testBase + "/agents/broadcast/restart", testBase + "/events/event-1",
+		testBase + "/agents/display-01/schedules",
 		"/api/v1/service-accounts", "/api/v1/service-accounts/account-1", "/api/v1/service-accounts/account-1/rotate-token",
-		"/api/v1/system/status",
+		testBase + "/system/status",
 	}
 	for _, path := range paths {
 		t.Run(path, func(t *testing.T) {
@@ -493,7 +493,7 @@ func TestOpenAPIMethodsMatchRegisteredRoutes(t *testing.T) {
 	server := testServerWithAgents(t, Config{}, "display-01")
 	handler, token := testAPI(t, server)
 	for template, operations := range document.Paths {
-		path := concreteOpenAPIPath(template)
+		path := strings.ReplaceAll(concreteOpenAPIPath(template), "{tenantId}", testTenant)
 		routeHandler := handler
 		if template == "/healthz" {
 			routeHandler = server.controllerHandler()
@@ -552,9 +552,7 @@ func TestBroadcastReloadUsesContentCapability(t *testing.T) {
 		delivered = append(delivered, message.Command.Type())
 		return nil
 	}
-	_, token, err := server.createServiceAccount(context.Background(), serviceAccountInput{
-		Name: "content operator", Roles: []Role{RoleContentManager}, AllAgents: true,
-	}, false)
+	_, token, err := testOperator(t, server, "content operator", RoleContentManager)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -562,7 +560,7 @@ func TestBroadcastReloadUsesContentCapability(t *testing.T) {
 	server.registerAPIRoutes(mux)
 	handler := requestIDMiddleware(mux)
 
-	reload := httptest.NewRequest(http.MethodPost, "/api/v1/agents/broadcast/playlist/reload", nil)
+	reload := httptest.NewRequest(http.MethodPost, testBase+"/agents/broadcast/playlist/reload", nil)
 	reload.Header.Set("Authorization", "Bearer "+token)
 	reloadResponse := httptest.NewRecorder()
 	handler.ServeHTTP(reloadResponse, reload)
@@ -573,7 +571,7 @@ func TestBroadcastReloadUsesContentCapability(t *testing.T) {
 		t.Fatalf("broadcast commands=%#v", delivered)
 	}
 
-	restart := httptest.NewRequest(http.MethodPost, "/api/v1/agents/broadcast/restart", nil)
+	restart := httptest.NewRequest(http.MethodPost, testBase+"/agents/broadcast/restart", nil)
 	restart.Header.Set("Authorization", "Bearer "+token)
 	restartResponse := httptest.NewRecorder()
 	handler.ServeHTTP(restartResponse, restart)
@@ -596,7 +594,7 @@ func TestBannerRouteDispatchesTypedTransientCommand(t *testing.T) {
 		return nil
 	}
 	handler, token := testAPI(t, server)
-	request := httptest.NewRequest(http.MethodPost, "/api/v1/agents/display-01/banner",
+	request := httptest.NewRequest(http.MethodPost, testBase+"/agents/display-01/banner",
 		strings.NewReader(`{"message":"Maintenance soon","severity":"warning","duration_seconds":30}`))
 	request.Header.Set("Authorization", "Bearer "+token)
 	request.Header.Set("Content-Type", "application/json")
@@ -610,7 +608,7 @@ func TestBannerRouteDispatchesTypedTransientCommand(t *testing.T) {
 		t.Fatalf("banner command=%#v want=%#v", delivered.Command, want)
 	}
 
-	request = httptest.NewRequest(http.MethodPost, "/api/v1/agents/display-01/banner",
+	request = httptest.NewRequest(http.MethodPost, testBase+"/agents/display-01/banner",
 		strings.NewReader(`{"message":"bad","severity":"error","duration_seconds":30}`))
 	request.Header.Set("Authorization", "Bearer "+token)
 	request.Header.Set("Content-Type", "application/json")
@@ -636,7 +634,7 @@ func TestPlaylistReloadRouteDispatchesTypedOnlineCommand(t *testing.T) {
 		return nil
 	}
 	handler, token := testAPI(t, server)
-	request := httptest.NewRequest(http.MethodPost, "/api/v1/agents/display-01/playlist/reload", nil)
+	request := httptest.NewRequest(http.MethodPost, testBase+"/agents/display-01/playlist/reload", nil)
 	request.Header.Set("Authorization", "Bearer "+token)
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
@@ -648,7 +646,7 @@ func TestPlaylistReloadRouteDispatchesTypedOnlineCommand(t *testing.T) {
 	}
 
 	delete(server.sessions, "display-01")
-	request = httptest.NewRequest(http.MethodPost, "/api/v1/agents/display-01/playlist/reload", nil)
+	request = httptest.NewRequest(http.MethodPost, testBase+"/agents/display-01/playlist/reload", nil)
 	request.Header.Set("Authorization", "Bearer "+token)
 	response = httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
@@ -669,7 +667,7 @@ func TestPlaylistSyncMarksTimingOnlyApplication(t *testing.T) {
 		return protocol.Decode(frame.Payload, &delivered)
 	}
 	handler, token := testAPI(t, server)
-	request := httptest.NewRequest(http.MethodPut, "/api/v1/agents/display-01/playlist",
+	request := httptest.NewRequest(http.MethodPut, testBase+"/agents/display-01/playlist",
 		strings.NewReader(`{"urls":["https://example.test/display"]}`))
 	request.Header.Set("Authorization", "Bearer "+token)
 	request.Header.Set("Content-Type", "application/json")
@@ -679,7 +677,7 @@ func TestPlaylistSyncMarksTimingOnlyApplication(t *testing.T) {
 		t.Fatalf("playlist status=%d body=%s", response.Code, response.Body.String())
 	}
 
-	request = httptest.NewRequest(http.MethodPost, "/api/v1/agents/display-01/playlist/sync",
+	request = httptest.NewRequest(http.MethodPost, testBase+"/agents/display-01/playlist/sync",
 		strings.NewReader(`{"start_at":"2026-08-28T12:00"}`))
 	request.Header.Set("Authorization", "Bearer "+token)
 	request.Header.Set("Content-Type", "application/json")
@@ -699,7 +697,7 @@ func TestTypedPlaylistRouteUpdatesAuthoritativeState(t *testing.T) {
 	server.sendOverride = func(string, protocol.Frame) error { return nil }
 	handler, token := testAPI(t, server)
 	body := `{"urls":["https://example.test/display"],"proxy_allow":["https://example.test/assets/"],"start_at":1787929200}`
-	request := httptest.NewRequest(http.MethodPut, "/api/v1/agents/display-01/playlist", strings.NewReader(body))
+	request := httptest.NewRequest(http.MethodPut, testBase+"/agents/display-01/playlist", strings.NewReader(body))
 	request.Header.Set("Authorization", "Bearer "+token)
 	request.Header.Set("Content-Type", "application/json")
 	response := httptest.NewRecorder()
@@ -708,7 +706,7 @@ func TestTypedPlaylistRouteUpdatesAuthoritativeState(t *testing.T) {
 		t.Fatalf("playlist status=%d body=%s", response.Code, response.Body.String())
 	}
 
-	request = httptest.NewRequest(http.MethodGet, "/api/v1/agents/display-01/state", nil)
+	request = httptest.NewRequest(http.MethodGet, testBase+"/agents/display-01/state", nil)
 	request.Header.Set("Authorization", "Bearer "+token)
 	response = httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
@@ -744,14 +742,14 @@ func TestPlaylistIntervalRules(t *testing.T) {
 		status   int
 		message  string
 	}{
-		{"/api/v1/agents/display-01/playlist", single, 0, http.StatusAccepted, ""},
-		{"/api/v1/agents/display-01/playlist", single, 30, http.StatusBadRequest, "single-page playlist has no interval"},
-		{"/api/v1/agents/display-01/playlist", several, 0, http.StatusBadRequest, "interval of 10-86400 seconds"},
-		{"/api/v1/agents/display-01/playlist", several, instruction.MinPlaylistInterval - 1, http.StatusBadRequest, "interval of 10-86400 seconds"},
-		{"/api/v1/agents/display-01/playlist", several, instruction.MinPlaylistInterval, http.StatusAccepted, ""},
-		{"/api/v1/agents/display-01/playlist", several, instruction.MaxPlaylistInterval, http.StatusAccepted, ""},
-		{"/api/v1/agents/broadcast/playlist", several, 5, http.StatusBadRequest, "interval of 10-86400 seconds"},
-		{"/api/v1/agents/broadcast/playlist", single, 30, http.StatusBadRequest, "single-page playlist has no interval"},
+		{testBase + "/agents/display-01/playlist", single, 0, http.StatusAccepted, ""},
+		{testBase + "/agents/display-01/playlist", single, 30, http.StatusBadRequest, "single-page playlist has no interval"},
+		{testBase + "/agents/display-01/playlist", several, 0, http.StatusBadRequest, "interval of 10-86400 seconds"},
+		{testBase + "/agents/display-01/playlist", several, instruction.MinPlaylistInterval - 1, http.StatusBadRequest, "interval of 10-86400 seconds"},
+		{testBase + "/agents/display-01/playlist", several, instruction.MinPlaylistInterval, http.StatusAccepted, ""},
+		{testBase + "/agents/display-01/playlist", several, instruction.MaxPlaylistInterval, http.StatusAccepted, ""},
+		{testBase + "/agents/broadcast/playlist", several, 5, http.StatusBadRequest, "interval of 10-86400 seconds"},
+		{testBase + "/agents/broadcast/playlist", single, 30, http.StatusBadRequest, "single-page playlist has no interval"},
 	} {
 		body := fmt.Sprintf(`{"urls":[%s],"interval":%d}`, test.urls, test.interval)
 		request := httptest.NewRequest(http.MethodPut, test.route, strings.NewReader(body))
@@ -773,7 +771,7 @@ func TestPlaylistIntervalRules(t *testing.T) {
 func TestRouteRegistryCentralizesAuthenticationAndMethods(t *testing.T) {
 	server := testServerWithAgents(t, Config{}, "display-01")
 	handler, _ := testAPI(t, server)
-	request := httptest.NewRequest(http.MethodGet, "/api/v1/agents", nil)
+	request := httptest.NewRequest(http.MethodGet, testBase+"/agents", nil)
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
 	if response.Code != http.StatusUnauthorized {
@@ -811,7 +809,7 @@ func TestAgentRoutesReportMissingAgentsAndUnavailableStorage(t *testing.T) {
 		return response.Code
 	}
 	for _, operation := range operations {
-		if status := send(operation.method, "/api/v1/agents/display-02/"+operation.operation, operation.body); status != http.StatusNotFound {
+		if status := send(operation.method, testBase+"/agents/display-02/"+operation.operation, operation.body); status != http.StatusNotFound {
 			t.Errorf("%s %s for an unprovisioned agent: status=%d, want 404", operation.method, operation.operation, status)
 		}
 	}
@@ -819,7 +817,7 @@ func TestAgentRoutesReportMissingAgentsAndUnavailableStorage(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, operation := range operations {
-		if status := send(operation.method, "/api/v1/agents/display-01/"+operation.operation, operation.body); status != http.StatusServiceUnavailable {
+		if status := send(operation.method, testBase+"/agents/display-01/"+operation.operation, operation.body); status != http.StatusServiceUnavailable {
 			t.Errorf("%s %s without storage: status=%d, want 503", operation.method, operation.operation, status)
 		}
 	}
@@ -834,25 +832,25 @@ func TestAgentProjectionUsesSQLiteAndSessionAuthority(t *testing.T) {
 		Status: "online", StartedAt: now.Add(-time.Hour).Format(time.RFC3339), UptimeSeconds: 3600,
 		Timestamp: now.Format(time.RFC3339Nano),
 	}
-	if err := server.store.SaveStatus(context.Background(), status, now); err != nil {
+	if err := server.store.SaveStatus(context.Background(), testTenant, status, now); err != nil {
 		t.Fatal(err)
 	}
-	states, err := server.loadAgentStates(context.Background(), Principal{AllAgents: true})
+	states, err := server.loadAgentStates(context.Background(), testTenant)
 	if err != nil || len(states) != 1 || !states[0].IsAuthenticated || states[0].Status != "online" || states[0].Hostname != "display.local" || states[0].FriendlyName != "Left lobby" {
 		t.Fatalf("connected projection=%#v error=%v", states, err)
 	}
-	if err := server.store.SaveStatus(context.Background(), status, now.Add(time.Hour)); err != nil {
+	if err := server.store.SaveStatus(context.Background(), testTenant, status, now.Add(time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	states, err = server.loadAgentStates(context.Background(), Principal{AllAgents: true})
+	states, err = server.loadAgentStates(context.Background(), testTenant)
 	if err != nil || len(states) != 1 || states[0].IsAuthenticated || states[0].Status != "offline" {
 		t.Fatalf("future status projection=%#v error=%v", states, err)
 	}
-	if err := server.store.SaveStatus(context.Background(), status, now); err != nil {
+	if err := server.store.SaveStatus(context.Background(), testTenant, status, now); err != nil {
 		t.Fatal(err)
 	}
 	server.clearSession("display-01", server.sessions["display-01"])
-	states, err = server.loadAgentStates(context.Background(), Principal{AllAgents: true})
+	states, err = server.loadAgentStates(context.Background(), testTenant)
 	if err != nil || len(states) != 1 || states[0].IsAuthenticated || states[0].Status != "offline" || states[0].Hostname != "display.local" {
 		t.Fatalf("disconnected projection=%#v error=%v", states, err)
 	}
@@ -895,6 +893,18 @@ func TestStrictJSONDecoderStandardizesBoundaryErrors(t *testing.T) {
 	}
 }
 
+const testTenant = "11111111111111111111111111111111"
+const testBase = "/api/v1/tenants/" + testTenant
+
+func testOperator(t *testing.T, s *Server, name string, role Role) (serviceAccount, string, error) {
+	t.Helper()
+	a, token, err := s.createServiceAccount(t.Context(), serviceAccountInput{Name: name}, false)
+	if err == nil {
+		err = s.store.ReplaceMembership(t.Context(), testTenant, a.ID, []string{string(role)})
+	}
+	return a, token, err
+}
+
 // testDatabaseKey is the fixed database key shared by controller tests.
 var testDatabaseKey = bytes.Repeat([]byte{0x24}, store.KeySize)
 
@@ -910,6 +920,9 @@ func testServerWithAgents(t *testing.T, cfg Config, agents ...string) *Server {
 		t.Fatal(err)
 	}
 	server.store = database
+	if err := database.CreateTenant(t.Context(), testTenant, "Test", "", time.Now()); err != nil {
+		t.Fatal(err)
+	}
 	t.Cleanup(func() { _ = server.store.Close() })
 	for _, id := range agents {
 		fingerprint := fmt.Sprintf("%x", sha256.Sum256([]byte(id)))
@@ -921,7 +934,7 @@ func testServerWithAgents(t *testing.T, cfg Config, agents ...string) *Server {
 		if err != nil {
 			t.Fatal(err)
 		}
-		server.sessions[id] = &agentSession{id: "test-session-" + id, credential: fingerprint, keys: keys}
+		server.sessions[id] = &agentSession{tenantID: testTenant, id: "test-session-" + id, credential: fingerprint, keys: keys}
 	}
 	return server
 }
@@ -929,7 +942,7 @@ func testServerWithAgents(t *testing.T, cfg Config, agents ...string) *Server {
 // testAPI returns the production route stack and a one-time administrator token.
 func testAPI(t *testing.T, server *Server) (http.Handler, string) {
 	t.Helper()
-	_, token, err := server.createServiceAccount(context.Background(), serviceAccountInput{Name: "test administrator", Roles: []Role{RoleAdministrator}, AllAgents: true}, false)
+	_, token, err := server.createServiceAccount(context.Background(), serviceAccountInput{Name: "test administrator", Administrator: true}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -949,7 +962,7 @@ func enrolledKey(t *testing.T, s *Server, id string) string {
 
 func enrollTestKey(ctx context.Context, db *store.Store, id, fingerprint string, replace bool, now time.Time) error {
 	token := rand.Text()
-	if err := db.Invite(ctx, id, token, replace, now.Add(time.Minute)); err != nil {
+	if err := db.Invite(ctx, testTenant, id, token, replace, now.Add(time.Minute)); err != nil {
 		return err
 	}
 	return db.Redeem(ctx, id, token, fingerprint, now)

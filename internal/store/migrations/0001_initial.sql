@@ -1,11 +1,21 @@
--- Direct-WSS controller database identifier (NDSE).
-PRAGMA application_id = 0x4e445345;
+-- Multi-tenant controller database identifier (NDST).
+PRAGMA application_id = 0x4e445354;
+
+CREATE TABLE tenants(
+    id TEXT PRIMARY KEY CHECK(length(id)=32),
+    name TEXT NOT NULL UNIQUE CHECK(length(name) BETWEEN 1 AND 128),
+    description TEXT NOT NULL DEFAULT '' CHECK(length(description)<=1024),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+) STRICT;
 
 CREATE TABLE agent_credentials(
+    tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
     agent_id TEXT PRIMARY KEY CHECK(length(agent_id) BETWEEN 1 AND 128),
     key_fingerprint TEXT NOT NULL UNIQUE CHECK(length(key_fingerprint) = 64),
     created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
+    updated_at TEXT NOT NULL,
+    UNIQUE(tenant_id,agent_id)
 ) STRICT;
 
 CREATE TABLE desired_states(
@@ -46,7 +56,7 @@ CREATE TABLE service_accounts(
     id TEXT PRIMARY KEY CHECK(length(id) BETWEEN 1 AND 128),
     name TEXT NOT NULL UNIQUE CHECK(length(name) BETWEEN 1 AND 128),
     description TEXT NOT NULL DEFAULT '' CHECK(length(description) <= 1024),
-    all_agents INTEGER NOT NULL DEFAULT 0 CHECK(all_agents IN (0, 1)),
+    is_administrator INTEGER NOT NULL DEFAULT 0 CHECK(is_administrator IN (0, 1)),
     token_id TEXT NOT NULL UNIQUE CHECK(length(token_id) BETWEEN 1 AND 128),
     token_hash BLOB NOT NULL CHECK(length(token_hash) = 32),
     expires_at TEXT,
@@ -57,22 +67,23 @@ CREATE TABLE service_accounts(
     CHECK (last_used_at IS (strftime('%FT%T', substr(last_used_at,1,19), '+0 seconds') || printf('.%09uZ', substr(last_used_at,21,9))))
 ) STRICT;
 
-CREATE TABLE service_account_roles(
-    service_account_id TEXT NOT NULL,
-    role TEXT NOT NULL CHECK(role IN ('viewer','content_manager','alert_operator','cec_manager','system_operator','administrator')),
-    PRIMARY KEY(service_account_id, role),
-    FOREIGN KEY(service_account_id) REFERENCES service_accounts(id) ON DELETE CASCADE
+CREATE TABLE service_account_tenant_roles(
+    service_account_id TEXT NOT NULL REFERENCES service_accounts(id) ON DELETE CASCADE,
+    tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+    role TEXT NOT NULL CHECK(role IN ('viewer','content_manager','alert_operator','cec_manager','system_operator')),
+    PRIMARY KEY(service_account_id,tenant_id,role)
 ) STRICT;
 
-CREATE TABLE service_account_agents(
-    service_account_id TEXT NOT NULL,
-    agent_id TEXT NOT NULL,
-    PRIMARY KEY(service_account_id, agent_id),
-    FOREIGN KEY(service_account_id) REFERENCES service_accounts(id) ON DELETE CASCADE,
-    FOREIGN KEY(agent_id) REFERENCES agent_credentials(agent_id) ON DELETE CASCADE
-) STRICT;
+CREATE INDEX tenant_members ON service_account_tenant_roles(tenant_id,service_account_id);
+
+-- Promotion discards old grants, so future demotion cannot restore stale access.
+CREATE TRIGGER clear_admin_grants AFTER UPDATE OF is_administrator ON service_accounts
+WHEN NEW.is_administrator=1 BEGIN
+    DELETE FROM service_account_tenant_roles WHERE service_account_id=NEW.id;
+END;
 
 CREATE TABLE schedules(
+    tenant_id TEXT NOT NULL,
     id TEXT PRIMARY KEY CHECK(length(id) BETWEEN 1 AND 128),
     agent_id TEXT NOT NULL UNIQUE,
     days TEXT NOT NULL CHECK(length(days) BETWEEN 1 AND 128),
@@ -83,7 +94,7 @@ CREATE TABLE schedules(
     last_on_occurrence TEXT,
     last_off_occurrence TEXT,
     last_warning_occurrence TEXT,
-    FOREIGN KEY(agent_id) REFERENCES agent_credentials(agent_id) ON DELETE CASCADE
+    FOREIGN KEY(tenant_id,agent_id) REFERENCES agent_credentials(tenant_id,agent_id) ON DELETE CASCADE
 ) STRICT;
 
 CREATE TABLE agent_status(
@@ -106,16 +117,19 @@ CREATE TABLE agent_status(
 ) STRICT;
 
 CREATE TABLE command_events(
+    tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
     event_id TEXT PRIMARY KEY CHECK(length(event_id) BETWEEN 1 AND 128),
     source TEXT NOT NULL CHECK(length(source) BETWEEN 1 AND 128),
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
+    UNIQUE(tenant_id,event_id),
     CHECK (created_at IS (strftime('%FT%T', substr(created_at,1,19), '+0 seconds') || printf('.%09uZ', substr(created_at,21,9))))
 ) STRICT;
 
 CREATE INDEX command_events_retention ON command_events(created_at, event_id);
 
 CREATE TABLE event_targets(
+    tenant_id TEXT NOT NULL,
     event_id TEXT NOT NULL,
     agent_id TEXT NOT NULL,
     delivery_status TEXT NOT NULL DEFAULT 'queued' CHECK(delivery_status IN ('queued','uncertain','received','accepted','completed','failed','expired','unsupported','rejected')),
@@ -123,8 +137,8 @@ CREATE TABLE event_targets(
     desired_generation TEXT CHECK(desired_generation IS NULL OR length(desired_generation) = 32),
     desired_revision INTEGER CHECK(desired_revision IS NULL OR desired_revision > 0),
     PRIMARY KEY(event_id, agent_id),
-    FOREIGN KEY(event_id) REFERENCES command_events(event_id) ON DELETE CASCADE,
-    FOREIGN KEY(agent_id) REFERENCES agent_credentials(agent_id) ON DELETE CASCADE
+    FOREIGN KEY(tenant_id,event_id) REFERENCES command_events(tenant_id,event_id) ON DELETE CASCADE,
+    FOREIGN KEY(tenant_id,agent_id) REFERENCES agent_credentials(tenant_id,agent_id) ON DELETE CASCADE
 ) STRICT;
 
 CREATE INDEX event_targets_unresolved_desired ON event_targets(agent_id, desired_revision)
@@ -168,6 +182,7 @@ CREATE INDEX pending_deliveries_agent_created ON pending_deliveries(agent_id, cr
 CREATE INDEX pending_deliveries_expiry ON pending_deliveries(expires_at);
 
 CREATE TABLE enrollment_invitations(
+    tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
     agent_id TEXT PRIMARY KEY,
     digest BLOB NOT NULL UNIQUE CHECK(length(digest)=32),
     expires_at INTEGER NOT NULL,

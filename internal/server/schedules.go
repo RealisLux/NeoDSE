@@ -44,7 +44,7 @@ type scheduledWarning struct {
 
 // listSchedulesRoute returns all schedules owned by one agent.
 func (s *Server) listSchedulesRoute(w http.ResponseWriter, r *http.Request) {
-	out, err := s.store.Schedules(r.Context(), r.PathValue("agentId"))
+	out, err := s.store.Schedules(r.Context(), r.PathValue("tenantId"), r.PathValue("agentId"))
 	if err != nil {
 		writeAPIError(w, http.StatusServiceUnavailable, "database unavailable")
 		return
@@ -68,6 +68,7 @@ func (s *Server) createScheduleRoute(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, http.StatusBadRequest, err)
 		return
 	}
+	v.TenantID = r.PathValue("tenantId")
 	v.ID = agentID
 	v.Days = normalizeDays(v.Days)
 	v.AgentID = agentID
@@ -82,7 +83,7 @@ func (s *Server) createScheduleRoute(w http.ResponseWriter, r *http.Request) {
 // deleteScheduleRoute removes one schedule owned by an agent.
 func (s *Server) deleteScheduleRoute(w http.ResponseWriter, r *http.Request) {
 	agentID := r.PathValue("agentId")
-	err := s.store.DeleteSchedule(r.Context(), agentID, agentID)
+	err := s.store.DeleteSchedule(r.Context(), r.PathValue("tenantId"), agentID, agentID)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			writeAPIError(w, http.StatusNotFound, "schedule not found")

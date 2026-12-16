@@ -18,11 +18,11 @@ func TestOrderedTimestampConstraints(t *testing.T) {
 	s := openTestStore(t)
 	putTestAgent(t, s, "tv")
 	now := time.Now()
-	if _, _, err := s.CreateAccount(t.Context(), AccountInput{Name: "user", AllAgents: true, Roles: []string{"viewer"}}, false, now); err != nil {
+	if _, _, err := s.CreateAccount(t.Context(), AccountInput{Name: "user"}, false, now); err != nil {
 		t.Fatal(err)
 	}
 	cmd := instruction.NewCommand(instruction.DisplayVolumeCommand{Level: 42})
-	if _, err := s.CreateCommand(t.Context(), "event", "test", []string{"tv"}, cmd, now, now.Add(time.Minute)); err != nil {
+	if _, err := s.CreateCommand(t.Context(), testTenant, "event", "test", []string{"tv"}, cmd, now, now.Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct{ update, invalid string }{

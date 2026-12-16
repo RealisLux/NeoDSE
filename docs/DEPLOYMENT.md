@@ -225,13 +225,26 @@ and [content access](ARCHITECTURE.md#content-access) for the full rules.
 
 ## Provision displays
 
+Sign in at `https://127.0.0.1:9000/` with the bootstrap administrator token.
+In **Administration → Tenants**, create a tenant for each independent group
+of displays. Copy the ID for this display’s tenant. You can also
+[create tenants through the API](OPERATIONS.md#accounts-and-roles).
+Bootstrap leaves the tenant list empty.
+
+Display IDs are unique across the controller. The invitation determines tenant
+ownership. Replacement preserves ownership and content. To move a display,
+remove it from its current tenant, clear the client configuration, then issue
+a fresh invitation in the destination tenant and enroll again. Removal clears
+the previous desired state, web policy, schedules and delivery targets.
+
 On the controller, issue a 15-minute invitation for the display ID. Deliver the secret and the printed SHA-256 fingerprint of the agent listener certificate to the installer through an authenticated, confidential channel.
 
 ```bash
-sudo neodse-server invite-agent --id display-001
+read -rp 'Tenant ID: ' TENANT_ID
+sudo neodse-server invite-agent --tenant "$TENANT_ID" --id display-001
 ```
 
-On the display, run the following command. Add `--ca-file /path/to/ca.pem` for a private CA, or use system trust. For a self-signed certificate, compare the fingerprint at the terminal with the one from the controller before typing `yes`. Paste the invitation at the hidden prompt. Automated installers can supply it on standard input with preconfigured CA trust. Run `sudo neodse-server remove-agent display-001` on the controller to cancel an unused invitation or revoke an enrolled display.
+On the display, run the following command. Add `--ca-file /path/to/ca.pem` for a private CA, or use system trust. For a self-signed certificate, compare the fingerprint at the terminal with the one from the controller before typing `yes`. Paste the invitation at the hidden prompt. Automated installers can supply it on standard input with preconfigured CA trust. Run `sudo neodse-server remove-agent --tenant "$TENANT_ID" display-001` on the controller to cancel an unused invitation or revoke an enrolled display.
 
 ```bash
 sudo neodse-agent enroll --server wss://signage.example.net:8443 --id display-001
@@ -239,7 +252,7 @@ sudo neodse-agent enroll --server wss://signage.example.net:8443 --id display-00
 
 The command creates `/etc/neodse/agent.crt` and `/etc/neodse/agent.key`, then starts the agent. To use an externally issued device identity, install the P-256 client leaf certificate and matching private key at those paths before enrollment. If the reply is lost, start the agent to recover a committed registration. If the device is still unknown, issue a fresh invitation and repeat enrollment with the existing identity.
 
-To replace a display while preserving its desired content, issue `sudo neodse-server invite-agent --id display-001 --replace` and enroll the replacement with the same ID. The current key remains active until the replacement redeems the invitation. To rotate the key on the same display, run `sudo neodse-agent remove-config` locally before enrolling again.
+To replace a display while preserving its desired content, issue `sudo neodse-server invite-agent --tenant "$TENANT_ID" --id display-001 --replace` and enroll the replacement with the same ID. The current key remains active until the replacement redeems the invitation. To rotate the key on the same display, run `sudo neodse-agent remove-config` locally before enrolling again.
 
 ## Verify enrollment
 
@@ -258,7 +271,7 @@ sudo journalctl -u neodse-agent --since '-10 minutes'
 ```
 
 With the [authenticated API helper](OPERATIONS.md#api-access), request
-`/api/v1/agents/display-001`. Confirm recent state and `is_authenticated: true`.
+`/api/v1/tenants/{tenantId}/agents/display-001`. Confirm recent state and `is_authenticated: true`.
 
 Once the display is authenticated, [create a scoped operator account](OPERATIONS.md#accounts-and-roles)
 and [publish the first playlist](OPERATIONS.md#content-and-schedules).
@@ -275,7 +288,7 @@ Start with the symptom below and the affected host's journal.
 | Weston or the UI is inactive | Connected DRM display, Weston journal and `/run/user/<neodse-ui UID>/wayland-0`. Connecting a display starts Weston unless `neodse-weston.service` is disabled. |
 | Banner or sound is missing | Event result, agent connection, waiting-screen banner setting, configured sound file and ALSA output. |
 | CEC or a serial action fails | Enabled hardware configuration, adapter/device access, CEC support or the peripheral's AT protocol, and the event result. |
-| Live view is unavailable | Agent and Weston state, account scope and another active viewer. Only one viewer per display is supported. |
+| Live view is unavailable | Agent and Weston state, tenant membership and another active viewer. Only one viewer per display is supported. |
 
 See [result tracking](OPERATIONS.md#monitoring) and
 [content compatibility](CONFIGURATION.md#content-compatibility) for details.
@@ -300,6 +313,6 @@ After changing display units, run `sudo systemctl daemon-reload`, restart
 
 ## Rotate or remove a display
 
-To replace a display and preserve its playlist, issue `sudo neodse-server invite-agent --id display-001 --replace`. Enroll the new display with that invitation. The previous key loses authority when redemption commits. For key rotation on the same host, first back up its configuration and run `sudo neodse-agent remove-config` locally to generate a new identity on enrollment.
+To replace a display and preserve its playlist, issue `sudo neodse-server invite-agent --tenant "$TENANT_ID" --id display-001 --replace`. Enroll the new display with that invitation. The previous key loses authority when redemption commits. For key rotation on the same host, first back up its configuration and run `sudo neodse-agent remove-config` locally to generate a new identity on enrollment.
 
-To decommission a display, run `sudo neodse-server remove-agent display-001` on the controller and `sudo neodse-agent remove-config` on the display. Controller removal also deletes its saved state and grants.
+To decommission a display, run `sudo neodse-server remove-agent --tenant "$TENANT_ID" display-001` on the controller and `sudo neodse-agent remove-config` on the display. Controller removal also deletes its saved state and grants.

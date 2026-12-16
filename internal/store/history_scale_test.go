@@ -31,11 +31,11 @@ func TestReconciliationWithRetainedHistory(t *testing.T) {
 	defer tx.Rollback()
 	stamp := storeTimestamp(time.Now())
 	if _, err := tx.Exec(`WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<?)
-		INSERT INTO command_events SELECT printf('history-%06d',n),'test',?,? FROM seq`, retained, stamp, stamp); err != nil {
+		INSERT INTO command_events SELECT ?,printf('history-%06d',n),'test',?,? FROM seq`, retained, testTenant, stamp, stamp); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := tx.Exec(`INSERT INTO event_targets(event_id,agent_id,delivery_status)
-		SELECT event_id,'display-000','completed' FROM command_events`); err != nil {
+	if _, err := tx.Exec(`INSERT INTO event_targets(tenant_id,event_id,agent_id,delivery_status)
+		SELECT tenant_id,event_id,'display-000','completed' FROM command_events`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := tx.Exec(`INSERT INTO command_receipts(event_id,agent_id,status,operation,reported_at)
@@ -49,7 +49,7 @@ func TestReconciliationWithRetainedHistory(t *testing.T) {
 	// An empty subquery can hide history scans in an otherwise slow query plan.
 	for i := range 100 {
 		command := instruction.NewCommand(instruction.BannerCommand{Message: "waiting", Severity: "info", DurationSeconds: 1})
-		if _, err := s.CreateCommand(context.Background(), fmt.Sprintf("pending-%03d", i), "test", []string{"display-099"}, command, time.Now(), time.Now().Add(5*time.Minute)); err != nil {
+		if _, err := s.CreateCommand(context.Background(), testTenant, fmt.Sprintf("pending-%03d", i), "test", []string{"display-099"}, command, time.Now(), time.Now().Add(5*time.Minute)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -62,15 +62,15 @@ func TestReconciliationWithRetainedHistory(t *testing.T) {
 		workers.Go(func() {
 			agentID := fmt.Sprintf("display-%03d", i)
 			eventID := fmt.Sprintf("reconciliation-%03d", i)
-			if _, err := s.CreateStateEvent(ctx, eventID, "reconciliation", agentID, time.Now()); err != nil {
+			if _, err := s.CreateStateEvent(ctx, testTenant, eventID, "reconciliation", agentID, time.Now()); err != nil {
 				failures <- err
 				return
 			}
-			if _, err := s.PendingCommands(ctx, agentID, time.Now(), 128); err != nil {
+			if _, err := s.PendingCommands(ctx, testTenant, agentID, time.Now(), 128); err != nil {
 				failures <- err
 				return
 			}
-			if _, err := s.Event(ctx, eventID); err != nil {
+			if _, err := s.Event(ctx, testTenant, eventID); err != nil {
 				failures <- err
 			}
 		})
@@ -91,13 +91,13 @@ func TestReconciliationWithRetainedHistory(t *testing.T) {
 	}
 	started = time.Now()
 	content := instruction.ContentState{Mode: instruction.ContentPlaylist, URLs: []string{"https://display.example/integration"}}
-	if _, err := s.UpdateDesiredStates(ctx, "broadcast-history", "test", targets, DesiredChange{Content: &content}, time.Now()); err != nil {
+	if _, err := s.UpdateDesiredStates(ctx, testTenant, "broadcast-history", "test", targets, DesiredChange{Content: &content}, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	t.Logf("100-target state publication with retained history completed in %s", time.Since(started))
 	started = time.Now()
 	for _, agentID := range targets {
-		if _, err := s.SaveReceipt(ctx, "broadcast-history", Receipt{AgentID: agentID, Status: "completed", Operation: "desired_state", Timestamp: time.Now()}); err != nil {
+		if _, err := s.SaveReceipt(ctx, testTenant, "broadcast-history", Receipt{AgentID: agentID, Status: "completed", Operation: "desired_state", Timestamp: time.Now()}); err != nil {
 			t.Fatal(err)
 		}
 	}

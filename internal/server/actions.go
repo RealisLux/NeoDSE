@@ -158,7 +158,7 @@ func (s *Server) dispatchDesiredChange(w http.ResponseWriter, r *http.Request, t
 		return
 	}
 	eventID := generateEventID()
-	records, err := s.store.UpdateDesiredStates(r.Context(), eventID, "http-api", targets, change, time.Now().UTC())
+	records, err := s.store.UpdateDesiredStates(r.Context(), r.PathValue("tenantId"), eventID, "http-api", targets, change, time.Now().UTC())
 	if err != nil {
 		if errors.Is(err, store.ErrConflict) {
 			writeAPIError(w, http.StatusConflict, "agent has no authoritative playlist")
@@ -186,13 +186,15 @@ func (s *Server) dispatchCommand(w http.ResponseWriter, r *http.Request, target 
 	if !ok {
 		return
 	}
-	if target != broadcastTarget && s.sessionFor(target) == nil {
-		writeAPIErrorCode(w, http.StatusConflict, "agent_offline", "agent offline")
-		return
+	if target != broadcastTarget {
+		if session := s.sessionFor(target); session == nil || session.tenantID != r.PathValue("tenantId") {
+			writeAPIErrorCode(w, http.StatusConflict, "agent_offline", "agent offline")
+			return
+		}
 	}
 	now := time.Now().UTC()
 	eventID := generateEventID()
-	records, err := s.store.CreateCommand(r.Context(), eventID, "http-api", targets, command, now, now.Add(5*time.Minute))
+	records, err := s.store.CreateCommand(r.Context(), r.PathValue("tenantId"), eventID, "http-api", targets, command, now, now.Add(5*time.Minute))
 	if err != nil {
 		writeAPIError(w, http.StatusInternalServerError, "could not persist command")
 		return
@@ -205,18 +207,18 @@ func (s *Server) dispatchCommand(w http.ResponseWriter, r *http.Request, target 
 	writeQueuedEvent(w, eventID)
 }
 
-// operationTargets resolves one agent or the caller's authorized broadcast set.
+// operationTargets resolves one agent or all displays in the selected tenant.
 func (s *Server) operationTargets(w http.ResponseWriter, r *http.Request, target string) ([]string, bool) {
 	if target != broadcastTarget {
 		return []string{target}, true
 	}
-	targets, err := s.authorizedBroadcastTargets(r)
+	targets, err := s.store.AgentIDs(r.Context(), r.PathValue("tenantId"))
 	if err != nil {
 		writeAPIError(w, http.StatusServiceUnavailable, "database unavailable")
 		return nil, false
 	}
 	if len(targets) == 0 {
-		writeAPIError(w, http.StatusForbidden, "service account has no authorized targets")
+		writeAPIError(w, http.StatusForbidden, "tenant has no displays")
 		return nil, false
 	}
 	return targets, true

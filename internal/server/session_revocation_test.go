@@ -55,7 +55,7 @@ func TestCancelledCredentialLookupDoesNotRevokeSession(t *testing.T) {
 				case "rotated":
 					err = enrollTestKey(context.Background(), s.store, "display", strings.Repeat("cd", 32), true, time.Now())
 				case "deleted":
-					err = s.store.RemoveAgent(context.Background(), "display")
+					err = s.store.RemoveAgent(context.Background(), testTenant, "display")
 				}
 				if err != nil {
 					t.Fatal(err)
@@ -90,7 +90,7 @@ func TestCancelledAgentProjectionReturnsError(t *testing.T) {
 	old := s.sessions["display"]
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	states, err := s.loadAgentStates(ctx, Principal{AllAgents: true})
+	states, err := s.loadAgentStates(ctx, testTenant)
 	if !errors.Is(err, context.Canceled) || len(states) != 0 {
 		t.Fatalf("cancelled projection states=%v error=%v", states, err)
 	}
@@ -111,10 +111,10 @@ func TestRotatedCredentialRejectsEstablishedSession(t *testing.T) {
 			status := protocol.Status{Protocol: protocol.Version, SessionID: old.id, Sequence: 1,
 				AgentID: id, Hostname: "before", Version: "test", Status: "online",
 				StartedAt: now.Add(-time.Hour).Format(time.RFC3339), Timestamp: now.Format(time.RFC3339Nano)}
-			if err := s.store.SaveStatus(ctx, status, now); err != nil {
+			if err := s.store.SaveStatus(ctx, testTenant, status, now); err != nil {
 				t.Fatal(err)
 			}
-			records, err := s.store.CreateCommand(ctx, "event", "test", []string{id}, instruction.NewCommand(instruction.RebootCommand{}), now, now.Add(time.Minute))
+			records, err := s.store.CreateCommand(ctx, testTenant, "event", "test", []string{id}, instruction.NewCommand(instruction.RebootCommand{}), now, now.Add(time.Minute))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -134,7 +134,7 @@ func TestRotatedCredentialRejectsEstablishedSession(t *testing.T) {
 				status.Hostname = "after-rotation"
 				status.Signature, _ = protocol.SignStatus(status, old.keys[keyderivation.TransportStatus])
 				s.receiveDirect(id, mustJSON(t, protocol.Frame{Type: "status", Payload: mustJSON(t, status)}))
-				statuses, err := s.store.AgentStatuses(ctx)
+				statuses, err := s.store.AgentStatuses(ctx, testTenant)
 				if err != nil || statuses[0].Hostname != "before" {
 					t.Fatal("old session persisted status after rotation")
 				}
@@ -147,12 +147,12 @@ func TestRotatedCredentialRejectsEstablishedSession(t *testing.T) {
 				}
 			case "hardware":
 				s.deliverCommand(records[0])
-				event, err := s.store.Event(ctx, "event")
+				event, err := s.store.Event(ctx, testTenant, "event")
 				if err != nil || event.Deliveries[0].Status != "rejected" {
 					t.Fatal("revoked session accepted hardware action")
 				}
 			case "desired":
-				record, err := s.store.DesiredState(ctx, id)
+				record, err := s.store.DesiredState(ctx, testTenant, id)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -160,7 +160,7 @@ func TestRotatedCredentialRejectsEstablishedSession(t *testing.T) {
 					t.Fatal("state sent to revoked session")
 				}
 			case "projection":
-				states, err := s.loadAgentStates(ctx, Principal{AllAgents: true})
+				states, err := s.loadAgentStates(ctx, testTenant)
 				if err != nil || len(states) != 1 || states[0].IsAuthenticated {
 					t.Fatal("revoked session presented as authenticated")
 				}
@@ -178,7 +178,7 @@ func TestEstablishedSessionFailsClosedWithoutCredentialAuthority(t *testing.T) {
 		t.Run(failure, func(t *testing.T) {
 			s := testServerWithAgents(t, Config{}, "display")
 			if failure == "deleted" {
-				if err := s.store.RemoveAgent(context.Background(), "display"); err != nil {
+				if err := s.store.RemoveAgent(context.Background(), testTenant, "display"); err != nil {
 					t.Fatal(err)
 				}
 			} else if err := s.store.Close(); err != nil {

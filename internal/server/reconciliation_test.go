@@ -30,7 +30,7 @@ func TestReconnectSendsOneCompleteAuthoritativeState(t *testing.T) {
 		ProxyAllow: []string{"https://display.example/assets/"},
 		StartAt:    1787932800,
 	}
-	records, err := server.store.UpdateDesiredStates(context.Background(), "evt-state", "test", []string{agentID}, store.DesiredChange{Content: &content}, time.Now().UTC())
+	records, err := server.store.UpdateDesiredStates(context.Background(), testTenant, "evt-state", "test", []string{agentID}, store.DesiredChange{Content: &content}, time.Now().UTC())
 	if err != nil || len(records) != 1 {
 		t.Fatalf("state update records=%#v error=%v", records, err)
 	}
@@ -71,7 +71,7 @@ func TestReconnectSendsOneCompleteAuthoritativeState(t *testing.T) {
 			t.Fatalf("authenticated reconciliation receipt %q was rejected", status)
 		}
 	}
-	event, err := server.store.Event(context.Background(), message.EventID)
+	event, err := server.store.Event(context.Background(), testTenant, message.EventID)
 	if err != nil || len(event.Receipts) != 2 || event.Receipts[1].Status != "accepted" {
 		t.Fatalf("reconciliation event=%#v error=%v", event, err)
 	}
@@ -84,17 +84,17 @@ func TestSupersededPlaybackHintIsCleared(t *testing.T) {
 	server := testServerWithAgents(t, Config{}, agentID)
 	ctx := context.Background()
 	content := instruction.ContentState{Mode: instruction.ContentPlaylist, URLs: []string{"https://example.test/old"}}
-	_, err := server.store.UpdateDesiredStates(ctx, "initial", "test", []string{agentID}, store.DesiredChange{Content: &content}, time.Now())
+	_, err := server.store.UpdateDesiredStates(ctx, testTenant, "initial", "test", []string{agentID}, store.DesiredChange{Content: &content}, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
 	start := int64(1787932800)
-	records, err := server.store.UpdateDesiredStates(ctx, "sync", "test", []string{agentID}, store.DesiredChange{StartAt: &start}, time.Now())
+	records, err := server.store.UpdateDesiredStates(ctx, testTenant, "sync", "test", []string{agentID}, store.DesiredChange{StartAt: &start}, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
 	content.URLs = []string{"https://example.test/new"}
-	latest, err := server.store.UpdateDesiredStates(ctx, "replacement", "test", []string{agentID}, store.DesiredChange{Content: &content}, time.Now())
+	latest, err := server.store.UpdateDesiredStates(ctx, testTenant, "replacement", "test", []string{agentID}, store.DesiredChange{Content: &content}, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,12 +124,12 @@ func TestSupersededDispatchResolvesDeliveredRevision(t *testing.T) {
 	ctx := context.Background()
 	now := time.Now().UTC()
 	content := instruction.ContentState{Mode: instruction.ContentPlaylist, URLs: []string{"https://display.example/old"}}
-	initial, err := server.store.UpdateDesiredStates(ctx, "earlier", "test", []string{agentID}, store.DesiredChange{Content: &content}, now)
+	initial, err := server.store.UpdateDesiredStates(ctx, testTenant, "earlier", "test", []string{agentID}, store.DesiredChange{Content: &content}, now)
 	if err != nil {
 		t.Fatal(err)
 	}
 	content.URLs = []string{"https://display.example/latest"}
-	latest, err := server.store.UpdateDesiredStates(ctx, "latest", "test", []string{agentID}, store.DesiredChange{Content: &content}, now)
+	latest, err := server.store.UpdateDesiredStates(ctx, testTenant, "latest", "test", []string{agentID}, store.DesiredChange{Content: &content}, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -141,26 +141,26 @@ func TestSupersededDispatchResolvesDeliveredRevision(t *testing.T) {
 	if message.Revision != latest[0].Revision || message.EventID == "earlier" {
 		t.Fatalf("delivered state=%#v, want revision %d under a reconciliation event", message, latest[0].Revision)
 	}
-	if _, err := server.recordCommandReceipt(protocol.Receipt{AgentID: agentID, EventID: message.EventID, Status: "accepted", Operation: "desired_state", Timestamp: now.Format(time.RFC3339Nano)}); err != nil {
+	if _, err := server.recordCommandReceipt(testTenant, protocol.Receipt{AgentID: agentID, EventID: message.EventID, Status: "accepted", Operation: "desired_state", Timestamp: now.Format(time.RFC3339Nano)}); err != nil {
 		t.Fatal(err)
 	}
-	event, err := server.store.Event(ctx, "latest")
+	event, err := server.store.Event(ctx, testTenant, "latest")
 	if err != nil || len(event.Deliveries) != 1 || event.Deliveries[0].Status != "accepted" {
 		t.Fatalf("delivered latest publication remains unresolved: %#v, error=%v", event.Deliveries, err)
 	}
-	event, err = server.store.Event(ctx, "earlier")
+	event, err = server.store.Event(ctx, testTenant, "earlier")
 	if err != nil || len(event.Deliveries) != 1 || event.Deliveries[0].Status != "expired" ||
 		!strings.HasPrefix(event.Deliveries[0].Reason, "superseded by revision ") {
 		t.Fatalf("superseded publication was not expired: %#v, error=%v", event.Deliveries, err)
 	}
 	// A later publication has not been sent and must remain queued.
-	if _, err := server.store.UpdateDesiredStates(ctx, "unsent", "test", []string{agentID}, store.DesiredChange{Content: &content}, now); err != nil {
+	if _, err := server.store.UpdateDesiredStates(ctx, testTenant, "unsent", "test", []string{agentID}, store.DesiredChange{Content: &content}, now); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := server.recordCommandReceipt(protocol.Receipt{AgentID: agentID, EventID: message.EventID, Status: "completed", Operation: "desired_state", Timestamp: now.Format(time.RFC3339Nano)}); err != nil {
+	if _, err := server.recordCommandReceipt(testTenant, protocol.Receipt{AgentID: agentID, EventID: message.EventID, Status: "completed", Operation: "desired_state", Timestamp: now.Format(time.RFC3339Nano)}); err != nil {
 		t.Fatal(err)
 	}
-	event, err = server.store.Event(ctx, "unsent")
+	event, err = server.store.Event(ctx, testTenant, "unsent")
 	if err != nil || len(event.Deliveries) != 1 || event.Deliveries[0].Status != "queued" {
 		t.Fatalf("unsent publication was resolved: %#v, error=%v", event.Deliveries, err)
 	}
@@ -175,7 +175,7 @@ func TestOfflinePublicationResolvesAfterReconnect(t *testing.T) {
 	session := server.sessions[agentID]
 	delete(server.sessions, agentID)
 	handler, token := testAPI(t, server)
-	request := httptest.NewRequest(http.MethodPut, "/api/v1/agents/"+agentID+"/playlist", strings.NewReader(`{"urls":["https://display.example/a"]}`))
+	request := httptest.NewRequest(http.MethodPut, testBase+"/agents/"+agentID+"/playlist", strings.NewReader(`{"urls":["https://display.example/a"]}`))
 	request.Header.Set("Authorization", "Bearer "+token)
 	request.Header.Set("Content-Type", "application/json")
 	response := httptest.NewRecorder()
@@ -201,11 +201,11 @@ func TestOfflinePublicationResolvesAfterReconnect(t *testing.T) {
 	}
 	for _, status := range []string{"received", "accepted"} {
 		receipt := protocol.Receipt{AgentID: agentID, EventID: reconciliation, Status: status, Operation: "desired_state", Timestamp: time.Now().UTC().Format(time.RFC3339Nano)}
-		if _, err := server.recordCommandReceipt(receipt); err != nil {
+		if _, err := server.recordCommandReceipt(testTenant, receipt); err != nil {
 			t.Fatal(err)
 		}
 	}
-	event, err := server.store.EventAt(context.Background(), published.EventID, time.Now().UTC())
+	event, err := server.store.EventAt(context.Background(), testTenant, published.EventID, time.Now().UTC())
 	if err != nil || len(event.Deliveries) != 1 || event.Deliveries[0].Status != "accepted" ||
 		event.Deliveries[0].Reason != "applied through event "+reconciliation {
 		t.Fatalf("offline publication outcome=%#v error=%v", event.Deliveries, err)

@@ -37,8 +37,8 @@ and the [security model](SECURITY.md#security-model) before deployment,
 especially for an Internet-facing controller.
 
 - **First installation.** Follow the [deployment guide](docs/DEPLOYMENT.md) to
-  install the packages and enroll a display.
-- **First playlist.** [Create a scoped operator account](docs/OPERATIONS.md#accounts-and-roles),
+  install the packages, create a tenant and enroll a display.
+- **First playlist.** [Grant an operator access to a tenant](docs/OPERATIONS.md#accounts-and-roles),
   [sign in to the dashboard](docs/OPERATIONS.md#dashboard) and
   [publish content](docs/OPERATIONS.md#content-and-schedules).
 - **Existing installation.** Follow [upgrades and restoration](docs/OPERATIONS.md#upgrades).
@@ -56,12 +56,12 @@ The [API reference](docs/README.md#api-reference) includes the route map and Ope
 - **Existing web content.** Rotate up to six HTTP(S) pages per playlist and
   synchronize playback across screens. Saved content returns when a display
   reconnects.
-- **Fleet management.** Manage one display or broadcast to a fleet, check live
+- **Fleet management.** Manage one display or broadcast within a tenant, check live
   output and track command results through the dashboard or API.
 - **Displays and alerts.** Schedule screen power, control HDMI-CEC and audio,
   show banners, play sounds and operate supported serial devices.
-- **Access control.** Authenticate devices and give operators roles and display
-  scopes. The browser uses the agent's loopback relay and an authenticated proxy
+- **Access control.** Authenticate devices and assign operator roles independently in each
+  tenant. The browser uses the agent's loopback relay and an authenticated proxy
   that checks per-display permissions and permitted content networks.
   [HTTPS tunnel limits](SECURITY.md#residual-risks) apply.
 

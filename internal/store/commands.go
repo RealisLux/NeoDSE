@@ -22,6 +22,7 @@ const maxStoredCommandBytes = 32 * 1024
 
 // PendingCommand is a durable transient operation awaiting delivery.
 type PendingCommand struct {
+	TenantID  string
 	EventID   string
 	AgentID   string
 	Command   instruction.Command
@@ -52,7 +53,7 @@ type Receipt struct {
 
 // CreateStateEvent atomically records a reconciliation target and returns the
 // exact complete snapshot it describes, before any network delivery.
-func (store *Store) CreateStateEvent(ctx context.Context, eventID, source, agentID string, now time.Time) (DesiredRecord, error) {
+func (store *Store) CreateStateEvent(ctx context.Context, tenant, eventID, source, agentID string, now time.Time) (DesiredRecord, error) {
 	if eventID == "" || len(eventID) > 128 || source == "" || len(source) > 128 || agentID == "" || len(agentID) > 128 {
 		return DesiredRecord{}, errorsInvalid("desired-state event metadata is incomplete")
 	}
@@ -61,15 +62,15 @@ func (store *Store) CreateStateEvent(ctx context.Context, eventID, source, agent
 		return DesiredRecord{}, err
 	}
 	defer tx.Rollback()
-	record, err := loadDesired(ctx, tx, agentID)
+	record, err := loadDesired(ctx, tx, tenant, agentID)
 	if err != nil {
 		return DesiredRecord{}, err
 	}
-	if err := insertEvent(ctx, tx, eventID, source, storeTimestamp(now)); err != nil {
+	if err := insertEvent(ctx, tx, tenant, eventID, source, storeTimestamp(now)); err != nil {
 		return DesiredRecord{}, err
 	}
-	if _, err = tx.ExecContext(ctx, `INSERT INTO event_targets(event_id,agent_id,desired_generation,desired_revision) VALUES(?,?,?,?)`,
-		eventID, agentID, record.Generation, record.Revision); err != nil {
+	if _, err = tx.ExecContext(ctx, `INSERT INTO event_targets(tenant_id,event_id,agent_id,desired_generation,desired_revision) VALUES(?,?,?,?,?)`,
+		tenant, eventID, agentID, record.Generation, record.Revision); err != nil {
 		return DesiredRecord{}, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -79,7 +80,7 @@ func (store *Store) CreateStateEvent(ctx context.Context, eventID, source, agent
 }
 
 // CreateCommand records one transient command for every target before delivery.
-func (store *Store) CreateCommand(ctx context.Context, eventID, source string, targets []string, command instruction.Command, now, expiresAt time.Time) ([]PendingCommand, error) {
+func (store *Store) CreateCommand(ctx context.Context, tenant, eventID, source string, targets []string, command instruction.Command, now, expiresAt time.Time) ([]PendingCommand, error) {
 	if len(targets) == 0 || eventID == "" || !expiresAt.After(now) {
 		return nil, errorsInvalid("command metadata is incomplete")
 	}
@@ -91,7 +92,7 @@ func (store *Store) CreateCommand(ctx context.Context, eventID, source string, t
 		return nil, err
 	}
 	defer tx.Rollback()
-	records, err := queueCommands(ctx, tx, eventID, source, targets, command, now, expiresAt)
+	records, err := queueCommands(ctx, tx, tenant, eventID, source, targets, command, now, expiresAt)
 	if err != nil {
 		return nil, err
 	}
@@ -102,10 +103,10 @@ func (store *Store) CreateCommand(ctx context.Context, eventID, source string, t
 }
 
 // queueCommands records the event, its targets, and every outbox entry in the caller's transaction.
-func queueCommands(ctx context.Context, tx *sql.Tx, eventID, source string, targets []string, command instruction.Command, now, expiresAt time.Time) ([]PendingCommand, error) {
+func queueCommands(ctx context.Context, tx *sql.Tx, tenant, eventID, source string, targets []string, command instruction.Command, now, expiresAt time.Time) ([]PendingCommand, error) {
 	stamp := storeTimestamp(now)
 	expiry := storeTimestamp(expiresAt)
-	if err := insertEvent(ctx, tx, eventID, source, stamp); err != nil {
+	if err := insertEvent(ctx, tx, tenant, eventID, source, stamp); err != nil {
 		return nil, err
 	}
 	records := make([]PendingCommand, 0, len(targets))
@@ -114,31 +115,31 @@ func queueCommands(ctx context.Context, tx *sql.Tx, eventID, source string, targ
 		return nil, errorsInvalid("command payload cannot be stored")
 	}
 	for _, agentID := range targets {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO event_targets(event_id,agent_id) VALUES(?,?)`, eventID, agentID); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO event_targets(tenant_id,event_id,agent_id) VALUES(?,?,?)`, tenant, eventID, agentID); err != nil {
 			return nil, err
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO pending_deliveries(event_id,agent_id,command_type,command_json,expires_at,created_at) VALUES(?,?,?,?,?,?)`, eventID, agentID, command.Type(), commandJSON, expiry, stamp); err != nil {
 			return nil, err
 		}
-		records = append(records, PendingCommand{EventID: eventID, AgentID: agentID, Command: command, CreatedAt: now.UTC(), ExpiresAt: expiresAt.UTC()})
+		records = append(records, PendingCommand{TenantID: tenant, EventID: eventID, AgentID: agentID, Command: command, CreatedAt: now.UTC(), ExpiresAt: expiresAt.UTC()})
 	}
 	return records, nil
 }
 
-func insertEvent(ctx context.Context, tx *sql.Tx, eventID, source, stamp string) error {
-	_, err := tx.ExecContext(ctx, `INSERT INTO command_events(event_id,source,created_at,updated_at) VALUES(?,?,?,?)`, eventID, source, stamp, stamp)
+func insertEvent(ctx context.Context, tx *sql.Tx, tenant, eventID, source, stamp string) error {
+	_, err := tx.ExecContext(ctx, `INSERT INTO command_events(tenant_id,event_id,source,created_at,updated_at) VALUES(?,?,?,?,?)`, tenant, eventID, source, stamp, stamp)
 	return err
 }
 
 // PendingCommands returns unexpired operations in stable delivery order.
-func (store *Store) PendingCommands(ctx context.Context, agentID string, now time.Time, limit int) ([]PendingCommand, error) {
+func (store *Store) PendingCommands(ctx context.Context, tenant, agentID string, now time.Time, limit int) ([]PendingCommand, error) {
 	if limit < 1 || limit > 128 {
 		return nil, errorsInvalid("pending command limit is outside supported bounds")
 	}
-	if err := store.ExpireDeliveries(ctx, now); err != nil {
+	if err := store.expireDeliveries(ctx, now, tenant, ""); err != nil {
 		return nil, err
 	}
-	rows, err := store.db.QueryContext(ctx, `SELECT event_id,command_type,command_json,created_at,expires_at FROM pending_deliveries WHERE agent_id=? AND expires_at>? ORDER BY created_at,event_id LIMIT ?`, agentID, storeTimestamp(now), limit)
+	rows, err := store.db.QueryContext(ctx, `SELECT event_id,command_type,command_json,created_at,expires_at FROM pending_deliveries JOIN event_targets USING(event_id, agent_id) WHERE tenant_id=? AND agent_id=? AND expires_at>? ORDER BY created_at,event_id LIMIT ?`, tenant, agentID, storeTimestamp(now), limit)
 	if err != nil {
 		return nil, err
 	}
@@ -148,7 +149,7 @@ func (store *Store) PendingCommands(ctx context.Context, agentID string, now tim
 		var record PendingCommand
 		var commandType, commandJSON string
 		var created, expiry string
-		record.AgentID = agentID
+		record.TenantID, record.AgentID = tenant, agentID
 		if err := rows.Scan(&record.EventID, &commandType, &commandJSON, &created, &expiry); err != nil {
 			return nil, err
 		}
@@ -194,7 +195,7 @@ func decodeStoredCommand(commandType instruction.CommandType, payload string) (i
 // SaveReceipt records the first authenticated receipt for each target status.
 // The six lifecycle statuses bound history per target. Repeated statuses succeed
 // without changing diagnostics or outcomes; the result reports a new committed receipt.
-func (store *Store) SaveReceipt(ctx context.Context, eventID string, receipt Receipt) (bool, error) {
+func (store *Store) SaveReceipt(ctx context.Context, tenant, eventID string, receipt Receipt) (bool, error) {
 	if err := validateReceipt(eventID, receipt); err != nil {
 		return false, err
 	}
@@ -205,7 +206,7 @@ func (store *Store) SaveReceipt(ctx context.Context, eventID string, receipt Rec
 	defer tx.Rollback()
 	stamp := storeTimestamp(receipt.Timestamp)
 	result, err := tx.StmtContext(ctx, store.statements.receiptInsert).ExecContext(ctx,
-		eventID, receipt.AgentID, receipt.Status, receipt.Operation, receipt.Error, receipt.Details, receipt.Value, stamp, eventID, receipt.AgentID, eventID, receipt.AgentID, receipt.Status)
+		eventID, receipt.AgentID, receipt.Status, receipt.Operation, receipt.Error, receipt.Details, receipt.Value, stamp, tenant, eventID, receipt.AgentID, eventID, receipt.AgentID, receipt.Status)
 	if err != nil {
 		return false, err
 	}
@@ -215,7 +216,7 @@ func (store *Store) SaveReceipt(ctx context.Context, eventID string, receipt Rec
 	}
 	if count == 0 {
 		var targetExists bool
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM event_targets WHERE event_id=? AND agent_id=?)`, eventID, receipt.AgentID).Scan(&targetExists); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM event_targets WHERE tenant_id=? AND event_id=? AND agent_id=?)`, tenant, eventID, receipt.AgentID).Scan(&targetExists); err != nil {
 			return false, err
 		}
 		if !targetExists {
@@ -312,7 +313,7 @@ func validateReceipt(eventID string, receipt Receipt) error {
 }
 
 // Event returns targets and receipts for one persisted operation.
-func (store *Store) Event(ctx context.Context, eventID string) (EventState, error) {
+func (store *Store) Event(ctx context.Context, tenant, eventID string) (EventState, error) {
 	var state EventState
 	tx, err := store.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
@@ -320,7 +321,7 @@ func (store *Store) Event(ctx context.Context, eventID string) (EventState, erro
 	}
 	defer tx.Rollback()
 	var created, updated string
-	err = tx.QueryRowContext(ctx, `SELECT event_id,created_at,updated_at FROM command_events WHERE event_id=?`, eventID).Scan(&state.EventID, &created, &updated)
+	err = tx.QueryRowContext(ctx, `SELECT event_id,created_at,updated_at FROM command_events WHERE tenant_id=? AND event_id=?`, tenant, eventID).Scan(&state.EventID, &created, &updated)
 	if err != nil {
 		return state, mapSQLError(err)
 	}
@@ -334,7 +335,7 @@ func (store *Store) Event(ctx context.Context, eventID string) (EventState, erro
 	if err != nil {
 		return state, err
 	}
-	state.Deliveries, err = readDeliveries(tx.QueryContext(ctx, selectDeliveries, eventID))
+	state.Deliveries, err = readDeliveries(tx.QueryContext(ctx, selectDeliveries, tenant, eventID))
 	if err != nil {
 		return state, err
 	}

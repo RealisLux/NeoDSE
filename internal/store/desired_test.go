@@ -25,21 +25,21 @@ func TestUpdateDesiredStatesPersistsCompleteTypedState(t *testing.T) {
 		Mode: instruction.ContentPlaylist, URLs: []string{"https://example.test/display"},
 		ProxyAllow: []string{"https://example.test/assets/"}, StartAt: now.Unix(),
 	}
-	records, err := store.UpdateDesiredStates(ctx, "event-state", "test", []string{"display-01"}, DesiredChange{Content: &content}, now)
+	records, err := store.UpdateDesiredStates(ctx, testTenant, "event-state", "test", []string{"display-01"}, DesiredChange{Content: &content}, now)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(records) != 1 || records[0].Revision != 2 {
 		t.Fatalf("updated records = %#v", records)
 	}
-	restored, err := store.DesiredState(ctx, "display-01")
+	restored, err := store.DesiredState(ctx, testTenant, "display-01")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if restored.State.Content.URLs[0] != content.URLs[0] || restored.State.Content.ProxyAllow[0] != content.ProxyAllow[0] {
 		t.Fatalf("normalized content was not restored: %#v", restored.State.Content)
 	}
-	allowed, err := store.ProxyAllowed(ctx, "display-01", "https://example.test:443")
+	allowed, err := store.ProxyAllowed(ctx, testTenant, "display-01", "https://example.test:443")
 	if err != nil || !allowed {
 		t.Fatalf("derived proxy target allowed=%t error=%v", allowed, err)
 	}
@@ -50,18 +50,18 @@ func TestDesiredStateUpdateRollsBackAllTargets(t *testing.T) {
 	store := openTestStore(t)
 	putTestAgent(t, store, "display-01")
 	content := instruction.ContentState{Mode: instruction.ContentPlaylist, URLs: []string{"https://example.test"}}
-	_, err := store.UpdateDesiredStates(context.Background(), "event-rollback", "test", []string{"display-01", "missing"}, DesiredChange{Content: &content}, time.Now())
+	_, err := store.UpdateDesiredStates(context.Background(), testTenant, "event-rollback", "test", []string{"display-01", "missing"}, DesiredChange{Content: &content}, time.Now())
 	if !errors.Is(err, ErrNotFound) {
 		t.Fatalf("multi-target error = %v, want not found", err)
 	}
-	restored, loadErr := store.DesiredState(context.Background(), "display-01")
+	restored, loadErr := store.DesiredState(context.Background(), testTenant, "display-01")
 	if loadErr != nil {
 		t.Fatal(loadErr)
 	}
 	if restored.Revision != 1 || restored.State.Content.Mode != instruction.ContentDefault {
 		t.Fatalf("partial state escaped rollback: %#v", restored)
 	}
-	if _, eventErr := store.Event(context.Background(), "event-rollback"); !errors.Is(eventErr, ErrNotFound) {
+	if _, eventErr := store.Event(context.Background(), testTenant, "event-rollback"); !errors.Is(eventErr, ErrNotFound) {
 		t.Fatalf("rolled-back event error = %v, want not found", eventErr)
 	}
 }
@@ -69,11 +69,11 @@ func TestDesiredStateUpdateRollsBackAllTargets(t *testing.T) {
 // TestDesiredStateUpdateRejectsNoTargets verifies an update cannot create an event without an owner.
 func TestDesiredStateUpdateRejectsNoTargets(t *testing.T) {
 	store := openTestStore(t)
-	_, err := store.UpdateDesiredStates(context.Background(), "event-no-targets", "test", nil, DesiredChange{}, time.Now())
+	_, err := store.UpdateDesiredStates(context.Background(), testTenant, "event-no-targets", "test", nil, DesiredChange{}, time.Now())
 	if !errors.Is(err, ErrInvalidState) {
 		t.Fatalf("empty targets error = %v, want invalid state", err)
 	}
-	if _, eventErr := store.Event(context.Background(), "event-no-targets"); !errors.Is(eventErr, ErrNotFound) {
+	if _, eventErr := store.Event(context.Background(), testTenant, "event-no-targets"); !errors.Is(eventErr, ErrNotFound) {
 		t.Fatalf("unwritten event error = %v, want not found", eventErr)
 	}
 }
@@ -84,16 +84,16 @@ func TestDesiredStateUpdateRejectsDuplicateEventsAndUnknownTargets(t *testing.T)
 	putTestAgent(t, store, "display-01")
 	ctx := context.Background()
 	now := time.Now().UTC()
-	if _, err := store.UpdateDesiredStates(ctx, "event-unique", "test", []string{"display-01"}, DesiredChange{}, now); err != nil {
+	if _, err := store.UpdateDesiredStates(ctx, testTenant, "event-unique", "test", []string{"display-01"}, DesiredChange{}, now); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.UpdateDesiredStates(ctx, "event-unique", "test", []string{"display-01"}, DesiredChange{}, now); err == nil {
+	if _, err := store.UpdateDesiredStates(ctx, testTenant, "event-unique", "test", []string{"display-01"}, DesiredChange{}, now); err == nil {
 		t.Fatal("duplicate event was accepted")
 	}
-	if _, err := store.UpdateDesiredStates(ctx, "event-missing-target", "test", []string{"missing"}, DesiredChange{}, now); !errors.Is(err, ErrNotFound) {
+	if _, err := store.UpdateDesiredStates(ctx, testTenant, "event-missing-target", "test", []string{"missing"}, DesiredChange{}, now); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("unknown target error = %v, want not found", err)
 	}
-	if _, err := store.Event(ctx, "event-missing-target"); !errors.Is(err, ErrNotFound) {
+	if _, err := store.Event(ctx, testTenant, "event-missing-target"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("partial event error = %v, want not found", err)
 	}
 }
@@ -103,7 +103,7 @@ func TestPlaylistTimingRequiresAuthoritativePlaylist(t *testing.T) {
 	store := openTestStore(t)
 	putTestAgent(t, store, "display-01")
 	startAt := time.Now().Unix()
-	_, err := store.UpdateDesiredStates(context.Background(), "event-sync", "test", []string{"display-01"}, DesiredChange{StartAt: &startAt}, time.Now())
+	_, err := store.UpdateDesiredStates(context.Background(), testTenant, "event-sync", "test", []string{"display-01"}, DesiredChange{StartAt: &startAt}, time.Now())
 	if !errors.Is(err, ErrConflict) {
 		t.Fatalf("default-state sync error = %v, want conflict", err)
 	}
@@ -114,14 +114,14 @@ func TestDesiredStateRejectsInvalidChangeAndCorruptTimestamp(t *testing.T) {
 	store := openTestStore(t)
 	putTestAgent(t, store, "display-01")
 	invalid := instruction.ContentState{Mode: instruction.ContentDefault, URLs: []string{"https://example.test"}}
-	_, err := store.UpdateDesiredStates(context.Background(), "event-invalid", "test", []string{"display-01"}, DesiredChange{Content: &invalid}, time.Now())
+	_, err := store.UpdateDesiredStates(context.Background(), testTenant, "event-invalid", "test", []string{"display-01"}, DesiredChange{Content: &invalid}, time.Now())
 	if !errors.Is(err, ErrInvalidState) {
 		t.Fatalf("invalid desired change error=%v", err)
 	}
 	if _, err := store.db.Exec(`UPDATE desired_states SET updated_at='not-a-time' WHERE agent_id='display-01'`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.DesiredState(context.Background(), "display-01"); err == nil {
+	if _, err := store.DesiredState(context.Background(), testTenant, "display-01"); err == nil {
 		t.Fatal("corrupt desired-state timestamp was accepted")
 	}
 }
@@ -137,7 +137,7 @@ func TestDesiredStateReadsOneSnapshot(t *testing.T) {
 		for i := 1; i <= 200; i++ {
 			origin := fmt.Sprintf("https://revision-%d.example.test", i)
 			content := instruction.ContentState{Mode: instruction.ContentPlaylist, URLs: []string{origin, origin + "/b"}, ProxyAllow: []string{origin}, Interval: instruction.MinPlaylistInterval + i}
-			if _, err := store.UpdateDesiredStates(ctx, fmt.Sprintf("event-%d", i), "test", []string{"display-01"}, DesiredChange{Content: &content}, time.Now()); err != nil {
+			if _, err := store.UpdateDesiredStates(ctx, testTenant, fmt.Sprintf("event-%d", i), "test", []string{"display-01"}, DesiredChange{Content: &content}, time.Now()); err != nil {
 				done <- err
 				return
 			}
@@ -151,7 +151,7 @@ func TestDesiredStateReadsOneSnapshot(t *testing.T) {
 		}
 	}()
 	for range 200 {
-		record, err := store.DesiredState(ctx, "display-01")
+		record, err := store.DesiredState(ctx, testTenant, "display-01")
 		if err != nil {
 			t.Fatal(err)
 		}

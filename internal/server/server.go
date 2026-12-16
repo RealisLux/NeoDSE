@@ -73,6 +73,7 @@ func boundedStoreContext() (context.Context, context.CancelFunc) {
 
 // agentSession tracks one authenticated agent transport session.
 type agentSession struct {
+	tenantID     string
 	sendMu       sync.Mutex // serializes outbound frames and nextSend
 	receiveMu    sync.Mutex // serializes inbound effects and lastReceived
 	id           string

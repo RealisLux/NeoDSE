@@ -52,7 +52,7 @@ func TestReceiptFrameRejectionReasons(t *testing.T) {
 			s := testServerWithAgents(t, Config{}, "display")
 			session := s.sessions["display"]
 			now := time.Now().UTC()
-			if _, err := s.store.CreateStateEvent(context.Background(), "private-event", "test", "display", now); err != nil {
+			if _, err := s.store.CreateStateEvent(context.Background(), testTenant, "private-event", "test", "display", now); err != nil {
 				t.Fatal(err)
 			}
 			message := protocol.Receipt{Protocol: protocol.Version, AgentID: "display", SessionID: session.id,
@@ -85,7 +85,7 @@ func TestReceiptFrameRejectionReasons(t *testing.T) {
 			if session.lastReceived != 0 || s.sessionFor("display") != nil {
 				t.Fatal("rejected receipt advanced sequence or retained authority")
 			}
-			event, err := s.store.Event(context.Background(), "private-event")
+			event, err := s.store.Event(context.Background(), testTenant, "private-event")
 			if err != nil || len(event.Receipts) != 0 {
 				t.Fatalf("rejected receipt changed history: receipts=%d error=%v", len(event.Receipts), err)
 			}
@@ -105,10 +105,10 @@ func TestRepeatedAuthenticatedReceiptStateDoesNotGrowHistory(t *testing.T) {
 			status := "accepted"
 			if operation == "restart" {
 				status = "completed"
-				if _, err := s.store.CreateCommand(context.Background(), "evt-repeat", "test", []string{agentID}, instruction.NewCommand(instruction.RestartCommand{}), now, now.Add(time.Minute)); err != nil {
+				if _, err := s.store.CreateCommand(context.Background(), testTenant, "evt-repeat", "test", []string{agentID}, instruction.NewCommand(instruction.RestartCommand{}), now, now.Add(time.Minute)); err != nil {
 					t.Fatal(err)
 				}
-			} else if _, err := s.store.CreateStateEvent(context.Background(), "evt-repeat", "test", agentID, now); err != nil {
+			} else if _, err := s.store.CreateStateEvent(context.Background(), testTenant, "evt-repeat", "test", agentID, now); err != nil {
 				t.Fatal(err)
 			}
 			reconciliations := 0
@@ -128,7 +128,7 @@ func TestRepeatedAuthenticatedReceiptStateDoesNotGrowHistory(t *testing.T) {
 					t.Fatalf("idempotent receipt at sequence %d revoked the agent: %v", sequence, err)
 				}
 			}
-			event, err := s.store.Event(context.Background(), "evt-repeat")
+			event, err := s.store.Event(context.Background(), testTenant, "evt-repeat")
 			if err != nil || len(event.Receipts) != 1 || event.Deliveries[0].Status != status || session.lastReceived != 128 {
 				t.Fatalf("unbounded receipt history: rows=%d sequence=%d error=%v", len(event.Receipts), session.lastReceived, err)
 			}
@@ -165,7 +165,7 @@ func TestStatusRequiresSessionSignature(t *testing.T) {
 			t.Fatalf("accepted status signature %q; sequence = %d", signature, session.lastReceived)
 		}
 	}
-	if statuses, err := s.store.AgentStatuses(context.Background()); err != nil || len(statuses) != 1 || statuses[0].Hostname != "" {
+	if statuses, err := s.store.AgentStatuses(context.Background(), testTenant); err != nil || len(statuses) != 1 || statuses[0].Hostname != "" {
 		t.Fatalf("rejected status was stored: %#v error=%v", statuses, err)
 	}
 	status.Signature, err = protocol.SignStatus(status, session.keys[keyderivation.TransportStatus])
@@ -197,12 +197,12 @@ func TestAuthenticatedInboundMessagesPersistBeforeSequenceAdvances(t *testing.T)
 	if s.handleStatus(agentID, mustJSON(t, status)) {
 		t.Fatal("replayed status was accepted")
 	}
-	statuses, err := s.store.AgentStatuses(context.Background())
+	statuses, err := s.store.AgentStatuses(context.Background(), testTenant)
 	if err != nil || len(statuses) != 1 || statuses[0].Hostname != status.Hostname {
 		t.Fatalf("stored statuses=%#v error=%v", statuses, err)
 	}
 
-	if _, err := s.store.CreateCommand(context.Background(), "evt-receipt", "test", []string{agentID}, instruction.NewCommand(instruction.RestartCommand{}), now, now.Add(time.Minute)); err != nil {
+	if _, err := s.store.CreateCommand(context.Background(), testTenant, "evt-receipt", "test", []string{agentID}, instruction.NewCommand(instruction.RestartCommand{}), now, now.Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	var reconciliation []protocol.Frame
@@ -228,7 +228,7 @@ func TestAuthenticatedInboundMessagesPersistBeforeSequenceAdvances(t *testing.T)
 	if err := s.handleReceipt(agentID, mustJSON(t, receipt)); err == nil {
 		t.Fatal("replayed receipt was accepted")
 	}
-	event, err := s.store.Event(context.Background(), receipt.EventID)
+	event, err := s.store.Event(context.Background(), testTenant, receipt.EventID)
 	if err != nil || len(event.Receipts) != 1 {
 		t.Fatalf("stored event=%#v error=%v", event, err)
 	}

@@ -43,7 +43,7 @@ func TestDueTransitionsSkipsDaylightGap(t *testing.T) {
 	time.Local = location
 	t.Cleanup(func() { time.Local = original })
 	now := time.Date(2026, time.March, 29, 3, 31, 0, 0, location)
-	job := store.Schedule{ID: "display", Days: []string{"sunday"}, PowerOn: "02:30", PowerOff: "03:30", Enabled: true}
+	job := store.Schedule{TenantID: testTenant, ID: "display", Days: []string{"sunday"}, PowerOn: "02:30", PowerOff: "03:30", Enabled: true}
 	transitions := dueTransitions(job, now)
 	if len(transitions) != 1 || transitions[0].kind != "off" || transitions[0].occurrence != "2026-03-29T03:30-off" {
 		t.Fatalf("gap should be skipped and valid neighboring time retained: %#v", transitions)

@@ -1,4 +1,4 @@
-// File purpose: Verifies screen-border dispatch, input validation, role and agent scope checks.
+// File purpose: Verifies screen-border dispatch, input validation, tenant role and ownership checks.
 // Copyright (c) 2026 RealisLux
 // SPDX-License-Identifier: MIT
 // Project: https://github.com/RealisLux/NeoDSE
@@ -6,7 +6,6 @@
 package server
 
 import (
-	"context"
 	"errors"
 	"io"
 	"net/http"
@@ -19,7 +18,7 @@ import (
 )
 
 func TestBorderRoutes(t *testing.T) {
-	s := testServerWithAgents(t, Config{}, "display-01", "display-02")
+	s := testServerWithAgents(t, Config{}, "display-01")
 	handler, admin := testAPI(t, s)
 	var delivered []instruction.Command
 	s.sendOverride = func(agentID string, frame protocol.Frame) error {
@@ -33,15 +32,11 @@ func TestBorderRoutes(t *testing.T) {
 		delivered = append(delivered, command.Command)
 		return nil
 	}
-	_, operator, err := s.createServiceAccount(context.Background(), serviceAccountInput{
-		Name: "alerts", Roles: []Role{RoleAlertOperator}, Agents: []string{"display-01"},
-	}, false)
+	_, operator, err := testOperator(t, s, "alerts", RoleAlertOperator)
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, viewer, err := s.createServiceAccount(context.Background(), serviceAccountInput{
-		Name: "viewer", Roles: []Role{RoleViewer}, AllAgents: true,
-	}, false)
+	_, viewer, err := testOperator(t, s, "viewer", RoleViewer)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,13 +54,13 @@ func TestBorderRoutes(t *testing.T) {
 		{http.MethodPost, "display-01", `{"severity":"info","duration_seconds":10,"color":"red"}`, admin, 400, nil},
 		{http.MethodPost, "display-01", `{"severity":"info","duration_seconds":1.5}`, admin, 400, nil},
 		{http.MethodPost, "display-01", `{"severity":"info","duration_seconds":10}`, viewer, 403, nil},
-		{http.MethodPost, "display-02", `{"severity":"info","duration_seconds":10}`, operator, 403, nil},
+		{http.MethodPost, "display-02", `{"severity":"info","duration_seconds":10}`, operator, 404, nil},
 		{http.MethodPost, "display-01", `{"severity":"info","duration_seconds":10}`, "", 401, nil},
 		{http.MethodDelete, "display-01", "", admin, 405, nil},
 		{http.MethodDelete, "broadcast", "", admin, 405, nil},
 	} {
 		before := len(delivered)
-		request := httptest.NewRequest(test.method, "/api/v1/agents/"+test.target+"/border", strings.NewReader(test.body))
+		request := httptest.NewRequest(test.method, testBase+"/agents/"+test.target+"/border", strings.NewReader(test.body))
 		request.Header.Set("Authorization", "Bearer "+test.token)
 		request.Header.Set("Content-Type", "application/json")
 		response := httptest.NewRecorder()
@@ -83,7 +78,7 @@ func TestBorderRoutes(t *testing.T) {
 	}
 	// An attempted send failure is recorded as uncertain rather than retried.
 	s.sendOverride = func(string, protocol.Frame) error { return errors.New("fixture transport failure") }
-	request := httptest.NewRequest(http.MethodPost, "/api/v1/agents/display-01/border", strings.NewReader(`{"severity":"warning","duration_seconds":30}`))
+	request := httptest.NewRequest(http.MethodPost, testBase+"/agents/display-01/border", strings.NewReader(`{"severity":"warning","duration_seconds":30}`))
 	request.Header.Set("Authorization", "Bearer "+operator)
 	request.Header.Set("Content-Type", "application/json")
 	response := httptest.NewRecorder()

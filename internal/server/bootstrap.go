@@ -371,7 +371,7 @@ func initializeBootstrapAuthority(ctx context.Context, options bootstrapOptions,
 	}
 	controller := newServer(serverConfig, "bootstrap")
 	controller.store = database
-	_, token, err := controller.createServiceAccount(ctx, serviceAccountInput{Name: options.adminName, Roles: []Role{RoleAdministrator}, AllAgents: true}, true)
+	_, token, err := controller.createServiceAccount(ctx, serviceAccountInput{Name: options.adminName, Administrator: true}, true)
 	closeProvisioningDatabase(controller)
 	if err != nil {
 		for _, path := range []string{databasePath, databasePath + "-wal", databasePath + "-shm", databasePath + "-journal"} {

@@ -81,7 +81,7 @@ func (s *Server) handleStatus(agentID string, payload []byte) bool {
 	}
 	storeContext, cancel := boundedStoreContext()
 	defer cancel()
-	if err := s.store.SaveStatus(storeContext, message, time.Now().UTC()); err != nil {
+	if err := s.store.SaveStatus(storeContext, session.tenantID, message, time.Now().UTC()); err != nil {
 		s.resetAgentConnection(agentID, session)
 		return false
 	}
@@ -112,7 +112,7 @@ func (s *Server) handleReceipt(agentID string, payload []byte) error {
 	if err := checkSignedTimestamp("receipt", receipt.Timestamp, err == nil && protocol.Verify(receipt.Signature, expected)); err != nil {
 		return err
 	}
-	recorded, err := s.recordCommandReceipt(receipt)
+	recorded, err := s.recordCommandReceipt(session.tenantID, receipt)
 	if err != nil {
 		s.resetAgentConnection(agentID, session)
 		// Store errors can contain agent-controlled fields. Log only the cause
@@ -151,7 +151,7 @@ func validReceiptStatus(value string) bool {
 }
 
 // recordCommandReceipt commits an authenticated receipt through the store.
-func (s *Server) recordCommandReceipt(receipt protocol.Receipt) (bool, error) {
+func (s *Server) recordCommandReceipt(tenant string, receipt protocol.Receipt) (bool, error) {
 	if s.store == nil {
 		return false, store.ErrUnavailable
 	}
@@ -162,5 +162,5 @@ func (s *Server) recordCommandReceipt(receipt protocol.Receipt) (bool, error) {
 	value := store.Receipt{AgentID: receipt.AgentID, Status: receipt.Status, Operation: receipt.Operation, Error: receipt.Error, Details: receipt.Details, Value: receipt.Value, Timestamp: reportedAt}
 	storeContext, cancel := boundedStoreContext()
 	defer cancel()
-	return s.store.SaveReceipt(storeContext, receipt.EventID, value)
+	return s.store.SaveReceipt(storeContext, tenant, receipt.EventID, value)
 }

@@ -1,4 +1,4 @@
-// File purpose: Verifies account token handling, scope replacement, authentication, and transaction rollback.
+// File purpose: Verifies account token handling, membership replacement, authentication, and transaction rollback.
 // Copyright (c) 2026 RealisLux
 // SPDX-License-Identifier: MIT
 // Project: https://github.com/RealisLux/NeoDSE
@@ -15,13 +15,13 @@ import (
 )
 
 // TestAccountProjectionFailuresRollbackMutations injects decoding failures at the
-// durable boundary so a failed response cannot consume bootstrap or replace scopes.
+// durable boundary so a failed response cannot consume bootstrap or replace account metadata.
 func TestAccountProjectionFailuresRollbackMutations(t *testing.T) {
 	for _, operation := range []string{"create", "replace"} {
 		t.Run(operation, func(t *testing.T) {
 			store := openTestStore(t)
 			ctx := context.Background()
-			input := AccountInput{Name: "administrator", Roles: []string{"administrator"}, AllAgents: true}
+			input := AccountInput{Name: "administrator", Administrator: true}
 			now := time.Now().UTC()
 			var previous Account
 			var token string
@@ -47,13 +47,13 @@ func TestAccountProjectionFailuresRollbackMutations(t *testing.T) {
 					t.Fatalf("failed bootstrap consumed the empty database: count=%d error=%v", count, err)
 				}
 			} else {
-				input.Name, input.Roles = "replacement", []string{"viewer"}
+				input.Name, input.Administrator = "replacement", false
 				if _, err := store.ReplaceAccount(ctx, previous.ID, input, now.Add(time.Minute)); err == nil {
 					t.Fatal("invalid replacement projection succeeded")
 				}
 				restored, err := store.Account(ctx, previous.ID)
 				if err != nil || !reflect.DeepEqual(restored, previous) {
-					t.Fatalf("failed replacement changed account or scopes: %#v error=%v", restored, err)
+					t.Fatalf("failed replacement changed account metadata: %#v error=%v", restored, err)
 				}
 			}
 			if _, err := store.db.ExecContext(ctx, `DROP TRIGGER invalid_projection`); err != nil {
@@ -79,17 +79,17 @@ func TestAccountAuthenticationAndRotation(t *testing.T) {
 	putTestAgent(t, store, "display-01")
 	ctx := context.Background()
 	now := time.Date(2026, 8, 28, 15, 0, 0, 0, time.UTC)
-	input := AccountInput{Name: "operator", Roles: []string{"viewer"}, Agents: []string{"display-01"}}
+	input := AccountInput{Name: "operator"}
 	account, token, err := store.CreateAccount(ctx, input, true, now)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := store.CreateAccount(ctx, AccountInput{Name: "second", Roles: []string{"viewer"}, AllAgents: true}, true, now); !errors.Is(err, ErrConflict) {
+	if _, _, err := store.CreateAccount(ctx, AccountInput{Name: "second"}, true, now); !errors.Is(err, ErrConflict) {
 		t.Fatalf("second bootstrap account error=%v", err)
 	}
 	parts := strings.Split(token, "_")
 	authentication, err := store.AuthenticateAccount(ctx, parts[1], token, now)
-	if err != nil || authentication.AccountID != account.ID || len(authentication.Agents) != 1 {
+	if err != nil || authentication.AccountID != account.ID || authentication.Administrator {
 		t.Fatalf("AuthenticateAccount() auth=%#v error=%v", authentication, err)
 	}
 	if _, err := store.AuthenticateAccount(ctx, parts[1], token+"00", now); !errors.Is(err, ErrNotFound) {
@@ -121,7 +121,7 @@ func TestRestoreAdministratorRecoversLockedOutAuthority(t *testing.T) {
 	ctx := context.Background()
 	now := time.Date(2026, 8, 28, 15, 0, 0, 0, time.UTC)
 	expiry := now.Add(time.Minute)
-	original, oldToken, err := store.CreateAccount(ctx, AccountInput{Name: "admin", Roles: []string{"viewer"}, Agents: []string{"display-01"}, ExpiresAt: &expiry, Disabled: true}, false, now)
+	original, oldToken, err := store.CreateAccount(ctx, AccountInput{Name: "admin", ExpiresAt: &expiry, Disabled: true}, false, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,15 +130,14 @@ func TestRestoreAdministratorRecoversLockedOutAuthority(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if restored.ID != original.ID || !reflect.DeepEqual(restored.Roles, []string{"administrator"}) || !restored.AllAgents ||
-		len(restored.Agents) != 0 || restored.Disabled || restored.ExpiresAt != nil {
+	if restored.ID != original.ID || !restored.Administrator || restored.Disabled || restored.ExpiresAt != nil {
 		t.Fatalf("restored account = %#v", restored)
 	}
 	if _, err := store.AuthenticateAccount(ctx, strings.Split(oldToken, "_")[1], oldToken, later); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("previous token error = %v, want not found", err)
 	}
 	authentication, err := store.AuthenticateAccount(ctx, strings.Split(token, "_")[1], token, later)
-	if err != nil || authentication.AccountID != original.ID || !authentication.AllAgents {
+	if err != nil || authentication.AccountID != original.ID || !authentication.Administrator {
 		t.Fatalf("restored token authentication=%#v error=%v", authentication, err)
 	}
 	created, createdToken, err := store.RestoreAdministrator(ctx, "recovery-admin", later)
@@ -150,25 +149,24 @@ func TestRestoreAdministratorRecoversLockedOutAuthority(t *testing.T) {
 	}
 }
 
-// TestReplaceAccountRollsBackInvalidScopes verifies replace account rolls back invalid scopes.
-func TestReplaceAccountRollsBackInvalidScopes(t *testing.T) {
+// TestMembershipRollback preserves existing roles when a replacement grant fails.
+func TestMembershipRollback(t *testing.T) {
 	store := openTestStore(t)
 	putTestAgent(t, store, "display-01")
 	now := time.Now().UTC()
-	account, _, err := store.CreateAccount(context.Background(), AccountInput{Name: "operator", Roles: []string{"viewer"}, Agents: []string{"display-01"}}, false, now)
+	account, _, err := store.CreateAccount(context.Background(), AccountInput{Name: "operator"}, false, now)
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = store.ReplaceAccount(context.Background(), account.ID, AccountInput{Name: "changed", Roles: []string{"viewer", "viewer"}, Agents: []string{"display-01"}}, now.Add(time.Minute))
-	if err == nil {
-		t.Fatal("duplicate scope was accepted")
-	}
-	restored, err := store.Account(context.Background(), account.ID)
-	if err != nil {
+	if err := store.ReplaceMembership(t.Context(), testTenant, account.ID, []string{"alert_operator"}); err != nil {
 		t.Fatal(err)
 	}
-	if restored.Name != "operator" || len(restored.Roles) != 1 {
-		t.Fatalf("partial account update escaped rollback: %#v", restored)
+	if err := store.ReplaceMembership(t.Context(), testTenant, account.ID, []string{"viewer", "viewer"}); !errors.Is(err, ErrConflict) {
+		t.Fatalf("duplicate grant: %v", err)
+	}
+	members, err := store.Memberships(t.Context(), testTenant)
+	if err != nil || len(members) != 1 || !reflect.DeepEqual(members[0].Roles, []string{"alert_operator"}) {
+		t.Fatalf("partial membership update: %v %v", members, err)
 	}
 }
 
@@ -178,17 +176,16 @@ func TestAccountListingReplacementExpiryAndDeletion(t *testing.T) {
 	putTestAgent(t, store, "display-01")
 	ctx := context.Background()
 	now := time.Date(9999, 12, 30, 12, 0, 0, 789, time.FixedZone("offset", 5400))
-	account, token, err := store.CreateAccount(ctx, AccountInput{Name: "viewer", Description: "initial", Roles: []string{"viewer", "alert_operator"}, AllAgents: true}, false, now)
+	account, token, err := store.CreateAccount(ctx, AccountInput{Name: "viewer", Description: "initial"}, false, now)
 	if err != nil {
 		t.Fatal(err)
 	}
 	accounts, err := store.Accounts(ctx)
-	if err != nil || len(accounts) != 1 || !reflect.DeepEqual(accounts[0], account) ||
-		!reflect.DeepEqual(account.Roles, []string{"alert_operator", "viewer"}) || account.Agents != nil {
+	if err != nil || len(accounts) != 1 || !reflect.DeepEqual(accounts[0], account) {
 		t.Fatalf("Accounts()=%#v error=%v", accounts, err)
 	}
 	expires := now.Add(time.Hour)
-	replaced, err := store.ReplaceAccount(ctx, account.ID, AccountInput{Name: "viewer", Description: "updated", Roles: []string{"viewer"}, Agents: []string{"display-01"}, ExpiresAt: &expires}, now.Add(time.Minute))
+	replaced, err := store.ReplaceAccount(ctx, account.ID, AccountInput{Name: "viewer", Description: "updated", ExpiresAt: &expires}, now.Add(time.Minute))
 	if err != nil || replaced.Description != "updated" || replaced.ExpiresAt == nil || !replaced.ExpiresAt.Equal(expires) {
 		t.Fatalf("ReplaceAccount()=%#v error=%v", replaced, err)
 	}
@@ -212,7 +209,7 @@ func TestAccountMissingOperationsReturnTypedErrors(t *testing.T) {
 	store := openTestStore(t)
 	ctx := context.Background()
 	now := time.Now().UTC()
-	input := AccountInput{Name: "missing", Roles: []string{"viewer"}, AllAgents: true}
+	input := AccountInput{Name: "missing"}
 	if _, err := store.ReplaceAccount(ctx, "missing", input, now); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("replace missing error=%v", err)
 	}
@@ -225,12 +222,12 @@ func TestAccountMissingOperationsReturnTypedErrors(t *testing.T) {
 }
 
 // TestAccountNameConflictsPreserveExistingAuthority verifies duplicate names fail
-// predictably without returning a token or changing existing account scopes.
+// predictably without returning a token or changing existing tenant assignments.
 func TestAccountNameConflictsPreserveExistingAuthority(t *testing.T) {
 	store := openTestStore(t)
 	ctx := context.Background()
 	now := time.Now().UTC()
-	input := AccountInput{Name: "operator", Roles: []string{"viewer"}, AllAgents: true}
+	input := AccountInput{Name: "operator"}
 	first, firstToken, err := store.CreateAccount(ctx, input, false, now)
 	if err != nil {
 		t.Fatal(err)
@@ -243,7 +240,7 @@ func TestAccountNameConflictsPreserveExistingAuthority(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	input.Name, input.Roles, input.Disabled = first.Name, []string{"administrator"}, true
+	input.Name, input.Administrator, input.Disabled = first.Name, true, true
 	if _, err := store.ReplaceAccount(ctx, second.ID, input, now.Add(time.Minute)); !errors.Is(err, ErrConflict) {
 		t.Fatalf("duplicate replace error=%v", err)
 	}

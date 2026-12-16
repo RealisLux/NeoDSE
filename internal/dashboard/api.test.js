@@ -22,7 +22,7 @@ test("changing target aborts pending reads and polling, preserving session reads
     });
   });
   api.setToken("session-secret");
-  const selected = await api.request("/api/v1/agents/display/state");
+  const selected = await api.request("/api/v1/tenants/demo/agents/display/state");
   const session = await api.request("/api/v1/session");
   const delay = api.delay(60000);
   const cancelled = assert.rejects(delay, { name: "AbortError" });
@@ -62,7 +62,7 @@ test("HTTP failures expose structured messages without dropping authentication",
   });
   api.setToken("secret");
   await assert.rejects(
-    api.request("/api/v1/agents/display/reboot", {
+    api.request("/api/v1/tenants/demo/agents/display/reboot", {
       method: "POST",
       body: "{}",
     }),
@@ -173,7 +173,7 @@ test("refresh cancellation does not cancel independent target requests", async (
   const previous = await api.request("/api/v1/session", {
     signal: refresh.signal,
   });
-  const selected = await api.request("/api/v1/agents/display/state");
+  const selected = await api.request("/api/v1/tenants/demo/agents/display/state");
   refresh.abort();
   assert.equal(requests[0].aborted, true);
   assert.equal(requests[1].aborted, false);
@@ -187,7 +187,7 @@ test("a late display stream response is cancelled after target selection changes
   let cancelled = false;
   const api = createAPI(() => new Promise(resolve => { complete = resolve; }));
   api.setToken("viewer");
-  const pending = api.request("/api/v1/agents/alpha/display/stream");
+  const pending = api.request("/api/v1/tenants/demo/agents/alpha/display/stream");
   const rejected = assert.rejects(pending, { name: "AbortError" });
   api.resetTarget();
   complete(new Response(new ReadableStream({ cancel() { cancelled = true; } })));

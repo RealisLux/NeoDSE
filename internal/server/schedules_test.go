@@ -32,7 +32,7 @@ func TestScheduledPowerTransitionsRespectShortIntervals(t *testing.T) {
 				server := testServerWithAgents(t, Config{}, agentID)
 				ctx := context.Background()
 				start := time.Date(2026, 8, 31, 16, 55, 0, 0, time.Local)
-				job := store.Schedule{ID: agentID, AgentID: agentID, Days: []string{"monday"}, PowerOn: "17:00", PowerOff: "17:02", Enabled: true, ReminderEnabled: reminder}
+				job := store.Schedule{TenantID: testTenant, ID: agentID, AgentID: agentID, Days: []string{"monday"}, PowerOn: "17:00", PowerOff: "17:02", Enabled: true, ReminderEnabled: reminder}
 				first, second := instruction.DisplayOn, instruction.DisplayOff
 				if order == "off-on" {
 					job.PowerOn, job.PowerOff = job.PowerOff, job.PowerOn
@@ -93,30 +93,30 @@ func TestScheduledEventsAreQueryable(t *testing.T) {
 	server := testServerWithAgents(t, Config{}, agentID, "other")
 	now := time.Date(2026, 8, 31, 18, 0, 0, 0, time.Local)
 	server.now = func() time.Time { return now }
-	job := store.Schedule{ID: agentID, AgentID: agentID, Days: []string{"monday"}, PowerOff: "18:00", Enabled: true}
+	job := store.Schedule{TenantID: testTenant, ID: agentID, AgentID: agentID, Days: []string{"monday"}, PowerOff: "18:00", Enabled: true}
 	if err := server.store.UpsertSchedule(context.Background(), job); err != nil {
 		t.Fatal(err)
 	}
 	server.sendOverride = func(string, protocol.Frame) error { return nil }
 	server.runSchedules(context.Background(), now)
 	handler, administrator := testAPI(t, server)
-	_, viewer, err := server.createServiceAccount(context.Background(), serviceAccountInput{Name: "unrelated viewer", Roles: []Role{RoleViewer}, Agents: []string{"other"}}, false)
+	_, viewer, err := server.createServiceAccount(context.Background(), serviceAccountInput{Name: "unrelated viewer", Administrator: false}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	eventID := "schedule-display-01-2026-08-31T18:00-off"
+	eventID := "schedule-" + testTenant + "-display-01-2026-08-31T18:00-off"
 	for _, test := range []struct {
 		name, identifier, token string
 		status                  int
 	}{
 		{"scheduled event", eventID, administrator, http.StatusOK},
-		{"scoped denial", eventID, viewer, http.StatusForbidden},
+		{"scoped denial", eventID, viewer, http.StatusNotFound},
 		{"missing event", "schedule-missing", administrator, http.StatusNotFound},
 		{"oversized identifier", strings.Repeat("x", 129), administrator, http.StatusNotFound},
 		{"invalid identifier", "event!invalid", administrator, http.StatusNotFound},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			request := httptest.NewRequest(http.MethodGet, "/api/v1/events/"+test.identifier, nil)
+			request := httptest.NewRequest(http.MethodGet, testBase+"/events/"+test.identifier, nil)
 			request.Header.Set("Authorization", "Bearer "+test.token)
 			response := httptest.NewRecorder()
 			handler.ServeHTTP(response, request)
@@ -139,7 +139,7 @@ func TestDueTransitionsCatchesPreviousDay(t *testing.T) {
 	time.Local = time.FixedZone("system-test", -7*60*60)
 	t.Cleanup(func() { time.Local = previous })
 	now := time.Date(2026, 9, 1, 0, 0, 30, 0, time.Local)
-	job := store.Schedule{ID: "display-01", Days: []string{"monday"}, PowerOff: "23:59", Enabled: true}
+	job := store.Schedule{TenantID: testTenant, ID: "display-01", Days: []string{"monday"}, PowerOff: "23:59", Enabled: true}
 	for _, test := range []struct {
 		name string
 		job  store.Schedule
@@ -180,6 +180,7 @@ func TestCreateScheduleReminderOverride(t *testing.T) {
 			request.Header.Set("Content-Type", "application/json")
 			response := httptest.NewRecorder()
 			request.SetPathValue("agentId", agentID)
+			request.SetPathValue("tenantId", testTenant)
 			server.createScheduleRoute(response, request)
 			if response.Code != 200 {
 				t.Fatalf("createSchedule() status=%d body=%s", response.Code, response.Body.String())
@@ -207,7 +208,7 @@ func TestDueTransitionsUsesSystemTimezone(t *testing.T) {
 	time.Local = location
 	t.Cleanup(func() { time.Local = previous })
 
-	job := store.Schedule{ID: "schedule-1", Days: []string{"sunday"}, PowerOn: "17:00", PowerOff: "18:00", Enabled: true}
+	job := store.Schedule{TenantID: testTenant, ID: "schedule-1", Days: []string{"sunday"}, PowerOn: "17:00", PowerOff: "18:00", Enabled: true}
 	now := time.Date(2026, 8, 31, 0, 0, 30, 0, time.UTC)
 	transitions := dueTransitions(job, now)
 	if len(transitions) != 1 || transitions[0].kind != "on" || transitions[0].occurrence != "2026-08-30T17:00-on" {
@@ -223,7 +224,7 @@ func TestDueTransitionsDoesNotReplayPastDayEvents(t *testing.T) {
 	time.Local = location
 	t.Cleanup(func() { time.Local = previous })
 
-	job := store.Schedule{ID: "schedule-1", Days: []string{"monday"}, PowerOn: "08:00", PowerOff: "18:00", Enabled: true}
+	job := store.Schedule{TenantID: testTenant, ID: "schedule-1", Days: []string{"monday"}, PowerOn: "08:00", PowerOff: "18:00", Enabled: true}
 	now := time.Date(2026, 9, 14, 23, 5, 27, 0, location)
 	if transitions := dueTransitions(job, now); len(transitions) != 0 {
 		t.Fatalf("dueTransitions() replayed stale transitions: %#v", transitions)
@@ -245,7 +246,7 @@ func TestDueWarningUsesFiveMinuteWindowAndCheckpoint(t *testing.T) {
 	time.Local = location
 	t.Cleanup(func() { time.Local = previous })
 
-	job := store.Schedule{ID: "schedule-1", Days: []string{"monday"}, PowerOn: "08:00", PowerOff: "18:00", Enabled: true}
+	job := store.Schedule{TenantID: testTenant, ID: "schedule-1", Days: []string{"monday"}, PowerOn: "08:00", PowerOff: "18:00", Enabled: true}
 	before := time.Date(2026, 8, 31, 17, 54, 59, 0, location)
 	if _, ok := dueWarning(job, before); ok {
 		t.Fatal("warning became due before its five-minute window")
@@ -275,7 +276,7 @@ func TestDueWarningHandlesPreviousDayLeadTime(t *testing.T) {
 	time.Local = location
 	t.Cleanup(func() { time.Local = previous })
 
-	job := store.Schedule{ID: "schedule-1", Days: []string{"monday"}, PowerOn: "08:00", PowerOff: "00:03", Enabled: true}
+	job := store.Schedule{TenantID: testTenant, ID: "schedule-1", Days: []string{"monday"}, PowerOn: "08:00", PowerOff: "00:03", Enabled: true}
 	now := time.Date(2026, 8, 30, 23, 58, 0, 0, location)
 	warning, ok := dueWarning(job, now)
 	if !ok || warning.minutes != 5 || warning.occurrence != "2026-08-31T00:03-warning-5" {
@@ -292,7 +293,7 @@ func TestScheduledWarningUpdatesEveryMinute(t *testing.T) {
 
 	const agentID = "display-01"
 	server := testServerWithAgents(t, Config{}, agentID)
-	job := store.Schedule{ID: agentID, AgentID: agentID, Days: []string{"monday"}, PowerOn: "08:00", PowerOff: "18:00", Enabled: true, ReminderEnabled: true}
+	job := store.Schedule{TenantID: testTenant, ID: agentID, AgentID: agentID, Days: []string{"monday"}, PowerOn: "08:00", PowerOff: "18:00", Enabled: true, ReminderEnabled: true}
 	if err := server.store.UpsertSchedule(context.Background(), job); err != nil {
 		t.Fatal(err)
 	}
@@ -331,12 +332,12 @@ func TestScheduledWarningCanBeDisabled(t *testing.T) {
 
 	const agentID = "display-01"
 	server := testServerWithAgents(t, Config{}, agentID)
-	job := store.Schedule{ID: agentID, AgentID: agentID, Days: []string{"monday"}, PowerOn: "08:00", PowerOff: "18:00", Enabled: true, ReminderEnabled: false}
+	job := store.Schedule{TenantID: testTenant, ID: agentID, AgentID: agentID, Days: []string{"monday"}, PowerOn: "08:00", PowerOff: "18:00", Enabled: true, ReminderEnabled: false}
 	if err := server.store.UpsertSchedule(context.Background(), job); err != nil {
 		t.Fatal(err)
 	}
 	server.runSchedules(context.Background(), time.Date(2026, 8, 31, 17, 55, 0, 0, location))
-	if _, err := server.store.Event(context.Background(), "schedule-display-01-2026-08-31T18:00-warning-5"); !errors.Is(err, store.ErrNotFound) {
+	if _, err := server.store.Event(context.Background(), testTenant, "schedule-"+testTenant+"-display-01-2026-08-31T18:00-warning-5"); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("disabled reminder created an event: %v", err)
 	}
 }
@@ -350,7 +351,7 @@ func TestScheduledWriteFailureRejectsOfflinePowerOff(t *testing.T) {
 
 	const agentID = "display-01"
 	server := testServerWithAgents(t, Config{}, agentID)
-	job := store.Schedule{ID: agentID, AgentID: agentID, Days: []string{"monday"}, PowerOn: "08:00", PowerOff: "18:00", Enabled: true, ReminderEnabled: true}
+	job := store.Schedule{TenantID: testTenant, ID: agentID, AgentID: agentID, Days: []string{"monday"}, PowerOn: "08:00", PowerOff: "18:00", Enabled: true, ReminderEnabled: true}
 	if err := server.store.UpsertSchedule(context.Background(), job); err != nil {
 		t.Fatal(err)
 	}
@@ -374,7 +375,7 @@ func TestScheduledWriteFailureRejectsOfflinePowerOff(t *testing.T) {
 	if server.sessionFor(agentID) != nil {
 		t.Fatal("failed sequence retained session")
 	}
-	event, err := server.store.Event(context.Background(), "schedule-display-01-2026-08-31T18:00-off")
+	event, err := server.store.Event(context.Background(), testTenant, "schedule-"+testTenant+"-display-01-2026-08-31T18:00-off")
 	if err != nil || len(event.Deliveries) != 1 || event.Deliveries[0].Status != "rejected" {
 		t.Fatalf("offline scheduled action: %#v %v", event, err)
 	}

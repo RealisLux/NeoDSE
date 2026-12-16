@@ -38,7 +38,7 @@ func requestIDMiddleware(next http.Handler) http.Handler {
 
 // getAgentStateRoute returns the complete SQLite-authoritative state projection.
 func (s *Server) getAgentStateRoute(w http.ResponseWriter, r *http.Request) {
-	record, err := s.store.DesiredState(r.Context(), r.PathValue("agentId"))
+	record, err := s.store.DesiredState(r.Context(), r.PathValue("tenantId"), r.PathValue("agentId"))
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			writeAPIError(w, http.StatusNotFound, "desired state not found")
@@ -137,7 +137,11 @@ func (s *Server) logAPIOutcome(r *http.Request, actorID string, status int, extr
 	if !identity.ValidAgentID(agentID) {
 		agentID = ""
 	}
-	attributes := []any{"actor_id", actorID, "operation", r.Method, "target", r.Pattern, "agent_id", agentID, "result", result, "source_address", host, "request_id", requestID, "status", status}
+	tenant := r.PathValue("tenantId")
+	if !validHexBytes(tenant, 16) {
+		tenant = ""
+	}
+	attributes := []any{"tenant_id", tenant, "actor_id", actorID, "operation", r.Method, "target", r.Pattern, "agent_id", agentID, "result", result, "source_address", host, "request_id", requestID, "status", status}
 	slog.Info("API audit", append(attributes, extra...)...)
 }
 

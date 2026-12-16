@@ -1,4 +1,4 @@
-// File purpose: Authenticates service accounts and enforces role and agent scope authorization.
+// File purpose: Authenticates service accounts and enforces tenant role authorization.
 // Copyright (c) 2026 RealisLux
 // SPDX-License-Identifier: MIT
 // Project: https://github.com/RealisLux/NeoDSE
@@ -24,12 +24,12 @@ const (
 	RoleAlertOperator  Role = "alert_operator"
 	RoleCECManager     Role = "cec_manager"
 	RoleSystemOperator Role = "system_operator"
-	RoleAdministrator  Role = "administrator"
 )
 
 type capability string
 
 const (
+	capIdentity capability = "identity"
 	capView     capability = "view"
 	capContent  capability = "content"
 	capAlert    capability = "alert"
@@ -42,13 +42,13 @@ const (
 type Principal struct {
 	ServiceAccountID string
 	Roles            map[Role]bool
-	AllAgents        bool
-	AgentIDs         map[string]bool
+	Administrator    bool
+	TenantID         string
 }
 
 // has reports whether assigned roles grant one coarse API capability.
 func (p Principal) has(c capability) bool {
-	if p.Roles[RoleAdministrator] {
+	if p.Administrator || c == capIdentity {
 		return true
 	}
 	switch c {
@@ -64,11 +64,6 @@ func (p Principal) has(c capability) bool {
 		return p.Roles[RoleSystemOperator]
 	}
 	return false
-}
-
-// allowsAgent reports whether the principal scope contains one agent.
-func (p Principal) allowsAgent(id string) bool {
-	return p.AllAgents || p.AgentIDs[id]
 }
 
 // principalFor retrieves the authenticated identity installed in request context.
@@ -90,6 +85,18 @@ func (s *Server) authMiddleware(next http.HandlerFunc) http.HandlerFunc {
 			writeAPIError(w, status, message)
 			s.logUnauthenticatedOutcome(r, status)
 			return
+		}
+		if p.TenantID != "" {
+			p, err = s.loadTenant(r, p)
+			if err != nil {
+				status, message := http.StatusNotFound, "tenant not found"
+				if !errors.Is(err, store.ErrNotFound) {
+					status, message = http.StatusServiceUnavailable, "authorization unavailable"
+				}
+				writeAPIError(w, status, message)
+				s.logAPIOutcome(r, p.ServiceAccountID, status)
+				return
+			}
 		}
 		authorized := r.WithContext(context.WithValue(r.Context(), authorizationContextKey{}, p))
 		tracked := &statusWriter{ResponseWriter: w, status: http.StatusOK}
@@ -147,25 +154,30 @@ func (s *Server) authenticateRequest(r *http.Request) (Principal, error) {
 	if err != nil {
 		return Principal{}, err
 	}
-	principal := Principal{
-		ServiceAccountID: authentication.AccountID,
-		AllAgents:        authentication.AllAgents,
-		Roles:            make(map[Role]bool, len(authentication.Roles)),
-		AgentIDs:         make(map[string]bool, len(authentication.Agents)),
-	}
-	for _, role := range authentication.Roles {
-		principal.Roles[Role(role)] = true
-	}
-	for _, agentID := range authentication.Agents {
-		principal.AgentIDs[agentID] = true
-	}
-	return principal, nil
+	p := Principal{ServiceAccountID: authentication.AccountID, Administrator: authentication.Administrator, TenantID: r.PathValue("tenantId")}
+	return p, nil
 }
 
-// requireCapability enforces both role capability and per-agent scope before a handler runs.
-func requireCapability(w http.ResponseWriter, r *http.Request, c capability, agentID string) bool {
+// loadTenant resolves permissions for exactly the tenant in the path.
+func (s *Server) loadTenant(r *http.Request, p Principal) (Principal, error) {
+	if !validHexBytes(p.TenantID, 16) {
+		return p, store.ErrNotFound
+	}
+	roles, err := s.store.TenantRoles(r.Context(), store.Authentication{AccountID: p.ServiceAccountID, Administrator: p.Administrator}, p.TenantID)
+	if err != nil {
+		return p, err
+	}
+	p.Roles = make(map[Role]bool, len(roles))
+	for _, role := range roles {
+		p.Roles[Role(role)] = true
+	}
+	return p, nil
+}
+
+// requireCapability enforces the capability for the selected tenant before a handler runs.
+func requireCapability(w http.ResponseWriter, r *http.Request, c capability) bool {
 	p, ok := principalFor(r)
-	if !ok || !p.has(c) || (agentID != "" && !p.allowsAgent(agentID)) {
+	if !ok || !p.has(c) {
 		writeAPIError(w, http.StatusForbidden, "forbidden")
 		return false
 	}

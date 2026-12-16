@@ -13,7 +13,7 @@ import re
 ROOT = Path(__file__).resolve().parent.parent
 PREFIX = "/api/v1"
 COLORS = {
-    "View": "#2563eb", "Content": "#15803d", "Alert": "#7c3aed",
+    "Identity": "#2563eb", "View": "#2563eb", "Content": "#15803d", "Alert": "#7c3aed",
     "CEC": "#c2410c", "System": "#be123c", "Accounts": "#64748b",
 }
 
@@ -83,16 +83,16 @@ def render():
     routes = registered_routes()
     seen = set()
     out = [
-        '<svg xmlns="http://www.w3.org/2000/svg" width="2400" height="1550" '
-        'viewBox="0 0 2400 1550" role="img" aria-labelledby="api-title api-desc">',
+        '<svg xmlns="http://www.w3.org/2000/svg" width="2400" height="2020" '
+        'viewBox="0 0 2400 2020" role="img" aria-labelledby="api-title api-desc">',
         '<title id="api-title">NeoDSE API routes and request flow</title>',
         '<desc id="api-desc">All control API methods grouped by capability, including '
         'screen borders, serial peripherals and supported broadcasts. The request flow '
-        'shows bearer authentication, role and agent scope checks and asynchronous results. '
+        'shows bearer authentication, tenant role and ownership checks and asynchronous results. '
         'Public process liveness is separate from authenticated readiness.</desc>',
         '<defs>' + ''.join(f'<g id="icon-{name}">{markup}</g>'
                           for name, markup in ICONS.items()) + '</defs>',
-        rect(0, 0, 2400, 1550, "#ffffff", radius=0),
+        rect(0, 0, 2400, 2020, "#ffffff", radius=0),
         text(24, 65, "NeoDSE API routes and request flow", 52, weight=700),
         text(26, 103, "Methods and role capabilities from internal/server/routes.go · Endpoint contracts: internal/swagger/openapi.yaml", 19, "#475569"),
     ]
@@ -104,7 +104,7 @@ def render():
             "SESSION AND MONITORING": "monitor", "CONTENT CONTROL": "content",
             "SCHEDULING": "calendar", "ADMINISTRATION": "accounts",
             "DEVICE AND HOST CONTROL": "gear", "ALERTS AND PERIPHERALS": "alert",
-            "BROADCAST": "broadcast",
+            "BROADCAST": "broadcast", "TENANTS": "accounts",
         }[title]
         out.extend((rect(x, y, 880, height, "#f8fafc", color),
                     icon(heading_icon, x + 20, y + 11, color),
@@ -128,38 +128,49 @@ def render():
             ))
         return y + height + 18
 
-    agent = "/agents/{agentId}"
-    broadcast = "/agents/broadcast"
+    tenant = "/tenants/{tenantId}"
+    agent = tenant + "/agents/{agentId}"
+    broadcast = tenant + "/agents/broadcast"
     account = "/service-accounts"
-    y = card(24, 130, "SESSION AND MONITORING", "Read access: any authenticated role; agent and event scope still apply", "View", [
-        ("GET", "/session", "Service-account identity and assigned roles"),
-        ("GET", "/agents", "List the agents accessible to this account"),
+    y = card(24, 130, "SESSION AND MONITORING", "Sign in to discover tenants · Each operational route requires one tenant ID", "View", [
+        ("GET", "/session", "Global account identity, administrator status and tenant roles"),
+        ("GET", tenant + "/agents", "List displays in the selected tenant"),
         ("GET", agent, "Last reported agent status and authentication state"),
         ("GET", agent + "/state", "Controller-authoritative desired content and revision"),
         ("GET", agent + "/display/status", "Last reported HDMI-CEC display status"),
         ("GET", agent + "/display/stream", "Read-only live stream; one viewer per display"),
-        ("GET", "/system/status", "Controller database readiness"),
-        ("GET", "/events/{eventId}", "Durable delivery outcomes and receipts; requires scope over every target"),
+        ("GET", tenant + "/system/status", "Controller database readiness"),
+        ("GET", tenant + "/events/{eventId}", "Durable delivery outcomes and receipts for one tenant"),
     ])
-    y = card(24, y, "CONTENT CONTROL", "Role: content_manager · Single agent within account scope", "Content", [
+    y = card(24, y, "CONTENT CONTROL", "content_manager · One display within the tenant", "Content", [
         ("PUT", agent + "/playlist", "Replace the saved playlist and authorize its web destinations"),
         ("DELETE", agent + "/playlist", "Clear the saved playlist and restore the waiting screen"),
         ("POST", agent + "/playlist/sync", "Update saved playlist timing"),
         ("POST", agent + "/playlist/reload", "Reload active pages without changing playback timing"),
         ("POST", agent + "/proxy/revoke", "Revoke content-proxy permissions"),
     ])
-    y = card(24, y, "SCHEDULING", "Read: any authenticated role · Write: administrator · Scoped to one agent", "Accounts", [
+    y = card(24, y, "SCHEDULING", "Any tenant role can read · Global administrators can edit", "Accounts", [
         ("GET", agent + "/schedules", "Read the optional weekly screen-power schedule"),
         ("POST", agent + "/schedules", "Create or replace the weekly schedule"),
         ("DELETE", agent + "/schedules", "Delete the weekly schedule"),
     ])
-    card(24, y, "ADMINISTRATION", "Role: administrator · Administrators can also use every other operation", "Accounts", [
+    y = card(24, y, "ADMINISTRATION", "Global administrators manage all service accounts", "Accounts", [
         ("GET", account, "List service accounts"),
         ("POST", account, "Create an account and issue a bearer token"),
         ("GET", account + "/{accountId}", "Read one service account"),
-        ("PUT", account + "/{accountId}", "Replace account metadata, roles and agent scope"),
+        ("PUT", account + "/{accountId}", "Replace account metadata and global administrator status"),
         ("DELETE", account + "/{accountId}", "Delete the account and revoke its token"),
         ("POST", account + "/{accountId}/rotate-token", "Replace the account's bearer token"),
+    ])
+    card(24, y, "TENANTS", "Discover accessible tenants · Global administrators manage tenants and permissions", "Accounts", [
+        ("GET", "/tenants", "List accessible tenants and caller roles"),
+        ("POST", "/tenants", "Create an empty tenant"),
+        ("GET", tenant, "Read one accessible tenant"),
+        ("PUT", tenant, "Update the tenant name and description"),
+        ("DELETE", tenant, "Delete an empty tenant"),
+        ("GET", tenant + "/members", "List tenant role assignments"),
+        ("PUT", tenant + "/members/{accountId}", "Replace tenant roles for a global account"),
+        ("DELETE", tenant + "/members/{accountId}", "Remove tenant access"),
     ])
     y = card(1496, 130, "DEVICE AND HOST CONTROL", "Roles: cec_manager for display actions · system_operator for host actions", "System", [
         ("POST", agent + "/{operation}", "restart (renderer), reboot or shutdown (Linux host)"),
@@ -172,9 +183,9 @@ def render():
         ("POST", agent + "/sound/{profile}", "Notification audio: info / warning / critical"),
         ("POST", agent + "/serial", "Structured beacon, buzzer, relay, device-info or status action"),
     ])
-    y = card(1496, y, "BROADCAST", "Same role as the matching single-agent action · Targets come from account scope", "Alert", [
-        ("PUT", broadcast + "/playlist", "Replace playlists across permitted agents"),
-        ("DELETE", broadcast + "/playlist", "Clear playlists across permitted agents"),
+    y = card(1496, y, "BROADCAST", "Same role as the matching single-agent action · One tenant per broadcast", "Alert", [
+        ("PUT", broadcast + "/playlist", "Replace playlists across tenant displays"),
+        ("DELETE", broadcast + "/playlist", "Clear playlists across tenant displays"),
         ("POST", broadcast + "/playlist/sync", "Synchronize saved playlist timing"),
         ("POST", broadcast + "/playlist/reload", "Reload active playlist pages"),
         ("POST", broadcast + "/display/{operation}", "on / off / active / mute / volup / voldown via HDMI-CEC"),
@@ -195,11 +206,11 @@ def render():
         ("HTTPS request", "Authorization: Bearer <token>"),
         ("Authenticate", "Resolve the service-account identity."),
         ("Authorize the operation", "Check the required role capability."),
-        ("Check agent scope", "Verify single-agent targets exist.", "Derive broadcast targets from scope."),
+        ("Check tenant ownership", "Verify single-agent targets exist.", "Select targets within this tenant."),
         ("Validate and dispatch", "Save desired content or queue actions."),
         ("Deliver to displays", "Transient actions need online agents.", "Saved content can wait for reconnect."),
         ("Accepted asynchronous work", "202 + event_id", "Acceptance does not confirm execution."),
-        ("Retrieve outcomes", "GET /events/{eventId}", "Check delivery state and agent receipts."),
+        ("Retrieve outcomes", "GET /tenants/{tenantId}/events/{eventId}", "Check delivery state and agent receipts."),
     ]
     step_icons = ("monitor", "document", "shield", "accounts", "gear",
                   "dispatch", "document", "results")
@@ -224,8 +235,8 @@ def render():
                 rect(932, 1314, 536, 146, "#f8fafc", "#cbd5e1"),
                 text(952, 1348, "SCOPE AND ROLES", 21, "#475569", 700),
                 text(952, 1380, "Method colors identify the required capability.", 17),
-                text(952, 1410, "Administrator grants every capability and scope.", 17),
-                text(952, 1440, "Events require access to all their target agents.", 17),
+                text(952, 1410, "Global administrators can select any tenant.", 17),
+                text(952, 1440, "All event targets belong to one tenant.", 17),
                 rect(1496, y, 880, 1460 - y, "#eff6ff"),
                 icon("document", 1516, y + 11, "#2563eb"),
                 text(1558, y + 34, "DELIVERY AND RESULTS", 23, "#2563eb", 700),
@@ -234,13 +245,13 @@ def render():
                 text(1516, y + 128, "Broadcasts report results per target; failures can differ between displays.", 17),
                 text(1516, y + 158, "A 202 response accepts work. Poll the event to inspect delivery and execution.", 17),
                 text(1516, y + 188, "Uncertain delivery may have executed; it is never automatically retried.", 17)))
-    out.append(rect(24, 1482, 2352, 48, "#eff6ff"))
+    out.append(rect(24, 1952, 2352, 48, "#eff6ff"))
     legend = [("View", "read / view"), ("Content", "content_manager"), ("CEC", "cec_manager"),
-              ("Alert", "alert_operator"), ("System", "system_operator"), ("Accounts", "administrator")]
+              ("Alert", "alert_operator"), ("System", "system_operator"), ("Accounts", "global administrator")]
     for index, (capability, label) in enumerate(legend):
         x = 66 + index * 392
-        out.extend((f'<circle cx="{x}" cy="1506" r="12" fill="{COLORS[capability]}"/>',
-                    text(x + 24, 1512, label, 19)))
+        out.extend((f'<circle cx="{x}" cy="1976" r="12" fill="{COLORS[capability]}"/>',
+                    text(x + 24, 1982, label, 19)))
     out.append('</svg>')
     (ROOT / "neodse-api-routes.svg").write_text("\n".join(out) + "\n")
     print(f"Rendered neodse-api-routes.svg: {len(seen)} authenticated methods + public /healthz.")

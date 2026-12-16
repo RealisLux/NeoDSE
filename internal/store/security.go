@@ -18,15 +18,15 @@ type Retention struct {
 const retentionBatchSize = 32
 
 // ProxyAllowed reports whether an exact canonical target is currently authorized.
-func (store *Store) ProxyAllowed(ctx context.Context, agentID, target string) (bool, error) {
+func (store *Store) ProxyAllowed(ctx context.Context, tenant, agentID, target string) (bool, error) {
 	var allowed bool
-	err := store.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM proxy_policies WHERE agent_id=? AND target=?)`, agentID, target).Scan(&allowed)
+	err := store.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM proxy_policies WHERE agent_id=? AND target=? AND EXISTS(SELECT 1 FROM agent_credentials c WHERE c.agent_id=proxy_policies.agent_id AND c.tenant_id=?))`, agentID, target, tenant).Scan(&allowed)
 	return allowed, mapSQLError(err)
 }
 
 // RevokeProxyPolicy removes every remote destination authorized for an agent.
-func (store *Store) RevokeProxyPolicy(ctx context.Context, agentID string) (bool, error) {
-	result, err := store.db.ExecContext(ctx, `DELETE FROM proxy_policies WHERE agent_id=?`, agentID)
+func (store *Store) RevokeProxyPolicy(ctx context.Context, tenant, agentID string) (bool, error) {
+	result, err := store.db.ExecContext(ctx, `DELETE FROM proxy_policies WHERE agent_id=? AND EXISTS(SELECT 1 FROM agent_credentials c WHERE c.agent_id=proxy_policies.agent_id AND c.tenant_id=?)`, agentID, tenant)
 	if err != nil {
 		return false, err
 	}

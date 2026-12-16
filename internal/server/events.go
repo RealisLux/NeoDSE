@@ -1,4 +1,4 @@
-// File purpose: Serves durable event status and resolves scoped broadcast targets.
+// File purpose: Serves durable event status within the owning tenant.
 // Copyright (c) 2026 RealisLux
 // SPDX-License-Identifier: MIT
 // Project: https://github.com/RealisLux/NeoDSE
@@ -20,14 +20,14 @@ func writeQueuedEvent(w http.ResponseWriter, eventID string) {
 	writeJSON(w, http.StatusAccepted, map[string]string{"event_id": eventID, "status": "queued"})
 }
 
-// eventStateHandler returns one event only when the principal can see every target.
+// eventStateHandler returns one event in the currently authorized tenant.
 func (s *Server) eventStateHandler(w http.ResponseWriter, r *http.Request) {
 	eventID := r.PathValue("eventId")
 	if !validEventID(eventID) {
 		writeAPIError(w, http.StatusNotFound, "event not found")
 		return
 	}
-	state, err := s.store.EventAt(r.Context(), eventID, s.now().UTC())
+	state, err := s.store.EventAt(r.Context(), r.PathValue("tenantId"), eventID, s.now().UTC())
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			writeAPIError(w, http.StatusNotFound, "event not found")
@@ -36,9 +36,8 @@ func (s *Server) eventStateHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	principal, _ := principalFor(r)
-	if len(state.Targets) == 0 || !allowsEveryAgent(principal, state.Targets) {
-		writeAPIError(w, http.StatusForbidden, "forbidden")
+	if len(state.Targets) == 0 {
+		writeAPIError(w, http.StatusNotFound, "event not found")
 		return
 	}
 	writeJSON(w, http.StatusOK, newEventStateResponse(state))
@@ -92,36 +91,4 @@ func newEventStateResponse(state store.EventState) eventStateResponse {
 		})
 	}
 	return response
-}
-
-// authorizedBroadcastTargets intersects provisioned agents with principal scope.
-func (s *Server) authorizedBroadcastTargets(r *http.Request) ([]string, error) {
-	principal, ok := principalFor(r)
-	if !ok {
-		return nil, errors.New("principal unavailable")
-	}
-	available, err := s.store.AgentIDs(r.Context())
-	if err != nil {
-		return nil, err
-	}
-	if principal.AllAgents {
-		return available, nil
-	}
-	targets := make([]string, 0, len(principal.AgentIDs))
-	for _, identifier := range available {
-		if principal.AgentIDs[identifier] {
-			targets = append(targets, identifier)
-		}
-	}
-	return targets, nil
-}
-
-// allowsEveryAgent reports whether a principal may observe all event targets.
-func allowsEveryAgent(principal Principal, targets []string) bool {
-	for _, identifier := range targets {
-		if !principal.allowsAgent(identifier) {
-			return false
-		}
-	}
-	return true
 }

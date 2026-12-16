@@ -26,9 +26,9 @@ func TestCommittedBroadcastFinishesAfterRequestCancellation(t *testing.T) {
 	for _, operation := range []struct {
 		name, method, path, body, frameType string
 	}{
-		{"playlist", http.MethodPut, "/api/v1/agents/broadcast/playlist", `{"urls":["https://display.example/page"]}`, "desired_state"},
-		{"banner", http.MethodPost, "/api/v1/agents/broadcast/banner", `{"message":"Maintenance","severity":"info","duration_seconds":30}`, "command"},
-		{"border", http.MethodPost, "/api/v1/agents/broadcast/border", `{"severity":"warning","duration_seconds":30}`, "command"},
+		{"playlist", http.MethodPut, testBase + "/agents/broadcast/playlist", `{"urls":["https://display.example/page"]}`, "desired_state"},
+		{"banner", http.MethodPost, testBase + "/agents/broadcast/banner", `{"message":"Maintenance","severity":"info","duration_seconds":30}`, "command"},
+		{"border", http.MethodPost, testBase + "/agents/broadcast/border", `{"severity":"warning","duration_seconds":30}`, "command"},
 	} {
 		t.Run(operation.name, func(t *testing.T) {
 			s := testServerWithAgents(t, Config{}, "display-a", "display-b")
@@ -69,7 +69,7 @@ func TestCommittedBroadcastFinishesAfterRequestCancellation(t *testing.T) {
 			if err := json.Unmarshal(response.Body.Bytes(), &accepted); err != nil || accepted.EventID == "" {
 				t.Fatalf("invalid accepted event: %s error=%v", response.Body.String(), err)
 			}
-			event, err := s.store.Event(context.Background(), accepted.EventID)
+			event, err := s.store.Event(context.Background(), testTenant, accepted.EventID)
 			if err != nil || len(event.Targets) != 2 || len(event.Deliveries) != 2 {
 				t.Fatalf("committed targets=%v deliveries=%v error=%v", event.Targets, event.Deliveries, err)
 			}
@@ -78,12 +78,12 @@ func TestCommittedBroadcastFinishesAfterRequestCancellation(t *testing.T) {
 					t.Fatalf("committed target %s did not receive its event", delivery.AgentID)
 				}
 				if operation.name == "playlist" {
-					state, err := s.store.DesiredState(context.Background(), delivery.AgentID)
+					state, err := s.store.DesiredState(context.Background(), testTenant, delivery.AgentID)
 					if err != nil || len(state.State.Content.URLs) != 1 || state.State.Content.URLs[0] != "https://display.example/page" {
 						t.Fatalf("target %s lost committed playlist: %+v error=%v", delivery.AgentID, state, err)
 					}
 				} else {
-					pending, err := s.store.PendingCommands(context.Background(), delivery.AgentID, time.Now(), 128)
+					pending, err := s.store.PendingCommands(context.Background(), testTenant, delivery.AgentID, time.Now(), 128)
 					if err != nil || len(pending) != 0 || delivery.Status != "uncertain" {
 						t.Fatalf("target %s attempt outcome=%s pending=%v error=%v", delivery.AgentID, delivery.Status, pending, err)
 					}
@@ -99,7 +99,7 @@ func TestProvisioningDatabaseOpenPreservesLiveDeliveries(t *testing.T) {
 	controller := testServerWithAgents(t, Config{}, "display")
 	ctx := context.Background()
 	now := time.Now().UTC()
-	if _, err := controller.store.CreateCommand(ctx, "live-event", "test", []string{"display"}, instruction.NewCommand(instruction.RebootCommand{}), now, now.Add(time.Minute)); err != nil {
+	if _, err := controller.store.CreateCommand(ctx, testTenant, "live-event", "test", []string{"display"}, instruction.NewCommand(instruction.RebootCommand{}), now, now.Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	maintenance := newServer(controller.config, "provisioning")
@@ -107,11 +107,11 @@ func TestProvisioningDatabaseOpenPreservesLiveDeliveries(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer maintenance.store.Close()
-	event, err := controller.store.Event(ctx, "live-event")
+	event, err := controller.store.Event(ctx, testTenant, "live-event")
 	if err != nil || len(event.Deliveries) != 1 || event.Deliveries[0].Status != "queued" {
 		t.Fatalf("maintenance open changed live delivery: %+v, %v", event.Deliveries, err)
 	}
-	if claimed, err := controller.store.ClaimDelivery(ctx, "live-event", "display", now); err != nil || !claimed {
+	if claimed, err := controller.store.ClaimDelivery(ctx, testTenant, "live-event", "display", now); err != nil || !claimed {
 		t.Fatalf("live delivery no longer claimable: %v", err)
 	}
 }
@@ -129,14 +129,14 @@ func TestOfflineAPIOutcomes(t *testing.T) {
 		sent++
 		return nil
 	}
-	request := httptest.NewRequest(http.MethodPost, "/api/v1/agents/offline/reboot", nil)
+	request := httptest.NewRequest(http.MethodPost, testBase+"/agents/offline/reboot", nil)
 	request.Header.Set("Authorization", "Bearer "+token)
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
 	if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), `"code":"agent_offline"`) {
 		t.Fatalf("offline response %d %s", response.Code, response.Body.String())
 	}
-	request = httptest.NewRequest(http.MethodPost, "/api/v1/agents/offline/banner",
+	request = httptest.NewRequest(http.MethodPost, testBase+"/agents/offline/banner",
 		strings.NewReader(`{"message":"Maintenance","severity":"info","duration_seconds":30}`))
 	request.Header.Set("Authorization", "Bearer "+token)
 	request.Header.Set("Content-Type", "application/json")
@@ -145,7 +145,7 @@ func TestOfflineAPIOutcomes(t *testing.T) {
 	if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), `"code":"agent_offline"`) {
 		t.Fatalf("offline banner response %d %s", response.Code, response.Body.String())
 	}
-	request = httptest.NewRequest(http.MethodPost, "/api/v1/agents/broadcast/reboot", nil)
+	request = httptest.NewRequest(http.MethodPost, testBase+"/agents/broadcast/reboot", nil)
 	request.Header.Set("Authorization", "Bearer "+token)
 	response = httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
@@ -158,7 +158,7 @@ func TestOfflineAPIOutcomes(t *testing.T) {
 	if err := json.Unmarshal(response.Body.Bytes(), &accepted); err != nil {
 		t.Fatal(err)
 	}
-	event, err := s.store.Event(context.Background(), accepted.EventID)
+	event, err := s.store.Event(context.Background(), testTenant, accepted.EventID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -172,18 +172,18 @@ func TestDeliveryIsConsumedBeforeWrite(t *testing.T) {
 	s := testServerWithAgents(t, Config{}, "display")
 	ctx := context.Background()
 	now := time.Now().UTC()
-	records, err := s.store.CreateCommand(ctx, "event", "test", []string{"display"}, instruction.NewCommand(instruction.RebootCommand{}), now, now.Add(time.Minute))
+	records, err := s.store.CreateCommand(ctx, testTenant, "event", "test", []string{"display"}, instruction.NewCommand(instruction.RebootCommand{}), now, now.Add(time.Minute))
 	if err != nil {
 		t.Fatal(err)
 	}
 	calls := 0
 	s.sendOverride = func(_ string, _ protocol.Frame) error {
 		calls++
-		pending, err := s.store.PendingCommands(ctx, "display", now, 128)
+		pending, err := s.store.PendingCommands(ctx, testTenant, "display", now, 128)
 		if err != nil || len(pending) != 0 {
 			t.Fatalf("write before commit: %#v %v", pending, err)
 		}
-		event, err := s.store.Event(ctx, "event")
+		event, err := s.store.Event(ctx, testTenant, "event")
 		if err != nil || event.Deliveries[0].Status != "uncertain" {
 			t.Fatalf("write outcome: %#v %v", event, err)
 		}
@@ -191,7 +191,7 @@ func TestDeliveryIsConsumedBeforeWrite(t *testing.T) {
 	}
 	s.deliverCommand(records[0])
 	s.deliverCommand(records[0])
-	s.rejectPendingDeliveries("display")
+	s.rejectPendingDeliveries(testTenant, "display")
 	if calls != 1 {
 		t.Fatalf("attempts: %d", calls)
 	}
@@ -204,15 +204,15 @@ func TestOfflineHardwareIsNeverReplayed(t *testing.T) {
 	delete(s.sessions, "display")
 	ctx := context.Background()
 	now := time.Now().UTC()
-	records, err := s.store.CreateCommand(ctx, "event", "test", []string{"display"}, instruction.NewCommand(instruction.SerialCommand{Command: instruction.SerialStatus}), now, now.Add(time.Minute))
+	records, err := s.store.CreateCommand(ctx, testTenant, "event", "test", []string{"display"}, instruction.NewCommand(instruction.SerialCommand{Command: instruction.SerialStatus}), now, now.Add(time.Minute))
 	if err != nil {
 		t.Fatal(err)
 	}
 	s.deliverCommand(records[0])
 	s.sessions["display"] = session
 	s.sendOverride = func(string, protocol.Frame) error { t.Fatal("offline hardware replayed"); return nil }
-	s.rejectPendingDeliveries("display")
-	event, err := s.store.Event(ctx, "event")
+	s.rejectPendingDeliveries(testTenant, "display")
+	event, err := s.store.Event(ctx, testTenant, "event")
 	if err != nil || event.Deliveries[0].Status != "rejected" {
 		t.Fatalf("rejection %#v %v", event, err)
 	}
@@ -224,12 +224,12 @@ func TestPublicationUsesNewestCommittedState(t *testing.T) {
 	ctx := context.Background()
 	now := time.Now().UTC()
 	first := instruction.ContentState{Mode: instruction.ContentPlaylist, URLs: []string{"https://one.example"}}
-	old, err := s.store.UpdateDesiredStates(ctx, "old", "test", []string{"display"}, store.DesiredChange{Content: &first}, now)
+	old, err := s.store.UpdateDesiredStates(ctx, testTenant, "old", "test", []string{"display"}, store.DesiredChange{Content: &first}, now)
 	if err != nil {
 		t.Fatal(err)
 	}
 	next := instruction.ContentState{Mode: instruction.ContentPlaylist, URLs: []string{"https://two.example"}}
-	latest, err := s.store.UpdateDesiredStates(ctx, "new", "test", []string{"display"}, store.DesiredChange{Content: &next}, now)
+	latest, err := s.store.UpdateDesiredStates(ctx, testTenant, "new", "test", []string{"display"}, store.DesiredChange{Content: &next}, now)
 	if err != nil {
 		t.Fatal(err)
 	}

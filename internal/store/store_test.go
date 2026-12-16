@@ -37,21 +37,24 @@ func TestStoppedDatabaseBackupRestoresAuthority(t *testing.T) {
 	if err := enrollTestKey(ctx, database, "display", fingerprint, false, now); err != nil {
 		t.Fatal(err)
 	}
-	account, token, err := database.CreateAccount(ctx, AccountInput{Name: "viewer", Roles: []string{"viewer"}, Agents: []string{"display"}}, false, now)
+	account, token, err := database.CreateAccount(ctx, AccountInput{Name: "viewer"}, false, now)
 	if err != nil {
 		t.Fatal(err)
 	}
 	content := instruction.ContentState{Mode: instruction.ContentPlaylist, URLs: []string{"https://display.example/"}}
-	if _, err := database.UpdateDesiredStates(ctx, "content", "test", []string{"display"}, DesiredChange{Content: &content}, now); err != nil {
+	if err := database.ReplaceMembership(ctx, testTenant, account.ID, []string{"viewer"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := database.UpsertSchedule(ctx, Schedule{AgentID: "display", Days: []string{"monday"}, PowerOn: "08:00", PowerOff: "18:00", Enabled: true}); err != nil {
+	if _, err := database.UpdateDesiredStates(ctx, testTenant, "content", "test", []string{"display"}, DesiredChange{Content: &content}, now); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := database.CreateCommand(ctx, "hardware", "test", []string{"display"}, instruction.NewCommand(instruction.RebootCommand{}), now, now.Add(time.Minute)); err != nil {
+	if err := database.UpsertSchedule(ctx, Schedule{TenantID: testTenant, AgentID: "display", Days: []string{"monday"}, PowerOn: "08:00", PowerOff: "18:00", Enabled: true}); err != nil {
 		t.Fatal(err)
 	}
-	if claimed, err := database.ClaimDelivery(ctx, "hardware", "display", now); err != nil || !claimed {
+	if _, err := database.CreateCommand(ctx, testTenant, "hardware", "test", []string{"display"}, instruction.NewCommand(instruction.RebootCommand{}), now, now.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if claimed, err := database.ClaimDelivery(ctx, testTenant, "hardware", "display", now); err != nil || !claimed {
 		t.Fatalf("claim: %t %v", claimed, err)
 	}
 	if err := database.Close(); err != nil {
@@ -71,17 +74,20 @@ func TestStoppedDatabaseBackupRestoresAuthority(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = restored.Close() })
 	auth, err := restored.AuthenticateAccount(ctx, strings.Split(token, "_")[1], token, now)
-	if err != nil || auth.AccountID != account.ID || auth.AllAgents || len(auth.Agents) != 1 || auth.Agents[0] != "display" || len(auth.Roles) != 1 || auth.Roles[0] != "viewer" {
+	if err != nil || auth.AccountID != account.ID || auth.Administrator {
 		t.Fatalf("restored scope differs: %#v %v", auth, err)
+	}
+	if roles, err := restored.TenantRoles(ctx, auth, testTenant); err != nil || len(roles) != 1 || roles[0] != "viewer" {
+		t.Fatalf("missing restored grant %v %v", roles, err)
 	}
 	if got, err := restored.AgentKey(ctx, "display"); err != nil || got != fingerprint {
 		t.Fatal("agent credential was not restored")
 	}
-	state, err := restored.DesiredState(ctx, "display")
+	state, err := restored.DesiredState(ctx, testTenant, "display")
 	if err != nil || state.State.Content.Mode != content.Mode || len(state.State.Content.URLs) != 1 || state.State.Content.URLs[0] != content.URLs[0] {
 		t.Fatalf("desired content was not restored: %#v %v", state, err)
 	}
-	if allowed, err := restored.ProxyAllowed(ctx, "display", "https://display.example:443"); err != nil || !allowed {
+	if allowed, err := restored.ProxyAllowed(ctx, testTenant, "display", "https://display.example:443"); err != nil || !allowed {
 		t.Fatal("proxy policy was not restored")
 	}
 	if jobs, err := restored.EnabledSchedules(ctx); err != nil || len(jobs) != 1 || jobs[0].AgentID != "display" {
@@ -90,10 +96,10 @@ func TestStoppedDatabaseBackupRestoresAuthority(t *testing.T) {
 	if err := restored.RecoverDeliveries(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if queued, err := restored.PendingCommands(ctx, "display", now, 128); err != nil || len(queued) != 0 {
+	if queued, err := restored.PendingCommands(ctx, testTenant, "display", now, 128); err != nil || len(queued) != 0 {
 		t.Fatalf("restore reopened an attempted hardware action: %#v %v", queued, err)
 	}
-	event, err := restored.Event(ctx, "hardware")
+	event, err := restored.Event(ctx, testTenant, "hardware")
 	if err != nil || len(event.Deliveries) != 1 || event.Deliveries[0].Status != "uncertain" {
 		t.Fatalf("restore lost uncertainty: %#v %v", event, err)
 	}
@@ -111,7 +117,7 @@ func TestAgentStateSurvivesDatabaseReopen(t *testing.T) {
 	if err := enrollTestKey(ctx, store, "display-01", strings.Repeat("ab", 32), false, now); err != nil {
 		t.Fatal(err)
 	}
-	initial, err := store.DesiredState(ctx, "display-01")
+	initial, err := store.DesiredState(ctx, testTenant, "display-01")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -127,7 +133,7 @@ func TestAgentStateSurvivesDatabaseReopen(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = reopened.Close() })
-	restored, err := reopened.DesiredState(ctx, "display-01")
+	restored, err := reopened.DesiredState(ctx, testTenant, "display-01")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -208,11 +214,11 @@ func TestAgentQueriesAndStatusProjection(t *testing.T) {
 	if err := store.Ping(ctx); err != nil {
 		t.Fatal(err)
 	}
-	identifiers, err := store.AgentIDs(ctx)
+	identifiers, err := store.AgentIDs(ctx, testTenant)
 	if err != nil || strings.Join(identifiers, ",") != "display-a,display-b" {
 		t.Fatalf("AgentIDs()=%v error=%v", identifiers, err)
 	}
-	exists, err := store.AgentExists(ctx, "display-a")
+	exists, err := store.AgentExists(ctx, testTenant, "display-a")
 	if err != nil || !exists {
 		t.Fatalf("AgentExists()=%t error=%v", exists, err)
 	}
@@ -222,29 +228,29 @@ func TestAgentQueriesAndStatusProjection(t *testing.T) {
 	}
 	now := time.Now().UTC()
 	report := protocol.Status{Protocol: protocol.Version, AgentID: "display-a", Hostname: "screen.local", Version: "1.0.0", Status: "online", StartedAt: now.Add(-time.Hour).Format(time.RFC3339), UptimeSeconds: 3600, CECEnabled: true, CECPower: "on", CECOutput: "power status: on", CECCheckedAt: now.Format(time.RFC3339Nano), Timestamp: now.Format(time.RFC3339Nano)}
-	if err := store.SaveStatus(ctx, report, now); err != nil {
+	if err := store.SaveStatus(ctx, testTenant, report, now); err != nil {
 		t.Fatal(err)
 	}
-	statuses, err := store.AgentStatuses(ctx)
+	statuses, err := store.AgentStatuses(ctx, testTenant)
 	if err != nil || len(statuses) != 2 || statuses[0].Hostname != "screen.local" || statuses[0].Status != "offline" {
 		t.Fatalf("AgentStatuses()=%#v error=%v", statuses, err)
 	}
 	for _, want := range statuses {
-		if got, err := store.AgentStatus(ctx, want.AgentID); err != nil || got != want {
+		if got, err := store.AgentStatus(ctx, testTenant, want.AgentID); err != nil || got != want {
 			t.Fatalf("agent status %s = %#v, want %#v, error %v", want.AgentID, got, want, err)
 		}
 	}
-	if _, err := store.AgentStatus(ctx, "missing"); !errors.Is(err, ErrNotFound) {
+	if _, err := store.AgentStatus(ctx, testTenant, "missing"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("missing agent status error = %v", err)
 	}
-	cec, err := store.CECStatus(ctx, "display-a")
+	cec, err := store.CECStatus(ctx, testTenant, "display-a")
 	if err != nil || !cec.CECEnabled || cec.CECPower != "on" || cec.CECOutput != "power status: on" || cec.CECCheckedAt != now.Format(time.RFC3339Nano) {
 		t.Fatalf("CECStatus()=%#v error=%v", cec, err)
 	}
 	if _, err := store.db.Exec(`UPDATE agent_status SET last_seen='' WHERE agent_id='display-a'`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.AgentStatus(ctx, "display-a"); err == nil {
+	if _, err := store.AgentStatus(ctx, testTenant, "display-a"); err == nil {
 		t.Fatal("accepted an empty timestamp on a stored agent report")
 	}
 }
@@ -269,16 +275,16 @@ func TestAgentLifecycleReturnsTypedErrors(t *testing.T) {
 	if _, err := store.AgentKey(ctx, "missing"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("missing agent fingerprint error = %v, want not found", err)
 	}
-	if err := store.RemoveAgent(ctx, "missing"); !errors.Is(err, ErrNotFound) {
+	if err := store.RemoveAgent(ctx, testTenant, "missing"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("missing agent error = %v, want not found", err)
 	}
-	if err := store.RemoveAgent(ctx, "display-01"); err != nil {
+	if err := store.RemoveAgent(ctx, testTenant, "display-01"); err != nil {
 		t.Fatal(err)
 	}
-	if exists, err := store.AgentExists(ctx, "display-01"); err != nil || exists {
+	if exists, err := store.AgentExists(ctx, testTenant, "display-01"); err != nil || exists {
 		t.Fatalf("removed agent exists=%t error=%v", exists, err)
 	}
-	if _, err := store.DesiredState(ctx, "display-01"); !errors.Is(err, ErrNotFound) {
+	if _, err := store.DesiredState(ctx, testTenant, "display-01"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("cascaded desired state error = %v, want not found", err)
 	}
 }
@@ -311,16 +317,16 @@ func TestReplacementConnectionsRetainSQLiteSecurityPragmas(t *testing.T) {
 		}
 	}
 	now := time.Now()
-	if _, err := db.CreateCommand(ctx, "replacement", "test", []string{"display-01"}, instruction.NewCommand(instruction.RestartCommand{}), now, now.Add(time.Minute)); err != nil {
+	if _, err := db.CreateCommand(ctx, testTenant, "replacement", "test", []string{"display-01"}, instruction.NewCommand(instruction.RestartCommand{}), now, now.Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
-	if claimed, err := db.ClaimDelivery(ctx, "replacement", "display-01", now); err != nil || !claimed {
+	if claimed, err := db.ClaimDelivery(ctx, testTenant, "replacement", "display-01", now); err != nil || !claimed {
 		t.Fatalf("prepared delivery claim on replacement connection: claimed=%v error=%v", claimed, err)
 	}
-	if _, err := db.SaveReceipt(ctx, "replacement", Receipt{AgentID: "display-01", Status: "completed", Operation: "restart", Timestamp: now}); err != nil {
+	if _, err := db.SaveReceipt(ctx, testTenant, "replacement", Receipt{AgentID: "display-01", Status: "completed", Operation: "restart", Timestamp: now}); err != nil {
 		t.Fatal(err)
 	}
-	event, err := db.Event(ctx, "replacement")
+	event, err := db.Event(ctx, testTenant, "replacement")
 	if err != nil || len(event.Deliveries) != 1 || event.Deliveries[0].Status != "completed" {
 		t.Fatalf("prepared receipt on replacement connection: event=%+v error=%v", event, err)
 	}
@@ -361,13 +367,15 @@ func TestClosedStoreReturnsUnavailable(t *testing.T) {
 	if _, err := store.AgentKey(context.Background(), "display-01"); !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("closed store query error = %v, want unavailable", err)
 	}
-	if _, err := store.AgentExists(context.Background(), "display-01"); !errors.Is(err, ErrUnavailable) {
+	if _, err := store.AgentExists(context.Background(), testTenant, "display-01"); !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("closed store existence error = %v, want unavailable", err)
 	}
 }
 
 // testKey is the fixed database key shared by store tests.
 var testKey = bytes.Repeat([]byte{0x42}, KeySize)
+
+const testTenant = "11111111111111111111111111111111"
 
 // openTestStore creates an isolated migrated database and registers cleanup.
 func openTestStore(t *testing.T) *Store {
@@ -401,10 +409,13 @@ func TestEnrollmentInvitationLifecycle(t *testing.T) {
 	expires := now.Add(time.Minute)
 	first, second := strings.Repeat("1a", 32), strings.Repeat("2b", 32)
 	key, rotated := strings.Repeat("3c", 32), strings.Repeat("4d", 32)
-	if err = db.Invite(ctx, "display", first, false, expires); err != nil {
+	if err = db.CreateTenant(ctx, testTenant, "Fixture", "", time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	if err = db.Invite(ctx, "display", second, false, expires); err != nil {
+	if err = db.Invite(ctx, testTenant, "display", first, false, expires); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.Invite(ctx, testTenant, "display", second, false, expires); err != nil {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
@@ -423,10 +434,10 @@ func TestEnrollmentInvitationLifecycle(t *testing.T) {
 	if !((a == nil && errors.Is(b, ErrNotFound)) || (b == nil && errors.Is(a, ErrNotFound))) {
 		t.Fatalf("concurrent redemption: %v, %v", a, b)
 	}
-	if err = db.Invite(ctx, "display", first, false, expires); !errors.Is(err, ErrConflict) {
+	if err = db.Invite(ctx, testTenant, "display", first, false, expires); !errors.Is(err, ErrConflict) {
 		t.Fatalf("replacement without authorization: %v", err)
 	}
-	if err = db.Invite(ctx, "display", first, true, expires); err != nil {
+	if err = db.Invite(ctx, testTenant, "display", first, true, expires); err != nil {
 		t.Fatal(err)
 	}
 	if err = db.Redeem(ctx, "display", first, key, now); !errors.Is(err, ErrConflict) {
@@ -438,10 +449,10 @@ func TestEnrollmentInvitationLifecycle(t *testing.T) {
 	if current, err := db.AgentKey(ctx, "display"); err != nil || current != rotated {
 		t.Fatalf("rotated key: %v", err)
 	}
-	if err = db.Invite(ctx, "pending", second, false, expires); err != nil {
+	if err = db.Invite(ctx, testTenant, "pending", second, false, expires); err != nil {
 		t.Fatal(err)
 	}
-	if err = db.RemoveAgent(ctx, "pending"); err != nil {
+	if err = db.RemoveAgent(ctx, testTenant, "pending"); err != nil {
 		t.Fatal(err)
 	}
 	if err = db.Redeem(ctx, "pending", second, key, now); !errors.Is(err, ErrNotFound) {
@@ -463,8 +474,11 @@ func TestEnrollmentInvitationLifecycle(t *testing.T) {
 }
 
 func enrollTestKey(ctx context.Context, db *Store, id, fingerprint string, replace bool, now time.Time) error {
+	if err := db.CreateTenant(ctx, testTenant, "Fixture", "", now); err != nil && !errors.Is(err, ErrConflict) {
+		return err
+	}
 	token := rand.Text()
-	if err := db.Invite(ctx, id, token, replace, now.Add(time.Minute)); err != nil {
+	if err := db.Invite(ctx, testTenant, id, token, replace, now.Add(time.Minute)); err != nil {
 		return err
 	}
 	return db.Redeem(ctx, id, token, fingerprint, now)

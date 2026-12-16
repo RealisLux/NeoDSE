@@ -23,6 +23,9 @@
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6"/></svg>
         </button>
       </div>
+      <label id="tenant-switch" class="form-label hidden">Tenant
+        <select class="field" id="tenant-picker"></select>
+      </label>
       <nav aria-label="Dashboard">
         <h2>Workspace</h2>
         <button data-view="fleet" aria-current="page" data-purpose="manage your display fleet">
@@ -44,6 +47,12 @@
         <button data-view="peripherals" data-purpose="manage connected peripherals">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3v5m8-5v5M5 8h14m-12 0v5a5 5 0 0 0 10 0V8m-5 10v4"/></svg>Peripherals
         </button>
+        <div id="admin-nav" class="hidden">
+          <h2>Administration</h2>
+          <button data-view="tenants" data-purpose="manage tenants">Tenants</button>
+          <button data-view="accounts" data-purpose="manage global accounts">Accounts</button>
+          <button data-view="permissions" data-purpose="assign tenant roles">Permissions</button>
+        </div>
       </nav>
       <a href="/docs/" target="_blank" rel="noopener">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6Q8 3 2 5v14q6-2 10 1 4-3 10-1V5q-6-2-10 1v14"/></svg>
@@ -66,7 +75,7 @@
           <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg>
         </button>
         <span class="divider"></span>
-        <span class="crumb">Control center</span>
+        <span class="crumb" id="tenant-name">Control center</span>
         <svg class="crumb" aria-hidden="true"><use href="#chevron"/></svg>
         <h1 id="view-title" tabindex="-1">Display fleet</h1>
         <button class="button hidden" id="current-target" aria-haspopup="dialog" aria-controls="target-dialog">
@@ -111,6 +120,13 @@
         </div>
       </section>
       <div id="dashboard" class="hidden">
+        <section id="administration" class="hidden"></section>
+        <section id="tenant-empty" class="panel stack-body hidden">
+          <h2 id="tenant-prompt" role="status"></h2>
+          <button type="button" class="button primary" id="tenant-start"></button>
+        </section>
+        <div id="tenant-operations">
+          <p id="tenant-context" class="form-label"></p>
         <dialog id="target-dialog" aria-labelledby="target-heading">
           <div class="dialog-head">
             <h2 id="target-heading">Command target</h2>
@@ -172,8 +188,8 @@
               </div>
             </div>
             <div class="hidden stack-body" id="broadcast-scope">
-              <b>Broadcast mode</b>
-              <p>Commands target all displays authorized for this service account, regardless of search or status filters.</p>
+              <b id="broadcast-title">Broadcast mode</b>
+              <p>Commands target every display in this tenant, regardless of search or status filters.</p>
             </div>
           </section>
           <div class="tools">
@@ -220,7 +236,7 @@
                 </div>
               </div>
               <div class="hidden panel-head" id="broadcast-detail">
-                <h2>Fleet operations</h2>
+                <h2>Tenant broadcast</h2>
                 <p>Switch to a single display for live viewing and playlist details.</p>
               </div>
               <div class="operations tool-grid">
@@ -369,6 +385,7 @@
               </div>
             </section>
           </div>
+        </div>
         </div>
       </div>
     </main>

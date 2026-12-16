@@ -24,7 +24,7 @@ func TestReceiptHistoryKeepsEachStateOnce(t *testing.T) {
 	putTestAgent(t, store, "display-01")
 	ctx := context.Background()
 	now := time.Now().UTC()
-	if _, err := store.CreateStateEvent(ctx, "event-bounded", "test", "display-01", now); err != nil {
+	if _, err := store.CreateStateEvent(ctx, testTenant, "event-bounded", "test", "display-01", now); err != nil {
 		t.Fatal(err)
 	}
 	statuses := []string{"completed", "received", "accepted", "failed", "expired", "unsupported"}
@@ -35,13 +35,13 @@ func TestReceiptHistoryKeepsEachStateOnce(t *testing.T) {
 				details = "duplicate diagnostic"
 			}
 			receipt := Receipt{AgentID: "display-01", Status: status, Operation: "desired_state", Details: details, Timestamp: now.Add(time.Duration(attempt) * time.Second)}
-			recorded, err := store.SaveReceipt(ctx, "event-bounded", receipt)
+			recorded, err := store.SaveReceipt(ctx, testTenant, "event-bounded", receipt)
 			if err != nil || recorded != (attempt == 0) {
 				t.Fatalf("status=%s attempt=%d recorded=%t error=%v", status, attempt, recorded, err)
 			}
 		}
 	}
-	event, err := store.Event(ctx, "event-bounded")
+	event, err := store.Event(ctx, testTenant, "event-bounded")
 	if err != nil || len(event.Receipts) != len(statuses) || event.Deliveries[0].Status != "completed" {
 		t.Fatalf("receipt lifecycle=%#v error=%v", event, err)
 	}
@@ -67,22 +67,22 @@ func TestDisplayFailureRetainsBoundedStatusAndFullReceipt(t *testing.T) {
 			putTestAgent(t, store, "display-01")
 			ctx := context.Background()
 			now := time.Now().UTC()
-			if err := store.SaveStatus(ctx, protocol.Status{AgentID: "display-01", CECPower: "on"}, now); err != nil {
+			if err := store.SaveStatus(ctx, testTenant, protocol.Status{AgentID: "display-01", CECPower: "on"}, now); err != nil {
 				t.Fatal(err)
 			}
 			command := instruction.NewCommand(instruction.DisplayCommand{Operation: instruction.DisplayOff})
-			if _, err := store.CreateCommand(ctx, "event-display-failure", "test", []string{"display-01"}, command, now, now.Add(time.Minute)); err != nil {
+			if _, err := store.CreateCommand(ctx, testTenant, "event-display-failure", "test", []string{"display-01"}, command, now, now.Add(time.Minute)); err != nil {
 				t.Fatal(err)
 			}
 			receipt := Receipt{AgentID: "display-01", Status: "failed", Operation: "display", Error: diagnostic, Timestamp: now.Add(time.Second)}
-			if _, err := store.SaveReceipt(ctx, "event-display-failure", receipt); err != nil {
+			if _, err := store.SaveReceipt(ctx, testTenant, "event-display-failure", receipt); err != nil {
 				t.Fatal(err)
 			}
-			event, err := store.Event(ctx, "event-display-failure")
+			event, err := store.Event(ctx, testTenant, "event-display-failure")
 			if err != nil || len(event.Receipts) != 1 || event.Receipts[0].Error != diagnostic || event.Deliveries[0].Status != "failed" {
 				t.Fatalf("event=%#v error=%v", event, err)
 			}
-			status, err := store.CECStatus(ctx, "display-01")
+			status, err := store.CECStatus(ctx, testTenant, "display-01")
 			if err != nil || status.CECPower != "unknown" || len(status.CECOutput) > protocol.ReceiptDetailsMaxBytes || !utf8.ValidString(status.CECOutput) || !strings.HasPrefix(diagnostic, status.CECOutput) || len(status.CECOutput) < protocol.ReceiptDetailsMaxBytes-utf8.UTFMax+1 {
 				t.Fatalf("CEC status=%#v error=%v", status, err)
 			}
@@ -97,27 +97,27 @@ func TestCommandDeliveryAndReceiptLifecycle(t *testing.T) {
 	ctx := context.Background()
 	now := time.Date(2026, 8, 28, 14, 0, 0, 0, time.UTC)
 	command := instruction.NewCommand(instruction.DisplayCommand{Operation: instruction.DisplayOn})
-	created, err := store.CreateCommand(ctx, "event-command", "test", []string{"display-01"}, command, now, now.Add(time.Minute))
+	created, err := store.CreateCommand(ctx, testTenant, "event-command", "test", []string{"display-01"}, command, now, now.Add(time.Minute))
 	if err != nil || len(created) != 1 {
 		t.Fatalf("CreateCommand() records=%#v error=%v", created, err)
 	}
-	pending, err := store.PendingCommands(ctx, "display-01", now, 10)
+	pending, err := store.PendingCommands(ctx, testTenant, "display-01", now, 10)
 	if err != nil || len(pending) != 1 || pending[0].Command != command {
 		t.Fatalf("PendingCommands() records=%#v error=%v", pending, err)
 	}
-	if claimed, err := store.ClaimDelivery(ctx, "event-command", "display-01", now); err != nil || !claimed {
+	if claimed, err := store.ClaimDelivery(ctx, testTenant, "event-command", "display-01", now); err != nil || !claimed {
 		t.Fatal(err)
 	}
 	receipt := Receipt{AgentID: "display-01", Status: "completed", Operation: "display", Details: "power status: on", Value: "on", Timestamp: now.Add(time.Second)}
-	if _, err := store.SaveReceipt(ctx, "event-command", receipt); err != nil {
+	if _, err := store.SaveReceipt(ctx, testTenant, "event-command", receipt); err != nil {
 		t.Fatal(err)
 	}
-	state, err := store.Event(ctx, "event-command")
+	state, err := store.Event(ctx, testTenant, "event-command")
 	if err != nil || len(state.Targets) != 1 || len(state.Receipts) != 1 || state.Receipts[0].Operation != "display" || state.Receipts[0].Details != "power status: on" || state.Receipts[0].Value != "on" {
 		t.Fatalf("Event() state=%#v error=%v", state, err)
 	}
 
-	pending, err = store.PendingCommands(ctx, "display-01", now, 10)
+	pending, err = store.PendingCommands(ctx, testTenant, "display-01", now, 10)
 	if err != nil || len(pending) != 0 {
 		t.Fatalf("completed command remained pending: %#v error=%v", pending, err)
 	}
@@ -129,7 +129,7 @@ func TestCommandsUseCanonicalJSONStorage(t *testing.T) {
 	putTestAgent(t, store, "display-01")
 	now := time.Now().UTC()
 	command := instruction.NewCommand(instruction.DisplayVolumeCommand{Level: 42})
-	if _, err := store.CreateCommand(context.Background(), "event-json", "test", []string{"display-01"}, command, now, now.Add(time.Minute)); err != nil {
+	if _, err := store.CreateCommand(context.Background(), testTenant, "event-json", "test", []string{"display-01"}, command, now, now.Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	var stored string
@@ -162,10 +162,10 @@ func TestSerialCommandRoundTrip(t *testing.T) {
 	putTestAgent(t, store, "display-01")
 	now := time.Now().UTC()
 	command := instruction.NewCommand(instruction.SerialCommand{Command: instruction.SerialBeacon, State: instruction.PeripheralBlink, PeriodMS: 60000})
-	if _, err := store.CreateCommand(context.Background(), "event-max-serial", "test", []string{"display-01"}, command, now, now.Add(time.Minute)); err != nil {
+	if _, err := store.CreateCommand(context.Background(), testTenant, "event-max-serial", "test", []string{"display-01"}, command, now, now.Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
-	pending, err := store.PendingCommands(context.Background(), "display-01", now, 10)
+	pending, err := store.PendingCommands(context.Background(), testTenant, "display-01", now, 10)
 	if err != nil || len(pending) != 1 || pending[0].Command != command {
 		t.Fatalf("serial round trip=%#v error=%v", pending, err)
 	}
@@ -177,15 +177,15 @@ func TestBannerCommandRoundTrip(t *testing.T) {
 	putTestAgent(t, store, "display-01")
 	now := time.Now().UTC()
 	command := instruction.NewCommand(instruction.BannerCommand{Message: "Maintenance soon", Severity: instruction.BannerWarning, DurationSeconds: 30})
-	if _, err := store.CreateCommand(context.Background(), "event-banner", "test", []string{"display-01"}, command, now, now.Add(time.Minute)); err != nil {
+	if _, err := store.CreateCommand(context.Background(), testTenant, "event-banner", "test", []string{"display-01"}, command, now, now.Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
-	pending, err := store.PendingCommands(context.Background(), "display-01", now, 10)
+	pending, err := store.PendingCommands(context.Background(), testTenant, "display-01", now, 10)
 	if err != nil || len(pending) != 1 || pending[0].Command != command {
 		t.Fatalf("banner round trip=%#v error=%v", pending, err)
 	}
 	receipt := Receipt{AgentID: "display-01", Status: "completed", Operation: "banner", Timestamp: now.Add(time.Second)}
-	if _, err := store.SaveReceipt(context.Background(), "event-banner", receipt); err != nil {
+	if _, err := store.SaveReceipt(context.Background(), testTenant, "event-banner", receipt); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -195,14 +195,14 @@ func TestStateEventExistsBeforeAuthenticatedReceipt(t *testing.T) {
 	store := openTestStore(t)
 	putTestAgent(t, store, "display-01")
 	now := time.Now().UTC()
-	if _, err := store.CreateStateEvent(context.Background(), "event-reconcile", "reconciliation", "display-01", now); err != nil {
+	if _, err := store.CreateStateEvent(context.Background(), testTenant, "event-reconcile", "reconciliation", "display-01", now); err != nil {
 		t.Fatal(err)
 	}
 	receipt := Receipt{AgentID: "display-01", Status: "accepted", Operation: "desired_state", Timestamp: now.Add(time.Second)}
-	if _, err := store.SaveReceipt(context.Background(), "event-reconcile", receipt); err != nil {
+	if _, err := store.SaveReceipt(context.Background(), testTenant, "event-reconcile", receipt); err != nil {
 		t.Fatal(err)
 	}
-	event, err := store.Event(context.Background(), "event-reconcile")
+	event, err := store.Event(context.Background(), testTenant, "event-reconcile")
 	if err != nil || len(event.Targets) != 1 || len(event.Receipts) != 1 || event.Targets[0] != "display-01" {
 		t.Fatalf("state event=%#v error=%v", event, err)
 	}
@@ -218,26 +218,26 @@ func TestAcceptedDesiredStateResolvesEarlierDeliveries(t *testing.T) {
 	publish := func(eventID, url string) {
 		t.Helper()
 		content := instruction.ContentState{Mode: instruction.ContentPlaylist, URLs: []string{url}}
-		if _, err := store.UpdateDesiredStates(ctx, eventID, "http-api", []string{"display-01"}, DesiredChange{Content: &content}, now); err != nil {
+		if _, err := store.UpdateDesiredStates(ctx, testTenant, eventID, "http-api", []string{"display-01"}, DesiredChange{Content: &content}, now); err != nil {
 			t.Fatal(err)
 		}
 	}
 	publish("event-superseded", "https://display.example/first")
 	// The display received the first change before its connection dropped.
-	if _, err := store.SaveReceipt(ctx, "event-superseded", Receipt{AgentID: "display-01", Status: "received", Operation: "desired_state", Timestamp: now}); err != nil {
+	if _, err := store.SaveReceipt(ctx, testTenant, "event-superseded", Receipt{AgentID: "display-01", Status: "received", Operation: "desired_state", Timestamp: now}); err != nil {
 		t.Fatal(err)
 	}
 	publish("event-latest", "https://display.example/latest")
 	command := instruction.NewCommand(instruction.BannerCommand{Message: "unrelated", Severity: "info", DurationSeconds: 5})
-	if _, err := store.CreateCommand(ctx, "event-command", "http-api", []string{"display-01"}, command, now, now.Add(time.Minute)); err != nil {
+	if _, err := store.CreateCommand(ctx, testTenant, "event-command", "http-api", []string{"display-01"}, command, now, now.Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.CreateStateEvent(ctx, "event-reconcile", "reconciliation", "display-01", now); err != nil {
+	if _, err := store.CreateStateEvent(ctx, testTenant, "event-reconcile", "reconciliation", "display-01", now); err != nil {
 		t.Fatal(err)
 	}
 	for _, status := range []string{"received", "accepted"} {
 		receipt := Receipt{AgentID: "display-01", Status: status, Operation: "desired_state", Timestamp: now.Add(time.Second)}
-		if _, err := store.SaveReceipt(ctx, "event-reconcile", receipt); err != nil {
+		if _, err := store.SaveReceipt(ctx, testTenant, "event-reconcile", receipt); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -247,12 +247,12 @@ func TestAcceptedDesiredStateResolvesEarlierDeliveries(t *testing.T) {
 		"event-superseded": {AgentID: "display-01", Status: "expired", Reason: "superseded by revision 3"},
 		"event-command":    {AgentID: "display-01", Status: "queued"},
 	} {
-		event, err := store.EventAt(ctx, eventID, now)
+		event, err := store.EventAt(ctx, testTenant, eventID, now)
 		if err != nil || len(event.Deliveries) != 1 || event.Deliveries[0] != want {
 			t.Errorf("%s deliveries=%#v error=%v, want %#v", eventID, event.Deliveries, err, want)
 		}
 	}
-	latest, err := store.Event(ctx, "event-latest")
+	latest, err := store.Event(ctx, testTenant, "event-latest")
 	if err != nil || !latest.UpdatedAt.Equal(now.Add(time.Second)) {
 		t.Fatalf("resolved event update time=%s error=%v", latest.UpdatedAt, err)
 	}
@@ -262,13 +262,13 @@ func TestAcceptedDesiredStateResolvesEarlierDeliveries(t *testing.T) {
 func TestStateEventValidationAndRollback(t *testing.T) {
 	store := openTestStore(t)
 	now := time.Now().UTC()
-	if _, err := store.CreateStateEvent(context.Background(), "", "reconciliation", "display-01", now); !errors.Is(err, ErrInvalidState) {
+	if _, err := store.CreateStateEvent(context.Background(), testTenant, "", "reconciliation", "display-01", now); !errors.Is(err, ErrInvalidState) {
 		t.Fatalf("invalid state event error = %v", err)
 	}
-	if _, err := store.CreateStateEvent(context.Background(), "event-missing-agent", "reconciliation", "display-01", now); err == nil {
+	if _, err := store.CreateStateEvent(context.Background(), testTenant, "event-missing-agent", "reconciliation", "display-01", now); err == nil {
 		t.Fatal("unknown state-event target was accepted")
 	}
-	if _, err := store.Event(context.Background(), "event-missing-agent"); !errors.Is(err, ErrNotFound) {
+	if _, err := store.Event(context.Background(), testTenant, "event-missing-agent"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("partial state event error = %v", err)
 	}
 }
@@ -278,11 +278,11 @@ func TestCreateCommandRollsBackOnInvalidTarget(t *testing.T) {
 	store := openTestStore(t)
 	putTestAgent(t, store, "display-01")
 	now := time.Now().UTC()
-	_, err := store.CreateCommand(context.Background(), "event-rollback", "test", []string{"display-01", "missing"}, instruction.NewCommand(instruction.RestartCommand{}), now, now.Add(time.Minute))
+	_, err := store.CreateCommand(context.Background(), testTenant, "event-rollback", "test", []string{"display-01", "missing"}, instruction.NewCommand(instruction.RestartCommand{}), now, now.Add(time.Minute))
 	if err == nil {
 		t.Fatal("invalid target was accepted")
 	}
-	if _, eventErr := store.Event(context.Background(), "event-rollback"); !errors.Is(eventErr, ErrNotFound) {
+	if _, eventErr := store.Event(context.Background(), testTenant, "event-rollback"); !errors.Is(eventErr, ErrNotFound) {
 		t.Fatalf("rolled-back command event error = %v, want not found", eventErr)
 	}
 }
@@ -292,17 +292,17 @@ func TestCommandValidationAndExpiryAreEnforced(t *testing.T) {
 	store := openTestStore(t)
 	putTestAgent(t, store, "display-01")
 	now := time.Now().UTC()
-	_, err := store.CreateCommand(context.Background(), "event-invalid", "test", []string{"display-01"}, instruction.Command{}, now, now.Add(time.Minute))
+	_, err := store.CreateCommand(context.Background(), testTenant, "event-invalid", "test", []string{"display-01"}, instruction.Command{}, now, now.Add(time.Minute))
 	if !errors.Is(err, ErrInvalidState) {
 		t.Fatalf("invalid command error = %v, want invalid state", err)
 	}
-	if _, err := store.PendingCommands(context.Background(), "display-01", now, 0); !errors.Is(err, ErrInvalidState) {
+	if _, err := store.PendingCommands(context.Background(), testTenant, "display-01", now, 0); !errors.Is(err, ErrInvalidState) {
 		t.Fatalf("invalid limit error = %v, want invalid state", err)
 	}
-	if _, err := store.CreateCommand(context.Background(), "event-expire", "test", []string{"display-01"}, instruction.NewCommand(instruction.RestartCommand{}), now, now.Add(time.Second)); err != nil {
+	if _, err := store.CreateCommand(context.Background(), testTenant, "event-expire", "test", []string{"display-01"}, instruction.NewCommand(instruction.RestartCommand{}), now, now.Add(time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	pending, err := store.PendingCommands(context.Background(), "display-01", now.Add(2*time.Second), 10)
+	pending, err := store.PendingCommands(context.Background(), testTenant, "display-01", now.Add(2*time.Second), 10)
 	if err != nil || len(pending) != 0 {
 		t.Fatalf("expired pending commands=%#v error=%v", pending, err)
 	}
@@ -311,7 +311,7 @@ func TestCommandValidationAndExpiryAreEnforced(t *testing.T) {
 // TestReceiptRequiresExistingEventTarget verifies receipt requires existing event target.
 func TestReceiptRequiresExistingEventTarget(t *testing.T) {
 	store := openTestStore(t)
-	_, err := store.SaveReceipt(context.Background(), "missing", Receipt{AgentID: "missing", Status: "failed", Operation: "restart", Timestamp: time.Now().UTC()})
+	_, err := store.SaveReceipt(context.Background(), testTenant, "missing", Receipt{AgentID: "missing", Status: "failed", Operation: "restart", Timestamp: time.Now().UTC()})
 	if !errors.Is(err, ErrNotFound) {
 		t.Fatalf("missing receipt target error=%v", err)
 	}
@@ -327,7 +327,7 @@ func TestReceiptValidationRejectsInvalidDurableData(t *testing.T) {
 		"nul error":         {AgentID: "display-01", Status: "failed", Operation: "restart", Error: "bad\x00value", Timestamp: time.Now().UTC()},
 	} {
 		t.Run(name, func(t *testing.T) {
-			if _, err := store.SaveReceipt(context.Background(), "event", receipt); !errors.Is(err, ErrInvalidState) {
+			if _, err := store.SaveReceipt(context.Background(), testTenant, "event", receipt); !errors.Is(err, ErrInvalidState) {
 				t.Fatalf("SaveReceipt() error=%v, want invalid state", err)
 			}
 		})

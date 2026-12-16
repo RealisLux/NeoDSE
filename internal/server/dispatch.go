@@ -27,7 +27,7 @@ func (s *Server) publishDesiredState(record store.DesiredRecord, eventID string)
 // publishDesiredStateWithApply optionally narrows how an already-running renderer applies the state.
 func (s *Server) publishDesiredStateWithApply(record store.DesiredRecord, eventID, apply string) error {
 	session := s.sessionFor(record.AgentID)
-	if session == nil {
+	if session == nil || session.tenantID != record.TenantID {
 		return fmt.Errorf("%w: %s", errAgentOffline, record.AgentID)
 	}
 	session.sendMu.Lock()
@@ -37,19 +37,22 @@ func (s *Server) publishDesiredStateWithApply(record store.DesiredRecord, eventI
 	}
 	ctx, cancel := boundedStoreContext()
 	defer cancel()
-	latest, err := s.store.DesiredState(ctx, record.AgentID)
+	latest, err := s.store.DesiredState(ctx, record.TenantID, record.AgentID)
 	if err != nil {
 		return err
 	}
 	// A newer commit may replace content while this dispatch waits for the
 	// session lock. Its full state must not inherit an older timing-only hint.
-	if latest.Generation != record.Generation || latest.Revision != record.Revision {
+	if latest.Generation != record.Generation {
+		return store.ErrConflict
+	}
+	if latest.Revision != record.Revision {
 		apply = ""
 		// Keep the original publication bound to its requested revision. The
 		// latest state gets its own event so acceptance can expire superseded
 		// publications and accept the revision that the display actually applied.
 		eventID = generateEventID()
-		latest, err = s.store.CreateStateEvent(ctx, eventID, "reconciliation", record.AgentID, time.Now().UTC())
+		latest, err = s.store.CreateStateEvent(ctx, record.TenantID, eventID, "reconciliation", record.AgentID, time.Now().UTC())
 		if err != nil {
 			return err
 		}
@@ -81,8 +84,8 @@ func (s *Server) publishDesiredStateWithApply(record store.DesiredRecord, eventI
 func (s *Server) deliverCommand(record store.PendingCommand) {
 	ctx, cancel := boundedStoreContext()
 	defer cancel()
-	if s.sessionFor(record.AgentID) == nil {
-		if err := s.store.RejectDelivery(ctx, record.EventID, record.AgentID); err != nil {
+	if session := s.sessionFor(record.AgentID); session == nil || session.tenantID != record.TenantID {
+		if err := s.store.RejectDelivery(ctx, record.TenantID, record.EventID, record.AgentID); err != nil {
 			log.Printf("! Offline rejection could not be recorded agent=%s event_id=%s", record.AgentID, record.EventID)
 		}
 		return
@@ -95,7 +98,7 @@ func (s *Server) deliverCommand(record store.PendingCommand) {
 // publishCommand signs and sends one transient command for the active session.
 func (s *Server) publishCommand(record store.PendingCommand) error {
 	session := s.sessionFor(record.AgentID)
-	if session == nil {
+	if session == nil || session.tenantID != record.TenantID {
 		return fmt.Errorf("%w: %s", errAgentOffline, record.AgentID)
 	}
 	session.sendMu.Lock()
@@ -105,7 +108,7 @@ func (s *Server) publishCommand(record store.PendingCommand) error {
 	}
 	ctx, cancel := boundedStoreContext()
 	defer cancel()
-	claimed, err := s.store.ClaimDelivery(ctx, record.EventID, record.AgentID, s.now().UTC())
+	claimed, err := s.store.ClaimDelivery(ctx, record.TenantID, record.EventID, record.AgentID, s.now().UTC())
 	if err != nil {
 		return err
 	}
@@ -134,16 +137,16 @@ func (s *Server) publishCommand(record store.PendingCommand) error {
 // rejectPendingDeliveries settles commands still undelivered when an agent
 // authenticates. Transient actions are never replayed after an outage, so each
 // unexpired record is rejected instead of sent.
-func (s *Server) rejectPendingDeliveries(agentID string) {
+func (s *Server) rejectPendingDeliveries(tenant, agentID string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	records, err := s.store.PendingCommands(ctx, agentID, time.Now().UTC(), 128)
+	records, err := s.store.PendingCommands(ctx, tenant, agentID, time.Now().UTC(), 128)
 	if err != nil {
 		log.Printf("! Pending delivery query failed agent=%s", agentID)
 		return
 	}
 	for _, record := range records {
-		if err := s.store.RejectDelivery(ctx, record.EventID, record.AgentID); err != nil {
+		if err := s.store.RejectDelivery(ctx, record.TenantID, record.EventID, record.AgentID); err != nil {
 			return
 		}
 	}

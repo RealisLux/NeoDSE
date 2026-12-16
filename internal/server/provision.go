@@ -255,6 +255,7 @@ func manageDevice(ctx context.Context, invite bool, args []string) error {
 	}
 	f := flag.NewFlagSet(name, flag.ContinueOnError)
 	path := f.String("config", config.DefaultServerPath, "controller configuration")
+	tenant := f.String("tenant", "", "tenant identifier")
 	var id string
 	var replace bool
 	if invite {
@@ -269,6 +270,9 @@ func manageDevice(ctx context.Context, invite bool, args []string) error {
 	} else if f.NArg() != 0 {
 		return errors.New("unexpected positional arguments")
 	}
+	if !validHexBytes(*tenant, 16) {
+		return errors.New("valid --tenant identifier required")
+	}
 	if !identity.ValidAgentID(id) {
 		return errors.New("valid display identifier required")
 	}
@@ -282,7 +286,7 @@ func manageDevice(ctx context.Context, invite bool, args []string) error {
 	}
 	defer closeProvisioningDatabase(s)
 	if !invite {
-		return s.store.RemoveAgent(ctx, id)
+		return s.store.RemoveAgent(ctx, *tenant, id)
 	}
 	cert, err := prepareServerCertificate(cfg.Server.AgentTLSCert, cfg.Server.AgentTLSKey, *path)
 	if err != nil {
@@ -290,10 +294,10 @@ func manageDevice(ctx context.Context, invite bool, args []string) error {
 	}
 	token := identity.RandomHex(32)
 	expires := time.Now().Add(15 * time.Minute)
-	if err = s.store.Invite(ctx, id, token, replace, expires); err != nil {
+	if err = s.store.Invite(ctx, *tenant, id, token, replace, expires); err != nil {
 		return err
 	}
-	fmt.Fprintf(os.Stderr, "Endpoint %s\nCertificate SHA-256 %s\nInvitation for %s expires %s\n", cfg.Server.AgentURL, device.Fingerprint(cert.Leaf.Raw), id, expires.UTC().Format(time.RFC3339))
+	fmt.Fprintf(os.Stderr, "Endpoint %s\nCertificate SHA-256 %s\nInvitation for %s in tenant %s expires %s\n", cfg.Server.AgentURL, device.Fingerprint(cert.Leaf.Raw), id, *tenant, expires.UTC().Format(time.RFC3339))
 	_, err = fmt.Fprintln(os.Stdout, token)
 	return err
 }

@@ -17,8 +17,14 @@ and upgrades. Configuration fields and display settings are in the
 
 Open `https://127.0.0.1:9000/` on the controller, through an SSH tunnel or with
 [direct LAN access](CONFIGURATION.md#lan-api-access). Sign in with a scoped
-service-account token. Your roles and display assignments determine the controls
-you see. The token stays in page memory; reloading requires signing in again.
+service-account token. Choose a tenant in the sidebar. The dashboard selects it
+automatically if you have access to exactly one. The token stays in page memory
+and reloading requires signing in again.
+
+Switching tenants closes the live view and clears the target, broadcast mode,
+drafts, filters and local activity log. Previously accepted commands continue
+in their original tenant. An account without assignments can sign in and
+needs a global administrator to grant access before it can operate displays.
 
 Check the service account and roles in the sidebar. On smaller screens, open
 the sidebar with the button in the upper left. Use **Display fleet** to find a
@@ -30,8 +36,8 @@ display by ID, friendly name or hostname, or filter by connection status.
   haven't chosen a target yet, click **Select a display**.
 - Switching views keeps form drafts. Schedules belong to individual displays,
   so save schedule edits before selecting another display. **Activity log**
-  shows command results for the whole session regardless of the target.
-- **Broadcast** targets all displays authorized for the account. Search and
+  shows command results for the current tenant regardless of the target.
+- **Broadcast** targets all displays in the selected tenant. Search and
   status filters only change the list. Switch back to **Single display** to
   view a screen or edit its schedule.
 - Select an online display in **Display fleet** for live viewing. Click the
@@ -63,7 +69,9 @@ neodse_api() {
   printf 'Authorization: Bearer %s\n' "$NEODSE_TOKEN" |
     curl --fail --cacert /etc/neodse/server.crt --header @- "$@"
 }
-neodse_api https://127.0.0.1:9000/api/v1/agents
+neodse_api https://127.0.0.1:9000/api/v1/session
+read -rp 'Tenant ID from the session response: ' TENANT_ID
+neodse_api "https://127.0.0.1:9000/api/v1/tenants/${TENANT_ID}/agents"
 ```
 
 Do not export the token or enable shell tracing. When finished, run
@@ -81,27 +89,43 @@ rotated; they are shown only once. Set expiry dates appropriate to their use.
 | `alert_operator` | Banners, screen borders, sound and serial actions |
 | `cec_manager` | Display power and audio |
 | `system_operator` | Restart, reboot and shutdown |
-| `administrator` | All operations, schedule changes and global account management |
 
-Combine roles as needed; `administrator` must be assigned alone. Scope accounts
-to named agents or `all_agents`. Every role includes read access within that
-scope, so operational accounts do not also need `viewer`.
+Each role includes read access in its tenant. Combine roles as needed. The
+same global account can operate content in one tenant and only view another.
+Only global administrators (`is_administrator` set to `true`) can edit
+schedules, manage identities, create or delete tenants and assign permissions.
+Promoting an account clears its grants. Demoting it leaves it without access
+until new assignments are made.
 
-Only administrators can change schedules or manage accounts. They can grant
-access to any display, even beyond their own direct assignments. Use other roles
-when delegating access to specific agents.
+In the dashboard, open **Administration → Tenants** to create or rename a
+tenant and copy its ID. Use **Accounts** to create an operator, save its token
+or rotate credentials. Select a tenant and open **Permissions** to assign
+roles. Clearing every checkbox and saving revokes access to that tenant.
+A tenant can be deleted once its displays and active invitations are removed.
 
-With an administrator token loaded in `neodse_api`, create a scoped operator:
+To use the API, sign in as a global administrator. Create the tenant once,
+or use the ID of an existing tenant returned by `GET /api/v1/session`.
 
 ```bash
 neodse_api --request POST -H 'Content-Type: application/json' \
-  --data '{"name":"Display operator","roles":["content_manager","alert_operator","cec_manager"],"all_agents":false,"agents":["display-001"]}' \
-  https://127.0.0.1:9000/api/v1/service-accounts
+  --data '{"name":"North campus"}' https://127.0.0.1:9000/api/v1/tenants
+read -rp 'Tenant ID: ' TENANT_ID
+neodse_api --request POST -H 'Content-Type: application/json' \
+  --data '{"name":"Display operator"}' https://127.0.0.1:9000/api/v1/service-accounts
 ```
 
-Store the returned token securely without recording the session, and use it for
-daily work. Add `expires_at` in RFC 3339 format and adjust roles and assignments
-for the operator. Reserve the bootstrap administrator token for administration.
+Store the returned token securely. Copy `service_account.id` from the
+response to assign roles with the administrator token.
+
+```bash
+read -rp 'Account ID: ' ACCOUNT_ID
+neodse_api --request PUT -H 'Content-Type: application/json' \
+  --data '{"roles":["content_manager","alert_operator","cec_manager"]}' \
+  "https://127.0.0.1:9000/api/v1/tenants/${TENANT_ID}/members/${ACCOUNT_ID}"
+```
+
+The PUT replaces all roles for this account in this tenant. Use DELETE on
+the same URL to revoke access. Use the operator token for daily work.
 
 An administrator cannot disable, expire, demote or delete its own account;
 another administrator makes those changes.
@@ -131,7 +155,7 @@ then publish one to six HTTP(S) pages to a display:
 ```bash
 neodse_api --request PUT -H 'Content-Type: application/json' \
   --data '{"urls":["https://signage.example/a","https://signage.example/b"],"interval":30,"proxy_allow":["https://assets.example"]}' \
-  https://127.0.0.1:9000/api/v1/agents/display-001/playlist
+  "https://127.0.0.1:9000/api/v1/tenants/${TENANT_ID}/agents/display-001/playlist"
 ```
 
 Page origins are authorized automatically. Add API, redirect, font, script and
@@ -157,21 +181,21 @@ rotation timing and current position. The equivalent API request is:
 
 ```bash
 neodse_api --request POST \
-  https://127.0.0.1:9000/api/v1/agents/display-001/playlist/reload
+  "https://127.0.0.1:9000/api/v1/tenants/${TENANT_ID}/agents/display-001/playlist/reload"
 ```
 
 To restore the waiting screen:
 
 ```bash
 neodse_api --request DELETE \
-  https://127.0.0.1:9000/api/v1/agents/display-001/playlist
+  "https://127.0.0.1:9000/api/v1/tenants/${TENANT_ID}/agents/display-001/playlist"
 ```
 
 To revoke web-content access while retaining the saved playlist:
 
 ```bash
 neodse_api --request POST \
-  https://127.0.0.1:9000/api/v1/agents/display-001/proxy/revoke
+  "https://127.0.0.1:9000/api/v1/tenants/${TENANT_ID}/agents/display-001/proxy/revoke"
 ```
 
 Revocation blocks new authorizations as soon as it is saved and closes existing
@@ -195,7 +219,7 @@ create, replace or delete it; all scoped roles can read it. For example:
 ```bash
 neodse_api --request POST -H 'Content-Type: application/json' \
   --data '{"days":["monday","tuesday","wednesday","thursday","friday"],"power_on":"08:00","power_off":"18:00","enabled":true,"reminder_enabled":true}' \
-  https://127.0.0.1:9000/api/v1/agents/display-001/schedules
+  "https://127.0.0.1:9000/api/v1/tenants/${TENANT_ID}/agents/display-001/schedules"
 ```
 
 This switches a compatible screen through HDMI-CEC and shows warning banners
@@ -208,7 +232,7 @@ synchronization, broadcasts and other operations.
 Connect monitoring tools with an administrator-supplied script or webhook adapter
 that calls the API. Store its token and controller certificate through your
 secret-management process. The examples below use the [`neodse_api` helper](#api-access)
-and an account scoped to `display-001`.
+and an tenant membershipd to `display-001`.
 
 ### Display a banner and play a notification
 
@@ -217,9 +241,9 @@ Assign `alert_operator` for both the banner and the sound:
 ```bash
 neodse_api --request POST -H 'Content-Type: application/json' \
   --data '{"message":"Database latency above threshold","severity":"critical","duration_seconds":60}' \
-  https://127.0.0.1:9000/api/v1/agents/display-001/banner
+  "https://127.0.0.1:9000/api/v1/tenants/${TENANT_ID}/agents/display-001/banner"
 neodse_api --request POST \
-  https://127.0.0.1:9000/api/v1/agents/display-001/sound/critical
+  "https://127.0.0.1:9000/api/v1/tenants/${TENANT_ID}/agents/display-001/sound/critical"
 ```
 
 Banners hold up to 256 Unicode characters on one line, truncated with an
@@ -259,7 +283,7 @@ Use `alert_operator` to show a border with the same `info` (blue), `warning`
 ```bash
 neodse_api --request POST -H 'Content-Type: application/json' \
   --data '{"severity":"critical","duration_seconds":60}' \
-  https://127.0.0.1:9000/api/v1/agents/display-001/border
+  "https://127.0.0.1:9000/api/v1/tenants/${TENANT_ID}/agents/display-001/border"
 ```
 
 Like a banner, the border lasts 1–300 seconds and expires automatically. A new request
@@ -273,8 +297,8 @@ the default is a steady border (`off`). Each new request starts visible. When a
 flashing request expires, any visible flash finishes its 500 ms interval before
 the border disappears. Restart the UI after editing `display.env`.
 
-Use `POST /api/v1/agents/broadcast/border` with the same payload to target
-all agents in the account's scope. These are transient commands requiring online
+Use `POST /api/v1/tenants/{tenantId}/agents/broadcast/border` with the same payload to target
+all displays in the selected tenant. These are transient commands requiring online
 agents; check the returned event for delivery results.
 
 ### Control screen power and a serial warning light
@@ -285,7 +309,7 @@ turn the screen on:
 
 ```bash
 neodse_api --request POST \
-  https://127.0.0.1:9000/api/v1/agents/display-001/display/on
+  "https://127.0.0.1:9000/api/v1/tenants/${TENANT_ID}/agents/display-001/display/on"
 ```
 
 Serial actions require `alert_operator`, enabled serial configuration and a
@@ -297,7 +321,7 @@ pending serial I/O. For a supported beacon:
 ```bash
 neodse_api --request POST -H 'Content-Type: application/json' \
   --data '{"command":"beacon","state":"blink","period_ms":500}' \
-  https://127.0.0.1:9000/api/v1/agents/display-001/serial
+  "https://127.0.0.1:9000/api/v1/tenants/${TENANT_ID}/agents/display-001/serial"
 ```
 
 The integration controls request ordering, routing and repeat notifications.
@@ -306,7 +330,7 @@ Check each returned `event_id` in [monitoring](#monitoring) before retrying.
 ## Monitoring
 
 An agent is ready when its state is recent and `is_authenticated` is true.
-Controller readiness requires `/api/v1/system/status` to report `status: ready` and
+Controller readiness requires `/api/v1/tenants/{tenantId}/system/status` to report `status: ready` and
 `database: true`. Check each display’s authenticated heartbeat to verify connectivity.
 
 Content and hardware changes return an `event_id`. HTTP `202` confirms a command
@@ -318,7 +342,7 @@ Look up the exact returned ID, or an agent's `last_event_id` (including schedule
 occurrences):
 
 ```bash
-neodse_api "https://127.0.0.1:9000/api/v1/events/<event-id>"
+neodse_api "https://127.0.0.1:9000/api/v1/tenants/${TENANT_ID}/events/<event-id>"
 ```
 
 States include `queued`, `uncertain`, `received`, `accepted` and `completed`;
@@ -507,8 +531,8 @@ For a CA-issued certificate, obtain the renewed chain and matching key from your
 ## Upgrades
 
 This release starts a new controller database format. Moving from an earlier
-release or development build requires a clean controller, a new bootstrap and
-fresh display enrollments. Keep the previous installation and its backups
+release or development build requires a clean controller, a new bootstrap, new tenants and
+fresh display enrollments. Recreate accounts and assign roles in each tenant. Keep the previous installation and its backups
 available for rollback. For subsequent releases, rehearse a supported upgrade
 on an isolated copy, then use a maintenance window. Release notes must
 explicitly support upgrading from your installed release. Update all components
@@ -585,7 +609,7 @@ before reconnecting displays.
 
 Never run an old binary against a newer migrated database: restore both binaries
 and matching state. Restore display packages/configuration to that same release,
-validate a canary, then reconnect the fleet. Verify account scope, credentials,
+validate a canary, then reconnect the fleet. Verify tenant membership, credentials,
 desired content, schedules and proxy policy. Backups can restore revoked authority
 and old action history; review schedules, rotate credentials when needed and check
 physical state before retrying uncertain actions.

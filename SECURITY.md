@@ -16,7 +16,7 @@ identity. Browser state is temporary, under `/run/neodse-ui`.
 | Boundary | Controls |
 | --- | --- |
 | Operator API | HTTPS, scoped bearer tokens, optional expiry, hashed token storage and redacted mutation/denial auditing at `verbose` or `debug` |
-| Administrator | Global account-management authority, including access grants to any agent; use other roles for scoped delegation. An administrator cannot remove its own access; root on the controller can restore one with `neodse-server recover-admin` |
+| Administrator | Global authority over accounts, tenants and role assignments. All display actions require a specific tenant. An administrator cannot remove its own access; root on the controller can restore one with `neodse-server recover-admin` |
 | Database at rest | Default SQLite stores public-key fingerprints, token digests, playlists and operational data. Optional AES-256-XTS encryption covers SQLite, WAL and journal. A passphrase-derived Argon2id key protects the database key with AES-256-GCM. Encrypted controllers require a local root unlock. |
 | Agent messages | Enrolled P-256 client key, TLS 1.3 channel-bound keys, session IDs, sequence and expiry checks. |
 | Network | An agent-only WSS listener accepts enrollment, control and session-bound proxy streams. The management API uses a separate private listener and the content proxy binds to loopback. |
@@ -26,7 +26,7 @@ identity. Browser state is temporary, under `/run/neodse-ui`.
 | Local live capture | Certificate-verified VeNCrypt TLS before one-use PAM authentication; root-controlled trust and private key delivered only to Weston |
 | Services | Separate Unix identities, systemd confinement and Enterprise Linux SELinux policy |
 
-Live views check the token, account, expiry and agent scope before streaming,
+Live views check token validity, tenant access and display ownership before streaming,
 after capture starts and every five seconds. Revocation or a failed authorization
 lookup ends the stream. A frame write can delay a periodic check by up to its
 15-second deadline; authorization lookups time out after six seconds.
@@ -71,7 +71,7 @@ necessary for maintenance commands, as described under
 [residual risks](#residual-risks).
 
 - Rotate service-account tokens through the API.
-- Re-enroll an agent with a replacement invitation from `neodse-server invite-agent --id ID --replace`.
+- Re-enroll an agent with a replacement invitation from `neodse-server invite-agent --tenant "$TENANT_ID" --id ID --replace`.
 - Rotate internal service PSKs during a maintenance window and restart both peers.
 - Rotate the local VNC TLS identity using the [display configuration procedure](docs/CONFIGURATION.md#weston-drm-and-vnc-outputs); protect its private key in backups.
 - The API and agent WSS bootstrap certificates have separate keys and are valid for three years. Renew the selected pair with `neodse-server renew-certificate --listener api` or `--listener agent` as described in [certificate renewal](docs/OPERATIONS.md#certificate-renewal), then redistribute trust. Prefer an organizational CA in production.
@@ -88,7 +88,7 @@ If you suspect a compromise, isolate the peer, disable affected accounts, preser
 the database and journals read-only, verify the release checksum and rotate
 credentials at the affected boundaries. Rebuild hosts whose integrity is uncertain.
 
-To decommission a display, run `neodse-server remove-agent`, which also deletes its
+To decommission a display, run `neodse-server remove-agent --tenant "$TENANT_ID" ID`, which also deletes its
 web policy, then `neodse-agent remove-config` locally.
 
 ## Residual risks

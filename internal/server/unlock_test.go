@@ -36,6 +36,9 @@ func lockedTestController(t *testing.T) (*Server, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := database.CreateTenant(t.Context(), testTenant, "Test", "", time.Now()); err != nil {
+		t.Fatal(err)
+	}
 	if err := enrollTestKey(context.Background(), database, "display", strings.Repeat("ab", 32), false, time.Now().UTC()); err != nil {
 		t.Fatal(err)
 	}
@@ -144,7 +147,7 @@ func TestLockedControllerUnlocksWithPassphrase(t *testing.T) {
 	if controller.store == nil {
 		t.Fatal("database is not open after unlock")
 	}
-	if exists, err := controller.store.AgentExists(context.Background(), "display"); err != nil || !exists {
+	if exists, err := controller.store.AgentExists(context.Background(), testTenant, "display"); err != nil || !exists {
 		t.Fatalf("unlocked database lost state: exists=%t error=%v", exists, err)
 	}
 	if _, err := os.Lstat(socketPath); !errors.Is(err, os.ErrNotExist) {
@@ -346,7 +349,7 @@ func TestOpenMaintenanceDatabaseRequiresPassphrase(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer controller.store.Close()
-	if exists, err := controller.store.AgentExists(context.Background(), "display"); err != nil || !exists {
+	if exists, err := controller.store.AgentExists(context.Background(), testTenant, "display"); err != nil || !exists {
 		t.Fatalf("maintenance database: exists=%t error=%v", exists, err)
 	}
 	remaining, err := io.ReadAll(input)
@@ -367,6 +370,9 @@ func TestPlaintextControllerLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	fingerprint := strings.Repeat("ab", 32)
+	if err := created.CreateTenant(t.Context(), testTenant, "Test", "", time.Now()); err != nil {
+		t.Fatal(err)
+	}
 	if err := enrollTestKey(ctx, created, "display", fingerprint, false, time.Now()); err != nil {
 		t.Fatal(err)
 	}
