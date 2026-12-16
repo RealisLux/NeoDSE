@@ -550,8 +550,8 @@ func fleetReconciliation(s *Server, displays []*fleetDisplay) func() bool {
 	}
 }
 
-// fleetRequest sends through production authorization, routing, validation, and storage.
-func fleetRequest(t *testing.T, client *http.Client, base, token, method, path, body string) string {
+// fleetResponse exercises the production HTTPS handler and checks the expected status.
+func fleetResponse(t *testing.T, client *http.Client, base, token, method, path, body string, want int) []byte {
 	t.Helper()
 	request, err := http.NewRequest(method, base+path, strings.NewReader(body))
 	if err != nil {
@@ -570,9 +570,16 @@ func fleetRequest(t *testing.T, client *http.Client, base, token, method, path, 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if response.StatusCode != http.StatusAccepted {
+	if response.StatusCode != want {
 		t.Fatalf("%s %s status=%d response=%s", method, path, response.StatusCode, payload)
 	}
+	return payload
+}
+
+// fleetRequest sends through production authorization, routing, validation, and storage.
+func fleetRequest(t *testing.T, client *http.Client, base, token, method, path, body string) string {
+	t.Helper()
+	payload := fleetResponse(t, client, base, token, method, path, body, http.StatusAccepted)
 	var result struct {
 		EventID string `json:"event_id"`
 	}

@@ -57,7 +57,7 @@ function revealSecret(root, token, done) {
   field.select();
 }
 
-export async function showAdministration(root, view, tenant, accountID, api, signal, reload, notify) {
+export async function showAdministration(root, view, tenant, accountID, api, signal, reload, notify, refreshFleet) {
   const accounts = "/api/v1/service-accounts";
   const tenants = "/api/v1/tenants";
   const members = tenant && `${tenants}/${tenant.id}/members`;
@@ -88,6 +88,80 @@ export async function showAdministration(root, view, tenant, accountID, api, sig
     } finally {
       panel.inert = false;
     }
+  }
+
+  function enrollment() {
+    if (!tenant) {
+      panel.append(element("p", "Choose a tenant in the navigation menu to enroll a display."));
+      return;
+    }
+    const base = `${tenants}/${tenant.id}`;
+    const post = async (step, body) => (await api(`${base}/pairings/${step}`, {
+      method: "POST", signal, body: JSON.stringify(body),
+    })).json();
+    const form = element("form", "", "admin-editor");
+    form.autocomplete = "off";
+    const codeField = input(form, "Code shown on the display");
+    codeField.required = true;
+    codeField.placeholder = "K7MP-4XRT";
+    codeField.maxLength = 9;
+    codeField.spellcheck = false;
+    form.append(element("button", "Review display", "button"));
+    panel.replaceChildren(element("h2", `Enroll in ${tenant.name}`), form);
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      if (panel.inert) return;
+      panel.inert = true;
+      const code = codeField.value.trim();
+      try {
+        const pending = await post("preview", { code });
+        const displays = await read(`${base}/agents`);
+        signal.throwIfAborted();
+        const review = element("form", "", "admin-editor");
+        review.append(element("strong", `${pending.hostname} · ${pending.version}`),
+          element("p", `Check the hostname and agent version on the display. Code expires at ${new Date(pending.expires_at * 1000).toLocaleTimeString()}.`));
+        const label = element("label", "Destination", "form-label");
+        const target = element("select", "", "field");
+        target.append(new Option("New display", ""));
+        for (const item of displays) {
+          const description = [item.friendly_name, item.hostname, item.agent_id].filter(Boolean).join(" · ");
+          target.append(new Option(`Replace ${description}`, item.agent_id));
+        }
+        label.append(target);
+        review.append(label);
+        const name = input(review, "Friendly name (optional)", pending.friendly_name);
+        name.maxLength = 32;
+        target.addEventListener("change", () => {
+          name.value = displays.find((item) => item.agent_id === target.value)?.friendly_name || pending.friendly_name || "";
+        });
+        review.append(element("button", "Approve enrollment", "button"), button("Use another code", enrollment));
+        form.replaceWith(review);
+        review.addEventListener("submit", async (submit) => {
+          submit.preventDefault();
+          if (panel.inert) return;
+          if (target.value && !confirm(`Replace display ${target.value} in ${tenant.name}? The old device will lose access. Its display ID, content and schedules will be kept.`)) return;
+          panel.inert = true;
+          try {
+            const result = await post("approve", {
+              code, request_id: pending.request_id, friendly_name: name.value.trim(), replace_agent_id: target.value,
+            });
+            signal.throwIfAborted();
+            panel.replaceChildren(element("h2", `Enrolled in ${tenant.name}`),
+              element("p", `${result.friendly_name || pending.hostname} · ID ${result.agent_id}`),
+              button("Enroll another display", enrollment));
+            await refreshFleet();
+          } catch (error) {
+            report(error);
+          } finally {
+            panel.inert = false;
+          }
+        });
+      } catch (error) {
+        report(error);
+      } finally {
+        panel.inert = false;
+      }
+    });
   }
 
   function permissions(account, roles) {
@@ -172,6 +246,7 @@ export async function showAdministration(root, view, tenant, accountID, api, sig
   }
 
   try {
+    if (view === "enrollment") return enrollment();
     if (view === "permissions") {
       if (!tenant) {
         panel.append(element("p", "Choose a tenant in the navigation menu to assign permissions."));

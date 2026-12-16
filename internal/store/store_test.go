@@ -8,7 +8,6 @@ package store
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
 	"errors"
@@ -396,80 +395,89 @@ func putTestAgent(t *testing.T, store *Store, agentID string) {
 	}
 }
 
-// TestEnrollmentInvitationLifecycle exercises concurrent consumption and revocation in plaintext storage.
-func TestEnrollmentInvitationLifecycle(t *testing.T) {
-	ctx := t.Context()
-	path := filepath.Join(t.TempDir(), "controller.db")
-	db, err := CreatePlaintext(ctx, path)
-	if err != nil {
+// TestPairingLifecycle covers short-lived, key-bound and single-use approval.
+func TestPairingLifecycle(t *testing.T) {
+	db := openTestStore(t)
+	ctx, now := t.Context(), time.Now()
+	if err := db.CreateTenant(ctx, testTenant, "Test", "", now); err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
-	now := time.Now()
-	expires := now.Add(time.Minute)
-	first, second := strings.Repeat("1a", 32), strings.Repeat("2b", 32)
-	key, rotated := strings.Repeat("3c", 32), strings.Repeat("4d", 32)
-	if err = db.CreateTenant(ctx, testTenant, "Fixture", "", time.Now()); err != nil {
+	key := strings.Repeat("cd", 32)
+	req := Pairing{Hostname: "screen", Version: "v1"}
+	code, p, err := db.RequestPairing(ctx, key, req, now)
+	if err != nil || len(code) != 8 {
 		t.Fatal(err)
 	}
-	if err = db.Invite(ctx, testTenant, "display", first, false, expires); err != nil {
+	if got, poll, err := db.RequestPairing(ctx, key, req, now.Add(time.Minute)); err != nil || got != code || poll != p {
+		t.Fatal("poll changed pairing", err)
+	}
+	if got, err := db.PreviewPairing(ctx, code, now); err != nil || got != p {
 		t.Fatal(err)
 	}
-	if err = db.Invite(ctx, testTenant, "display", second, false, expires); err != nil {
+	a := Approval{TenantID: testTenant, AgentID: "display", Code: code, RequestID: p.RequestID, FriendlyName: "Desk"}
+	if err := db.ApprovePairing(ctx, a, now.Add(PairingLifetime)); !errors.Is(err, ErrNotFound) {
 		t.Fatal(err)
 	}
-	for _, tc := range []struct {
-		id, token string
-		at        time.Time
-	}{{"display", first, now}, {"other", second, now}, {"display", second, expires}} {
-		if err = db.Redeem(ctx, tc.id, tc.token, key, tc.at); !errors.Is(err, ErrNotFound) {
-			t.Fatalf("invalid redemption: %v", err)
-		}
+	now = now.Add(PairingLifetime)
+	next, p2, err := db.RequestPairing(ctx, key, req, now)
+	if err != nil || p2.RequestID == p.RequestID {
+		t.Fatal("expired request was reused", err)
 	}
+	a.Code = next
+	if err := db.ApprovePairing(ctx, a, now); !errors.Is(err, ErrNotFound) {
+		t.Fatal("accepted stale review", err)
+	}
+	a.RequestID = p2.RequestID
 	results := make(chan error, 2)
 	for range 2 {
-		go func() { results <- db.Redeem(ctx, "display", second, key, now) }()
+		go func() { results <- db.ApprovePairing(ctx, a, now) }()
 	}
-	a, b := <-results, <-results
-	if !((a == nil && errors.Is(b, ErrNotFound)) || (b == nil && errors.Is(a, ErrNotFound))) {
-		t.Fatalf("concurrent redemption: %v, %v", a, b)
+	first, second := <-results, <-results
+	if first != nil {
+		first, second = second, first
 	}
-	if err = db.Invite(ctx, testTenant, "display", first, false, expires); !errors.Is(err, ErrConflict) {
-		t.Fatalf("replacement without authorization: %v", err)
+	if first != nil || !errors.Is(second, ErrNotFound) {
+		t.Fatalf("concurrent approvals %v %v", first, second)
 	}
-	if err = db.Invite(ctx, testTenant, "display", first, true, expires); err != nil {
+	if id, name, err := db.Enrollment(ctx, key); err != nil || id != "display" || name != "Desk" {
+		t.Fatal(id, name, err)
+	}
+	if _, err := db.PreviewPairing(ctx, next, now); !errors.Is(err, ErrNotFound) {
 		t.Fatal(err)
 	}
-	if err = db.Redeem(ctx, "display", first, key, now); !errors.Is(err, ErrConflict) {
-		t.Fatalf("rotation to old key: %v", err)
-	}
-	if err = db.Redeem(ctx, "display", first, rotated, now); err != nil {
-		t.Fatal(err)
-	}
-	if current, err := db.AgentKey(ctx, "display"); err != nil || current != rotated {
-		t.Fatalf("rotated key: %v", err)
-	}
-	if err = db.Invite(ctx, testTenant, "pending", second, false, expires); err != nil {
-		t.Fatal(err)
-	}
-	if err = db.RemoveAgent(ctx, testTenant, "pending"); err != nil {
-		t.Fatal(err)
-	}
-	if err = db.Redeem(ctx, "pending", second, key, now); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("redeemed revoked invitation: %v", err)
-	}
-	files, err := filepath.Glob(path + "*")
-	if err != nil || len(files) == 0 {
-		t.Fatal("missing database files")
-	}
-	for _, f := range files {
-		data, err := os.ReadFile(f)
+}
+
+func TestPairingCapacity(t *testing.T) {
+	db := openTestStore(t)
+	ctx, now := t.Context(), time.Now()
+	req := Pairing{Hostname: "display", Version: "1"}
+	var first string
+	for i := range maxPendingPairings {
+		code, _, err := db.RequestPairing(ctx, fmt.Sprintf("%064x", i), req, now)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if bytes.Contains(data, []byte(first)) || bytes.Contains(data, []byte(second)) {
-			t.Fatalf("recoverable invitation in %s", filepath.Base(f))
+		if i == 0 {
+			first = code
 		}
+	}
+	overflow := strings.Repeat("f", 64)
+	if _, _, err := db.RequestPairing(ctx, overflow, req, now); !errors.Is(err, ErrConflict) {
+		t.Fatal("pending limit", err)
+	}
+	key := strings.Repeat("0", 64)
+	if code, _, err := db.RequestPairing(ctx, key, req, now); err != nil || code != first {
+		t.Fatal("capacity broke polling", err)
+	}
+	req.Hostname = "new-hostname"
+	if _, _, err := db.RequestPairing(ctx, key, req, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.PreviewPairing(ctx, first, now); !errors.Is(err, ErrNotFound) {
+		t.Fatal("metadata change kept old review", err)
+	}
+	if _, _, err := db.RequestPairing(ctx, overflow, req, now.Add(PairingLifetime)); err != nil {
+		t.Fatal("expired requests still using capacity", err)
 	}
 }
 
@@ -477,9 +485,13 @@ func enrollTestKey(ctx context.Context, db *Store, id, fingerprint string, repla
 	if err := db.CreateTenant(ctx, testTenant, "Fixture", "", now); err != nil && !errors.Is(err, ErrConflict) {
 		return err
 	}
-	token := rand.Text()
-	if err := db.Invite(ctx, testTenant, id, token, replace, now.Add(time.Minute)); err != nil {
+	return pairTestDevice(ctx, db, testTenant, id, fingerprint, replace, now)
+}
+
+func pairTestDevice(ctx context.Context, db *Store, tenant, id, fingerprint string, replace bool, now time.Time) error {
+	code, request, err := db.RequestPairing(ctx, fingerprint, Pairing{Hostname: "test", Version: "test"}, now)
+	if err != nil {
 		return err
 	}
-	return db.Redeem(ctx, id, token, fingerprint, now)
+	return db.ApprovePairing(ctx, Approval{TenantID: tenant, AgentID: id, Code: code, RequestID: request.RequestID, Replace: replace}, now)
 }

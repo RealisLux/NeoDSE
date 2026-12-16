@@ -66,7 +66,6 @@ func FuzzStrictYAMLDecode(f *testing.F) {
 func TestLoadAgentRejectsUnknownField(t *testing.T) {
 	path := writeConfig(t, `
 agent:
-  id: display-01
   tls_cert: /agent.crt
   tls_key: /agent.key
   unexpected: true
@@ -82,7 +81,6 @@ transport:
 func TestLoadAgentRejectsTransportCredentials(t *testing.T) {
 	path := writeConfig(t, `
 agent:
-  id: display-01
   tls_cert: /agent.crt
   tls_key: /agent.key
 transport:
@@ -97,7 +95,6 @@ transport:
 func TestLoadAgentLogLevel(t *testing.T) {
 	base := `
 agent:
-  id: display-01
   tls_cert: /agent.crt
   tls_key: /agent.key
 transport:
@@ -112,7 +109,7 @@ transport:
 		t.Fatalf("default agent log level = %q, want info", cfg.Agent.LogLevel)
 	}
 
-	invalid := strings.Replace(base, "  id:", "  log_level: trace\n  id:", 1)
+	invalid := strings.Replace(base, "  tls_cert:", "  log_level: trace\n  tls_cert:", 1)
 	if _, err := LoadAgent(writeConfig(t, invalid)); err == nil {
 		t.Fatal("unsupported agent log level was accepted")
 	}
@@ -122,7 +119,6 @@ transport:
 func TestLoadAgentFriendlyName(t *testing.T) {
 	base := `
 agent:
-  id: display-01
   friendly_name: "  Left lobby  "
   tls_cert: /agent.crt
   tls_key: /agent.key
@@ -150,7 +146,6 @@ transport:
 func TestLoadAgentValidationMatrix(t *testing.T) {
 	base := `
 agent:
-  id: display-01
   tls_cert: /agent.crt
   tls_key: /agent.key
   ui_socket: /run/neodse/ui.sock
@@ -164,7 +159,7 @@ serial:
 `
 	tests := map[string]string{
 		"valid":      base,
-		"identifier": strings.Replace(base, "id: display-01", "id: invalid/value", 1),
+		"identifier": strings.Replace(base, "  tls_cert:", "  id: display-01\n  tls_cert:", 1),
 
 		"missing identity key":          strings.Replace(base, "tls_key: /agent.key", "", 1),
 		"missing identity certificate":  strings.Replace(base, "tls_cert: /agent.crt", "", 1),
@@ -213,7 +208,6 @@ func TestAgentSerialBaudRateBounds(t *testing.T) {
 func TestLoadAgentCECDefaultsAndValidation(t *testing.T) {
 	base := `
 agent:
-  id: display-01
   tls_cert: /agent.crt
   tls_key: /agent.key
 transport:
@@ -342,7 +336,6 @@ func TestLoadRejectsConfigurationSymlink(t *testing.T) {
 func TestLoadRejectsMultipleDocuments(t *testing.T) {
 	path := writeConfig(t, `
 agent:
-  id: display-01
   tls_cert: /agent.crt
   tls_key: /agent.key
 transport:
@@ -360,7 +353,6 @@ agent:
 func TestAgentRejectsUnknownProxyEnabledSetting(t *testing.T) {
 	path := writeConfig(t, `
 agent:
-  id: display-01
   tls_cert: /agent.crt
   tls_key: /agent.key
 transport:
@@ -391,7 +383,6 @@ proxy:
 func TestAgentTransportRejectsBasePathAndMissingPort(t *testing.T) {
 	base := `
 agent:
-  id: display-01
   tls_cert: /agent.crt
   tls_key: /agent.key
 transport:

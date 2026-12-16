@@ -10,7 +10,7 @@ Follow these phases in order:
 1. [Install](#install) the verified packages on the controller and displays.
 2. [Bootstrap](#bootstrap) the controller and save its first administrator token.
 3. [Authorize content networks](#authorize-content-networks).
-4. [Enroll the displays](#provision-displays) with one invitation per device.
+4. [Enroll the displays](#provision-displays) with a short pairing code.
 5. [Verify enrollment](#verify-enrollment) before using the dashboard or API.
 
 ## Hardware and hosting
@@ -189,7 +189,12 @@ Use a clean host and a hostname reachable by every display. The agent listener d
 sudo neodse-server bootstrap --agent-url wss://signage.example.net:8443
 ```
 
-Save the administrator token printed once. Bootstrap generates two self-signed certificates with independent keys. The management certificate covers the loopback IP for the local proxy. The agent listener certificate covers the hostname or IP in `--agent-url`. Either listener can use a certificate from your own CA. SQLite starts unattended by default. To encrypt SQLite, supply `--encrypt-database` at bootstrap, choose a passphrase and run `sudo neodse-server unlock` after each start. Legacy installations require a fresh host and new enrollments.
+Save the administrator token printed once. Bootstrap generates two self-signed certificates with independent keys. The management certificate covers the loopback IP for the local proxy. The agent listener certificate covers the hostname or IP in `--agent-url`. Either listener can use a certificate from your own CA. SQLite starts unattended by default. To encrypt SQLite, supply `--encrypt-database` at bootstrap, choose a passphrase and run `sudo neodse-server unlock` after each start.
+
+**Upgrading from manual display IDs** requires a fresh controller database
+and re-enrollment. Back up the existing deployment first. The new schema
+has no migration from the previous database, and the agent rejects a
+configured `agent.id`. Deploy the controller, agent and GTK renderer together.
 
 ### Controller firewall
 
@@ -227,32 +232,53 @@ and [content access](ARCHITECTURE.md#content-access) for the full rules.
 
 Sign in at `https://127.0.0.1:9000/` with the bootstrap administrator token.
 In **Administration → Tenants**, create a tenant for each independent group
-of displays. Copy the ID for this display’s tenant. You can also
+of displays. Bootstrap leaves the tenant list empty. You can also
 [create tenants through the API](OPERATIONS.md#accounts-and-roles).
-Bootstrap leaves the tenant list empty.
 
-Display IDs are unique across the controller. The invitation determines tenant
-ownership. Replacement preserves ownership and content. To move a display,
-remove it from its current tenant, clear the client configuration, then issue
-a fresh invitation in the destination tenant and enroll again. Removal clears
-the previous desired state, web policy, schedules and delivery targets.
+On the display, use the controller’s agent listener address. The friendly
+name is optional. Multiple displays can share the same name and hostname.
 
-On the controller, issue a 15-minute invitation for the display ID. Deliver the secret and the printed SHA-256 fingerprint of the agent listener certificate to the installer through an authenticated, confidential channel.
+```bash
+sudo neodse-agent enroll --server wss://signage.example.net:8443 --friendly-name "Lobby"
+```
+
+Use system trust or add `--ca-file /path/to/ca.pem` for a private CA.
+For a self-signed certificate, compare the fingerprint shown at the prompt
+with the controller’s agent listener certificate before typing `yes`. Obtain
+the fingerprint over a trusted channel by running this on the controller.
+
+```bash
+openssl x509 -in /etc/neodse/agent-listener.crt -outform DER | sha256sum
+```
+
+The command creates `/etc/neodse/agent.crt` and `/etc/neodse/agent.key`,
+prints a code such as `K7MP-4XRT` and starts the agent. For an externally
+issued identity, install the P-256 client leaf certificate and matching
+private key at those paths before running the command.
+
+1. In the dashboard, select the destination tenant as a global administrator.
+2. Open **Administration → Enroll display**. Enter the code from the GTK
+   waiting screen or terminal and select **Review display**.
+3. Verify the tenant, hostname and agent version against the physical display.
+   Choose **New display**, edit the friendly name if needed and select
+   **Approve enrollment**. The agent connects automatically.
+
+The controller generates an immutable display ID when it approves a new
+display. The code is single-use and expires in five minutes. GTK automatically
+shows a fresh code. On a headless display, rerun the same enrollment command
+to see the current code. A restart or lost reply is safe while the display
+retains its private key.
+
+For local administration, the controller’s root CLI accepts the same code at
+a hidden prompt. Use the tenant ID from **Administration → Tenants**.
 
 ```bash
 read -rp 'Tenant ID: ' TENANT_ID
-sudo neodse-server invite-agent --tenant "$TENANT_ID" --id display-001
+sudo neodse-server approve-agent --tenant "$TENANT_ID" --friendly-name "Lobby"
 ```
 
-On the display, run the following command. Add `--ca-file /path/to/ca.pem` for a private CA, or use system trust. For a self-signed certificate, compare the fingerprint at the terminal with the one from the controller before typing `yes`. Paste the invitation at the hidden prompt. Automated installers can supply it on standard input with preconfigured CA trust. Run `sudo neodse-server remove-agent --tenant "$TENANT_ID" display-001` on the controller to cancel an unused invitation or revoke an enrolled display.
-
-```bash
-sudo neodse-agent enroll --server wss://signage.example.net:8443 --id display-001
-```
-
-The command creates `/etc/neodse/agent.crt` and `/etc/neodse/agent.key`, then starts the agent. To use an externally issued device identity, install the P-256 client leaf certificate and matching private key at those paths before enrollment. If the reply is lost, start the agent to recover a committed registration. If the device is still unknown, issue a fresh invitation and repeat enrollment with the existing identity.
-
-To replace a display while preserving its desired content, issue `sudo neodse-server invite-agent --tenant "$TENANT_ID" --id display-001 --replace` and enroll the replacement with the same ID. The current key remains active until the replacement redeems the invitation. To rotate the key on the same display, run `sudo neodse-agent remove-config` locally before enrolling again.
+Set `server.disable_pairing: true` in the controller configuration and restart
+the service to close enrollment. Existing displays can still reconnect.
 
 ## Verify enrollment
 
@@ -271,7 +297,7 @@ sudo journalctl -u neodse-agent --since '-10 minutes'
 ```
 
 With the [authenticated API helper](OPERATIONS.md#api-access), request
-`/api/v1/tenants/{tenantId}/agents/display-001`. Confirm recent state and `is_authenticated: true`.
+`/api/v1/tenants/{tenantId}/agents/{agentId}`. Confirm recent state and `is_authenticated: true`.
 
 Once the display is authenticated, [create a scoped operator account](OPERATIONS.md#accounts-and-roles)
 and [publish the first playlist](OPERATIONS.md#content-and-schedules).
@@ -313,6 +339,15 @@ After changing display units, run `sudo systemctl daemon-reload`, restart
 
 ## Rotate or remove a display
 
-To replace a display and preserve its playlist, issue `sudo neodse-server invite-agent --tenant "$TENANT_ID" --id display-001 --replace`. Enroll the new display with that invitation. The previous key loses authority when redemption commits. For key rotation on the same host, first back up its configuration and run `sudo neodse-agent remove-config` locally to generate a new identity on enrollment.
+Start enrollment on the new display. Review the code in the original tenant,
+choose **Replace** for the existing display and confirm its ID. The CLI
+equivalent is `sudo neodse-server approve-agent --tenant "$TENANT_ID" --replace "$AGENT_ID"`.
+Approval revokes the old key and preserves the ID, content and schedules.
+To rotate the key on the same host, run `sudo neodse-agent remove-config`
+locally before enrolling again.
 
-To decommission a display, run `sudo neodse-server remove-agent --tenant "$TENANT_ID" display-001` on the controller and `sudo neodse-agent remove-config` on the display. Controller removal also deletes its saved state and grants.
+To decommission a display, run `sudo neodse-server remove-agent --tenant "$TENANT_ID" "$AGENT_ID"`
+on the controller and `sudo neodse-agent remove-config` on the display.
+Removal clears desired state, web policy, schedules and delivery targets.
+To move a display, decommission it and enroll it in the destination tenant.
+It will receive a new ID.

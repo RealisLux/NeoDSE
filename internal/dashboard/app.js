@@ -31,7 +31,8 @@ let tenants = [], tenant = null, administrator = false;
 let adminController;
 const tenantBase = () => `/api/v1/tenants/${encodeURIComponent(tenant.id)}`;
 const broadcastLabel = () => `${tenant.name} · ${agents.length} ${agents.length === 1 ? "display" : "displays"}`;
-const confirmationTarget = () => broadcast ? broadcastLabel() : `${selected.agent_id} in ${tenant.name}`;
+const displayName = (agent) => agent.friendly_name || agent.hostname || agent.agent_id;
+const confirmationTarget = () => broadcast ? broadcastLabel() : `${displayName(selected)} (${selected.agent_id}) in ${tenant.name}`;
 
 let roles = new Set();
 let token = "",
@@ -180,11 +181,11 @@ const online = (agent) => agent?.status === "online" && agent.is_authenticated;
 // renderSelectedAgent synchronizes the selected display header with fleet state.
 function renderSelectedAgent() {
   if (!selected) return;
-  $("selected-title").textContent = selected.agent_id;
+  $("selected-title").textContent = displayName(selected);
   $("selected-subtitle").textContent = [
-    selected.friendly_name,
-    selected.hostname || "Hostname unknown",
-    selected.version,
+    selected.friendly_name && (selected.hostname || "Hostname unknown"),
+    selected.version || "Version unknown",
+    `ID ${selected.agent_id}`,
     uptime(selected.uptime_seconds),
     `last seen ${time(selected.last_seen)}`,
   ].filter(Boolean).join(" · ");
@@ -288,9 +289,9 @@ function renderAgents() {
     const row = template.cloneNode(true);
     row.dataset.id = agent.agent_id;
     row.setAttribute("aria-pressed", String(selected?.agent_id === agent.agent_id));
-    row.querySelector(".agent-name").textContent = agent.agent_id;
+    row.querySelector(".agent-name").textContent = displayName(agent);
     row.querySelector(".agent-meta").textContent =
-      agent.friendly_name || agent.hostname || "Hostname unknown";
+      [agent.friendly_name && (agent.hostname || "Hostname unknown"), agent.version || "Version unknown", agent.agent_id.slice(0, 8)].filter(Boolean).join(" · ");
     row.title = [agent.agent_id, agent.friendly_name, agent.hostname, agent.version, time(agent.last_seen)]
       .filter(Boolean).join(" · ");
     renderStatus(row.querySelector(".status"), agent);
@@ -583,7 +584,7 @@ async function command(path, options = {}) {
   if (!endpoint) return null;
   const operation =
     operationLabel(path, options.method) || sentence(path.replaceAll("/", " "));
-  const target = broadcast ? broadcastLabel() : selected.agent_id;
+  const target = broadcast ? broadcastLabel() : displayName(selected);
   try {
     const res = await api(endpoint, options);
     const data = res.status === 204 ? {} : await res.json();
@@ -645,7 +646,7 @@ function setTargetControls() {
   $("inventory").classList.toggle("hidden", broadcast);
   $("broadcast-scope").classList.toggle("hidden", !broadcast);
   const label = selected
-    ? `${selected.agent_id} · ${online(selected) ? "Online" : "Offline"}`
+    ? `${displayName(selected)} · ${selected.agent_id.slice(0, 8)} · ${online(selected) ? "Online" : "Offline"}`
     : "Select a display";
   $("picker").querySelector("span").textContent = label;
   $("current-target").classList.toggle("broadcast", broadcast);
@@ -790,7 +791,7 @@ function clearTenant() {
 }
 
 function isAdminView() {
-  return ["accounts", "tenants", "permissions"].includes(view);
+  return ["accounts", "tenants", "permissions", "enrollment"].includes(view);
 }
 
 function renderWorkspace() {
@@ -815,7 +816,7 @@ function loadAdministration() {
   adminController = new AbortController();
   showAdministration($("administration"), view, tenant, accountID, api, adminController.signal, async () => {
     if (await refresh()) loadAdministration();
-  }, notify);
+  }, notify, refresh);
 }
 
 $("tenant-start").addEventListener("click", () => {
@@ -828,7 +829,7 @@ $("tenant-picker").addEventListener("change", () => {
   refreshController?.abort();
   clearTenant();
   tenant = tenants.find((item) => item.id === $("tenant-picker").value) || null;
-  showView(view === "permissions" ? view : "fleet");
+  showView(["permissions", "enrollment"].includes(view) ? view : "fleet");
   refresh();
 });
 
@@ -855,7 +856,7 @@ async function refresh() {
     const current = tenants.find((item) => item.id === tenant?.id);
     if (tenant && !current) {
       clearTenant();
-      if (view === "permissions") loadAdministration();
+      if (["permissions", "enrollment"].includes(view)) loadAdministration();
     }
     tenant = current || (initial && tenants.length === 1 ? tenants[0] : null);
     roles = new Set(administrator ? ["administrator"] : tenant?.roles || []);

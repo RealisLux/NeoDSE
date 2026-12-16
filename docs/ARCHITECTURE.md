@@ -69,7 +69,7 @@ flowchart LR
 
 The agent opens one control WebSocket directly to the controller. Commands travel toward displays. Status, receipts and live images return on the same connection. The controller's agent listener exposes three routes under `/v2`. Management endpoints use their own HTTP mux and listener.
 
-Each listener has its own server certificate, private key, routes and TCP connection limits. The management API authenticates operators with bearer tokens. The agent listener requests a client certificate during the TLS handshake and checks its public key against the invitation or enrolled identity for each device route.
+Each listener has its own server certificate, private key, routes and TCP connection limits. The management API authenticates operators with bearer tokens. The agent listener requests a client certificate during the TLS handshake and uses the public key to identify pending displays and authorize enrolled devices.
 
 Both listeners run in `neodse-server`. Enrollment, revocation and command delivery use the same controller state, and the control session derives key material from the agent's TLS connection. A separate TLS-terminating gateway would need an authenticated interface for device identity, session ownership and revocation. A TCP load balancer can pass TLS through to the controller.
 
@@ -88,7 +88,7 @@ input.
 
 ## State and delivery
 
-SQLite stores public-key fingerprints, invitation and operator token digests, desired content, schedules, receipts and proxy policy. Database encryption is opt-in at bootstrap. Encrypted databases require a local root unlock after startup. Device private keys stay on displays.
+SQLite stores public-key fingerprints, pairing code and operator token digests, desired content, schedules, receipts and proxy policy. Database encryption is opt-in at bootstrap. Encrypted databases require a local root unlock after startup. Device private keys stay on displays.
 
 Agents manage sessions, hardware and the UI relay. The renderer keeps temporary
 GTK/WebKit state under private `/run/neodse-ui`. Weston and the renderer share
@@ -160,13 +160,24 @@ serial commands. See [configuration](CONFIGURATION.md#sound-and-peripherals).
 
 ## Enrollment
 
-A root administrator issues a short-lived single-use invitation bound to an agent ID. The display generates a P-256 key and a client certificate. TLS proves possession of that key. The invitation authorizes recording its public-key fingerprint. The controller commits the identity, initial state and invitation consumption in one transaction. A replacement invitation also binds the previous fingerprint. See [enrollment](DEPLOYMENT.md#provision-displays).
+The display generates a P-256 key and a client certificate before it has an ID.
+The controller verifies possession of the key during TLS and issues an
+eight-character code bound to that public key. The agent polls every five seconds.
+Polling never extends the five-minute deadline. The controller derives codes from
+random request IDs with a process-local HMAC key and persists only their digests.
+A controller restart can therefore refresh a pending code on the next poll.
+
+A global administrator previews the code in one tenant and approves the reviewed
+request ID. The controller consumes the request, assigns a random 128-bit display
+ID and saves the key fingerprint and initial state in one transaction. Explicit
+replacement rotates the key of a display in that tenant. Subsequent polls with the
+approved key return the assigned ID and friendly name. See [enrollment](DEPLOYMENT.md#provision-displays).
 
 ## Protocol v2
 
 | Agent route | Admission and lifetime |
 | --- | --- |
-| `/v2/enroll/{id}` | Present a client certificate and redeem the invitation on a bounded, short-lived WebSocket. |
+| `/v2/enroll` | Present a client certificate and report hostname, version and optional friendly name. Receive an expiring code, a disabled response or the assigned identity. |
 | `/v2/control/{id}` | Exchange JSON in WebSocket text messages. Match the TLS peer's public key against the enrolled identity before claiming a display slot. Hello and welcome establish a fresh session ID. |
 | `/v2/content/{id}` | Present the enrolled key and current control session ID. Each binary WebSocket bridges one browser connection to the configured loopback proxy. |
 

@@ -141,16 +141,66 @@ paths:
         '409': { description: Conflicting tenant or account state }
     delete:
       tags: [Tenants]
-      summary: Delete a tenant with no displays or active invitations
+      summary: Delete a tenant with no displays
       description: Requires a global administrator.
       responses:
         '204':
-          description: Delete a tenant with no displays or active invitations
+          description: Delete a tenant with no displays
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
         '409': { description: Conflicting tenant or account state }
+  /api/v1/tenants/{tenantId}/pairings/preview:
+    parameters:
+      - $ref: '#/components/parameters/TenantID'
+    post:
+      tags: [Tenants]
+      summary: Review an unpaired display
+      description: Requires a global administrator. The hostname, version and suggested name are supplied by the display. Check them before approval.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/PairingPreviewInput' }
+      responses:
+        '200':
+          description: Review an unpaired display
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PairingReview' }
+        '400': { description: Invalid request }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: Enrollment disabled or administrator required }
+        '404': { description: Unknown tenant, display or active pairing }
+        '409': { description: Conflicting enrollment }
+        '429': { description: Too many pairing attempts }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /api/v1/tenants/{tenantId}/pairings/approve:
+    parameters:
+      - $ref: '#/components/parameters/TenantID'
+    post:
+      tags: [Tenants]
+      summary: Approve the reviewed device key
+      description: Requires a global administrator. Use the code and request_id from preview. Omit replace_agent_id to generate a new display ID. Replacing a display in this tenant revokes its old key and retains its ID, content and schedules.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/PairingApproveInput' }
+      responses:
+        '200':
+          description: Approve the reviewed device key
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PairingResult' }
+        '400': { description: Invalid request }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: Enrollment disabled or administrator required }
+        '404': { description: Unknown tenant, display or active pairing }
+        '409': { description: Conflicting enrollment }
+        '429': { description: Too many pairing attempts }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
   /api/v1/tenants/{tenantId}/members:
     parameters:
       - $ref: '#/components/parameters/TenantID'
@@ -875,9 +925,9 @@ components:
       name: agentId
       in: path
       required: true
-      description: Canonical agent identifier; the exact lowercase value broadcast is reserved for fleet routes.
+      description: Immutable display ID assigned by the controller during enrollment.
       schema: { type: string, minLength: 1, maxLength: 32, pattern: '^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$', not: { enum: [broadcast] } }
-      example: display-001
+      example: 20c540a07f102decf841098a1b9d8dba
     EventID:
       name: eventId
       in: path
@@ -904,6 +954,40 @@ components:
     UnsupportedMediaType: { description: Request body must use application/json, content: { application/json: { schema: { $ref: '#/components/schemas/APIError' } } } }
     RequestTooLarge: { description: Request body exceeds the 1 MiB limit, content: { application/json: { schema: { $ref: '#/components/schemas/APIError' } } } }
   schemas:
+    PairingCode:
+      type: string
+      description: Single-use eight-character display code. Case insensitive with an optional middle hyphen. Expires after five minutes.
+      example: K7MP-4XRT
+    PairingPreviewInput:
+      type: object
+      additionalProperties: false
+      required: [code]
+      properties:
+        code: { $ref: '#/components/schemas/PairingCode' }
+    PairingReview:
+      type: object
+      required: [request_id, hostname, version, friendly_name, expires_at]
+      properties:
+        request_id: { type: string, pattern: '^[0-9a-f]{32}$' }
+        hostname: { type: string }
+        version: { type: string }
+        friendly_name: { type: string, maxLength: 32 }
+        expires_at: { type: integer, format: int64, description: Unix seconds }
+    PairingApproveInput:
+      type: object
+      additionalProperties: false
+      required: [code, request_id]
+      properties:
+        code: { $ref: '#/components/schemas/PairingCode' }
+        request_id: { type: string, pattern: '^[0-9a-f]{32}$' }
+        friendly_name: { type: string, maxLength: 32 }
+        replace_agent_id: { type: string }
+    PairingResult:
+      type: object
+      required: [agent_id, friendly_name]
+      properties:
+        agent_id: { type: string, description: Immutable display identifier }
+        friendly_name: { type: string, maxLength: 32 }
     CanonicalTimestamp:
       type: string
       format: date-time

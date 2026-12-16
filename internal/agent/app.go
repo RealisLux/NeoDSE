@@ -49,11 +49,11 @@ const (
 
 // Run loads agent configuration and maintains transport sessions until cancellation.
 func Run(ctx context.Context, args []string, buildVersion string) error {
-	if len(args) > 0 && isProvisionCommand(args[0]) {
-		return runProvisionCommand(ctx, args)
-	}
 	if buildVersion == "" {
 		buildVersion = "dev"
+	}
+	if len(args) > 0 && isProvisionCommand(args[0]) {
+		return runProvisionCommand(ctx, args, buildVersion)
 	}
 	path := config.DefaultAgentPath
 	var verbose, debug bool
@@ -86,6 +86,9 @@ func Run(ctx context.Context, args []string, buildVersion string) error {
 		a.workers.Wait()
 		a.closeCEC()
 	}()
+	if !a.awaitEnrollment(ctx) {
+		return nil
+	}
 	a.initializeCEC()
 	a.startVNCAuthSupervisor(ctx)
 	if err := a.startProxyRelay(ctx); err != nil {

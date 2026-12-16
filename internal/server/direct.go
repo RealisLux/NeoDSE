@@ -77,7 +77,7 @@ func (l *controllerLink) disconnect(id, conn string) error {
 
 func (s *Server) agentHandler() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /v2/enroll/{id}", s.enrollDevice)
+	mux.HandleFunc("GET /v2/enroll", s.enrollDevice)
 	mux.HandleFunc("GET /v2/control/{id}", s.controlDevice)
 	mux.HandleFunc("GET /v2/content/{id}", s.contentStream)
 	return mux
@@ -85,7 +85,7 @@ func (s *Server) agentHandler() http.Handler {
 
 // The TLS handshake proves possession. Enrollment or the SQLite key binding authorizes that key.
 func deviceKey(r *http.Request) (string, bool) {
-	if !identity.ValidAgentID(r.PathValue("id")) || r.TLS == nil || len(r.TLS.PeerCertificates) != 1 {
+	if r.TLS == nil || len(r.TLS.PeerCertificates) != 1 {
 		return "", false
 	}
 	leaf := r.TLS.PeerCertificates[0]
@@ -100,6 +100,9 @@ func deviceKey(r *http.Request) (string, bool) {
 }
 
 func (s *Server) allowedDevice(r *http.Request) (string, bool) {
+	if !identity.ValidAgentID(r.PathValue("id")) {
+		return "", false
+	}
 	key, ok := deviceKey(r)
 	if !ok {
 		return "", false
@@ -108,43 +111,6 @@ func (s *Server) allowedDevice(r *http.Request) (string, bool) {
 	defer cancel()
 	stored, err := s.store.AgentKey(ctx, r.PathValue("id"))
 	return key, err == nil && stored == key
-}
-
-func (s *Server) enrollDevice(w http.ResponseWriter, r *http.Request) {
-	key, ok := deviceKey(r)
-	if !ok {
-		http.Error(w, "invalid device identity", http.StatusForbidden)
-		return
-	}
-	select {
-	case s.link.pending <- struct{}{}:
-		defer func() { <-s.link.pending }()
-	default:
-		http.Error(w, "busy", http.StatusServiceUnavailable)
-		return
-	}
-	ws, err := websocket.Accept(w, r, nil)
-	if err != nil {
-		return
-	}
-	defer ws.CloseNow()
-	ws.SetReadLimit(256)
-	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
-	defer cancel()
-	kind, token, err := ws.Read(ctx)
-	if err != nil || kind != websocket.MessageText || len(token) != 64 {
-		return
-	}
-	id := r.PathValue("id")
-	err = s.store.Redeem(ctx, id, string(token), key, time.Now())
-	clear(token)
-	if err != nil {
-		_ = ws.Write(ctx, websocket.MessageText, []byte("rejected"))
-		return
-	}
-	// Validate again before evicting so a reconnect using the replacement key survives.
-	s.authenticatedSession(ctx, id)
-	_ = ws.Write(ctx, websocket.MessageText, []byte("enrolled"))
 }
 
 func (s *Server) controlDevice(w http.ResponseWriter, r *http.Request) {

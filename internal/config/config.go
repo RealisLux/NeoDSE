@@ -52,7 +52,7 @@ type Agent struct {
 
 // AgentSettings identifies an agent and its local security-sensitive endpoints.
 type AgentSettings struct {
-	ID                string `yaml:"id"`
+	ID                string `yaml:"-"` // Resolved from the controller by proof of key possession.
 	FriendlyName      string `yaml:"friendly_name"`
 	TLSCert           string `yaml:"tls_cert"`
 	TLSKey            string `yaml:"tls_key"`
@@ -99,6 +99,7 @@ type Server struct {
 
 // ServerSettings contains controller listeners, secrets, storage, and retention policy.
 type ServerSettings struct {
+	DisablePairing    bool             `yaml:"disable_pairing,omitempty"`
 	ContentProxy      string           `yaml:"content_proxy,omitempty"`
 	ContentLimits     ConnectionLimits `yaml:"content_limits,omitempty"`
 	AgentListen       string           `yaml:"agent_listen"`
@@ -175,9 +176,7 @@ func ValidateAgent(cfg Agent) (Agent, error) {
 	if !isAbsoluteLinuxPath(cfg.Agent.UISocket) || len(cfg.Agent.UISocket) >= 108 {
 		return cfg, errors.New("agent.ui_socket must be an absolute path shorter than 108 bytes")
 	}
-	if !identity.ValidAgentID(cfg.Agent.ID) {
-		return cfg, errors.New("agent.id must be 1-32 characters using letters, digits, underscore, or hyphen")
-	}
+
 	if _, err := WSSOrigin(cfg.Transport.URL); err != nil {
 		return cfg, err
 	}

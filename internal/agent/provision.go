@@ -11,7 +11,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -19,17 +18,14 @@ import (
 
 	"github.com/RealisLux/NeoDSE/internal/config"
 	"github.com/RealisLux/NeoDSE/internal/device"
-	"github.com/RealisLux/NeoDSE/internal/identity"
 	"github.com/RealisLux/NeoDSE/internal/provisioning"
-	"github.com/coder/websocket"
 	"go.yaml.in/yaml/v3"
 )
 
 // agentBootstrapConfig constructs a complete unprovisioned agent configuration.
-func agentBootstrapConfig(agentID, friendlyName string) config.Agent {
+func agentBootstrapConfig(friendlyName string) config.Agent {
 	return config.Agent{
 		Agent: config.AgentSettings{
-			ID:           agentID,
 			FriendlyName: friendlyName,
 			UISocket:     filepath.Join(config.DefaultRuntimeDir, "ui.sock"),
 			LogLevel:     "info",
@@ -105,7 +101,7 @@ func ensureAgentIdentity(settings config.AgentSettings, create func(string, []by
 			return err
 		}
 	}
-	cert, err := device.NewCertificate(settings.ID, key)
+	cert, err := device.NewCertificate("NeoDSE display", key)
 	if err != nil {
 		return err
 	}
@@ -113,7 +109,7 @@ func ensureAgentIdentity(settings config.AgentSettings, create func(string, []by
 }
 
 var provisionCommands = []struct{ name, summary string }{
-	{"enroll", "Register this display using a controller invitation"},
+	{"enroll", "Start this display and show its pairing code"},
 	{"trust-server", "Verify a renewed controller certificate locally"},
 	{"remove-config", "Stop the agent and remove its enrollment"},
 }
@@ -127,7 +123,7 @@ func isProvisionCommand(name string) bool {
 	return false
 }
 
-func runProvisionCommand(ctx context.Context, args []string) error {
+func runProvisionCommand(ctx context.Context, args []string, version string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -137,10 +133,9 @@ func runProvisionCommand(ctx context.Context, args []string) error {
 	name := args[0]
 	flags := flag.NewFlagSet(name, flag.ContinueOnError)
 	path := flags.String("config", config.DefaultAgentPath, "agent configuration file")
-	var origin, id, ca, friendly string
+	var origin, ca, friendly string
 	if name == "enroll" {
 		flags.StringVar(&origin, "server", "", "controller wss://hostname:port")
-		flags.StringVar(&id, "id", "", "display identifier")
 		flags.StringVar(&friendly, "friendly-name", "", "display label")
 	}
 	if name != "remove-config" {
@@ -179,18 +174,16 @@ func runProvisionCommand(ctx context.Context, args []string) error {
 		cfg.Agent.PinnedCertificate = ""
 		cfg.Agent.CAFile = ca
 	} else {
-		if !identity.ValidAgentID(id) {
-			return errors.New("valid --id is required")
-		}
+
 		if _, err := config.WSSOrigin(origin); err != nil {
 			return err
 		}
 		if fresh {
-			cfg = agentBootstrapConfig(id, friendly)
+			cfg = agentBootstrapConfig(friendly)
 			cfg.Transport.URL = origin
 			cfg.Agent.TLSCert, cfg.Agent.TLSKey = agentIdentityPaths(absolute)
 			cfg.Agent.CAFile = ca
-		} else if cfg.Agent.ID != id || cfg.Transport.URL != origin || ca != "" && ca != cfg.Agent.CAFile {
+		} else if cfg.Transport.URL != origin || ca != "" && ca != cfg.Agent.CAFile {
 			return errors.New("existing enrollment differs; use trust-server for certificate renewal or remove-config for a new identity")
 		}
 	}
@@ -207,14 +200,6 @@ func runProvisionCommand(ctx context.Context, args []string) error {
 		}
 		return provisioning.Run("systemctl", "restart", "neodse-agent.service")
 	}
-	token, err := provisioning.ReadPassphrase(ctx, os.Stdin, os.Stderr, "One-time invitation: ", 64)
-	if err != nil {
-		return err
-	}
-	defer clear(token)
-	if len(token) != 64 {
-		return errors.New("expected a 64-character invitation")
-	}
 	if err := ensureAgentIdentity(cfg.Agent, provisioning.CreateServiceFile); err != nil {
 		return err
 	}
@@ -223,14 +208,22 @@ func runProvisionCommand(ctx context.Context, args []string) error {
 		return fmt.Errorf("load agent certificate and key: %w", err)
 	}
 	defer client.CloseIdleConnections()
-	// Save endpoint, trust, and identity before redemption. A lost response can be recovered by starting the service.
+	// The service can resume pairing from the same key after a reboot.
 	if fresh {
 		if err = writeAgentConfig(absolute, cfg); err != nil {
 			return err
 		}
 	}
-	if err = redeemInvitation(ctx, client, cfg, token); err != nil {
-		return err
+	// A headless installer can see the same code as GTK. The service
+	// continues polling after this command exits.
+	if reply, err := requestEnrollment(ctx, client, cfg, version); err != nil {
+		fmt.Fprintln(os.Stderr, "Controller unavailable. The service will retry enrollment.")
+	} else if reply.Disabled {
+		fmt.Fprintln(os.Stderr, "New pairing requests are disabled on this controller.")
+	} else if reply.AgentID != "" {
+		fmt.Fprintf(os.Stdout, "Enrolled display %s\n", reply.AgentID)
+	} else {
+		fmt.Fprintf(os.Stdout, "Pairing code %s-%s\nApprove in the dashboard before %s.\n", reply.Code[:4], reply.Code[4:], time.Unix(reply.ExpiresAt, 0).UTC().Format(time.RFC3339))
 	}
 	err = provisioning.Run("systemctl", "enable", "neodse-agent.service")
 	if err == nil {
@@ -252,33 +245,11 @@ func confirmTrust(ctx context.Context, cfg *config.Agent) error {
 		return errors.New("an interactive terminal or trusted --ca-file is required")
 	}
 	defer tty.Close()
-	fmt.Fprintf(tty, "Controller %s\nValid %s through %s\nCertificate SHA-256 %s\nCompare this fingerprint with the controller invitation.\n", cfg.Transport.URL, cert.NotBefore.UTC().Format(time.RFC3339), cert.NotAfter.UTC().Format(time.RFC3339), device.Fingerprint(cert.Raw))
+	fmt.Fprintf(tty, "Controller %s\nValid %s through %s\nCertificate SHA-256 %s\nCompare this fingerprint with the controller agent listener certificate.\n", cfg.Transport.URL, cert.NotBefore.UTC().Format(time.RFC3339), cert.NotAfter.UTC().Format(time.RFC3339), device.Fingerprint(cert.Raw))
 	answer, err := provisioning.ReadPassphrase(ctx, tty, tty, "Trust this certificate? Type yes: ", 8)
 	if err != nil || string(answer) != "yes" {
 		return errors.New("certificate trust declined")
 	}
 	cfg.Agent.PinnedCertificate = string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw}))
-	return nil
-}
-
-func redeemInvitation(ctx context.Context, client *http.Client, cfg config.Agent, token []byte) error {
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-	ws, _, err := websocket.Dial(ctx, strings.TrimRight(cfg.Transport.URL, "/")+"/v2/enroll/"+cfg.Agent.ID, &websocket.DialOptions{HTTPClient: client})
-	if err != nil {
-		return err
-	}
-	defer ws.CloseNow()
-	ws.SetReadLimit(64)
-	if err = ws.Write(ctx, websocket.MessageText, token); err != nil {
-		return err
-	}
-	_, reply, err := ws.Read(ctx)
-	if err != nil {
-		return fmt.Errorf("enrollment reply unavailable; start the agent to recover a committed enrollment: %w", err)
-	}
-	if string(reply) != "enrolled" {
-		return errors.New("invitation rejected")
-	}
 	return nil
 }

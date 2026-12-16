@@ -7,13 +7,9 @@ package store
 
 import (
 	"context"
-	"crypto/sha256"
 	"database/sql"
-	"errors"
 	"time"
 
-	"github.com/RealisLux/NeoDSE/internal/identity"
-	"github.com/RealisLux/NeoDSE/internal/instruction"
 	"github.com/RealisLux/NeoDSE/internal/protocol"
 )
 
@@ -38,20 +34,7 @@ type AgentStatus struct {
 
 // RemoveAgent deletes an agent and all dependent operational records.
 func (store *Store) RemoveAgent(ctx context.Context, tenant, agentID string) error {
-	tx, err := store.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	invitation := requireChanged(tx.ExecContext(ctx, "DELETE FROM enrollment_invitations WHERE agent_id=? AND tenant_id=?", agentID, tenant))
-	if invitation != nil && !errors.Is(invitation, ErrNotFound) {
-		return invitation
-	}
-	err = requireChanged(tx.ExecContext(ctx, "DELETE FROM agent_credentials WHERE agent_id=? AND tenant_id=?", agentID, tenant))
-	if err != nil && !(errors.Is(err, ErrNotFound) && invitation == nil) {
-		return err
-	}
-	return tx.Commit()
+	return mapSQLError(requireChanged(store.db.ExecContext(ctx, "DELETE FROM agent_credentials WHERE agent_id=? AND tenant_id=?", agentID, tenant)))
 }
 
 // AgentKey returns the SHA-256 fingerprint of the enrolled SubjectPublicKeyInfo.
@@ -67,77 +50,6 @@ func (store *Store) AgentIdentity(ctx context.Context, id string) (string, strin
 	return key, tenant, mapSQLError(err)
 }
 
-// Invite binds redemption to the current enrollment, including its absence.
-func (store *Store) Invite(ctx context.Context, tenant, id, token string, replace bool, expires time.Time) error {
-	tx, err := store.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	var previous, owner string
-	err = tx.QueryRowContext(ctx, "SELECT key_fingerprint,tenant_id FROM agent_credentials WHERE agent_id=?", id).Scan(&previous, &owner)
-	if err == nil && owner != tenant {
-		return ErrConflict
-	}
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return err
-	}
-	var exists bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM tenants WHERE id=?)`, tenant).Scan(&exists); err != nil {
-		return err
-	}
-	if !exists {
-		return ErrNotFound
-	}
-	if replace != (previous != "") {
-		return ErrConflict
-	}
-	digest := sha256.Sum256([]byte(token))
-	err = requireChanged(tx.ExecContext(ctx, `INSERT INTO enrollment_invitations(tenant_id,agent_id,digest,expires_at,previous_key) VALUES(?,?,?,?,?)
- ON CONFLICT(agent_id) DO UPDATE SET digest=excluded.digest,expires_at=excluded.expires_at,previous_key=excluded.previous_key WHERE tenant_id=excluded.tenant_id`, tenant, id, digest[:], expires.Unix(), previous))
-	if errors.Is(err, ErrNotFound) {
-		return ErrConflict
-	}
-	if err != nil {
-		return err
-	}
-	return tx.Commit()
-}
-
-// Redeem installs the key and consumes the invitation in one write transaction.
-func (store *Store) Redeem(ctx context.Context, id, token, fingerprint string, now time.Time) error {
-	tx, err := store.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	digest := sha256.Sum256([]byte(token))
-	var previous, tenant string
-	err = tx.QueryRowContext(ctx, `DELETE FROM enrollment_invitations WHERE agent_id=? AND digest=? AND expires_at>? AND
- previous_key=COALESCE((SELECT key_fingerprint FROM agent_credentials WHERE agent_id=? AND tenant_id=enrollment_invitations.tenant_id),'') RETURNING previous_key,tenant_id`, id, digest[:], now.Unix(), id).Scan(&previous, &tenant)
-	if err != nil {
-		return mapSQLError(err)
-	}
-	if previous == fingerprint {
-		return ErrConflict
-	}
-	stamp := storeTimestamp(now)
-	if previous == "" {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO agent_credentials(tenant_id,agent_id,key_fingerprint,created_at,updated_at) VALUES(?,?,?,?,?)`, tenant, id, fingerprint, stamp, stamp); err != nil {
-			return mapSQLError(err)
-		}
-		state := instruction.DefaultState()
-		_, err = tx.ExecContext(ctx, `INSERT INTO desired_states(agent_id,generation,revision,content_mode,interval_seconds,start_at,updated_at) VALUES(?,?,1,?,0,0,?)`,
-			id, identity.RandomHex(16), state.Content.Mode, stamp)
-	} else {
-		_, err = tx.ExecContext(ctx, `UPDATE agent_credentials SET key_fingerprint=?,updated_at=? WHERE agent_id=? AND tenant_id=?`, fingerprint, stamp, id, tenant)
-	}
-	if err != nil {
-		return mapSQLError(err)
-	}
-	return tx.Commit()
-}
-
 // AgentExists reports whether an identifier has an enrolled key.
 func (store *Store) AgentExists(ctx context.Context, tenant, agentID string) (bool, error) {
 	var exists bool
@@ -150,7 +62,7 @@ func (store *Store) AgentIDs(ctx context.Context, tenant string) ([]string, erro
 	return collectStrings(store.db.QueryContext(ctx, `SELECT agent_id FROM agent_credentials WHERE tenant_id=? ORDER BY agent_id`, tenant))
 }
 
-const selectAgentStatus = `SELECT c.agent_id,COALESCE(st.friendly_name,''),COALESCE(st.protocol,?),
+const selectAgentStatus = `SELECT c.agent_id,COALESCE(NULLIF(c.assigned_name,''),st.friendly_name,''),COALESCE(st.protocol,?),
 	COALESCE(st.hostname,''),COALESCE(st.version,''),COALESCE(st.started_at,''),COALESCE(st.uptime_seconds,0),
 	COALESCE(st.last_event_id,''),COALESCE(st.cec_enabled,0),COALESCE(st.cec_power_status,'unknown'),
 	COALESCE(st.cec_output,''),COALESCE(st.cec_checked_at,''),COALESCE(st.reported_at,''),st.last_seen

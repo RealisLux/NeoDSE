@@ -40,6 +40,9 @@ func (store *Store) Cleanup(ctx context.Context, now time.Time, retention Retent
 	if retention.Events <= 0 {
 		return errorsInvalid("retention durations must be positive")
 	}
+	if _, err := store.db.ExecContext(ctx, `DELETE FROM pending_pairings WHERE expires_at<=?`, now.Unix()); err != nil {
+		return err
+	}
 	cutoff := storeTimestamp(now.Add(-retention.Events))
 	for {
 		result, err := store.db.ExecContext(ctx, `DELETE FROM command_events WHERE event_id IN (SELECT event_id FROM command_events WHERE created_at<? ORDER BY created_at,event_id LIMIT ?)`, cutoff, retentionBatchSize)

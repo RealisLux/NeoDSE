@@ -19,7 +19,7 @@ dashboard or API to manage displays in their assigned tenants.
    and [bootstrap each display](DEPLOYMENT.md#displays).
 4. [Authorize the content networks](DEPLOYMENT.md#authorize-content-networks)
    that host your pages and their supporting resources.
-5. [Create a tenant and issue a display invitation](DEPLOYMENT.md#provision-displays) on the
+5. [Create a tenant and approve a display code](DEPLOYMENT.md#provision-displays) on the
    controller. [Verify enrollment](DEPLOYMENT.md#verify-enrollment)
    by checking for a recent, authenticated agent before publishing content.
 

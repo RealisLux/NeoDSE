@@ -72,6 +72,12 @@ func (s *Server) registerAPIRoutes(mux *http.ServeMux) {
 		http.MethodPut:    {capability: capAccounts, handler: s.writeMember},
 		http.MethodDelete: {capability: capAccounts, handler: s.writeMember},
 	})
+	s.registerAPIPath(mux, "/api/v1/tenants/{tenantId}/pairings/preview", map[string]apiRoute{
+		http.MethodPost: {capability: capAccounts, handler: s.previewPairing},
+	})
+	s.registerAPIPath(mux, "/api/v1/tenants/{tenantId}/pairings/approve", map[string]apiRoute{
+		http.MethodPost: {capability: capAccounts, handler: s.approvePairing},
+	})
 }
 
 // registerActionRoutes gives single-agent and broadcast operations the same

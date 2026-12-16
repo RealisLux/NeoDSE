@@ -34,12 +34,11 @@ The shared controller-to-proxy key is 64 hexadecimal characters. Bootstrap write
 
 ## Agent
 
-Enrollment generates the agent configuration and device identity. Field names below include their YAML mapping prefix.
+Enrollment generates the agent configuration and device identity. The agent retrieves its immutable ID from the controller at startup. Omit `agent.id` from YAML. Field names below include their YAML mapping prefix.
 
 | Field | Value or behavior |
 | --- | --- |
-| `agent.id` | Required. 1–32 ASCII letters, digits, `_` or `-`, starting with a letter or digit. `broadcast` is reserved for fleet API routes. |
-| `agent.friendly_name` | Optional trimmed UTF-8 label, at most 32 characters, with no NUL. Shown on the waiting screen and over playlist content unless hidden by the UI settings. |
+| `agent.friendly_name` | Optional friendly name suggested during pairing, up to 32 characters. The administrator chooses the final label during approval. Shown on the waiting screen and over playlist content unless hidden by the UI settings. |
 | `agent.tls_cert` | Absolute path to the PEM device certificate. Enrollment creates `/etc/neodse/agent.crt` with the packaged configuration. |
 | `agent.tls_key` | Absolute path to the matching PEM private key, normally `/etc/neodse/agent.key`. |
 | `agent.ca_file`, `agent.pinned_certificate` | Optional CA path or explicitly accepted certificate for this endpoint. |
@@ -262,7 +261,7 @@ the defaults below.
 | `NEODSE_UI_STATUS_ANIMATION` | `show` | Animate the activity dots on status screens. With `hide` or GTK animations disabled, the dots stay still |
 | `NEODSE_UI_STATUS_LOGO` | `show` | Static colored N indicating connection health on status screens and during playlist playback |
 | `NEODSE_UI_ALERT_SYMBOL` | `show` | Show a translucent symbol in the center with the screen border. It follows the border’s severity and flash timing. Banners work independently |
-| `NEODSE_UI_FRIENDLY_NAME` | `show` | Display-name overlay when `agent.friendly_name` is configured |
+| `NEODSE_UI_FRIENDLY_NAME` | `show` | Display-name overlay when a friendly name is assigned |
 | `NEODSE_UI_CLOCK` | `show` | Current device-local time in 24-hour `HH:MM:SS` format |
 | `NEODSE_UI_DEVICE_INFO` | `hide` | Agent name and LAN address on status screens |
 | `NEODSE_UI_STATUS_MESSAGE` | `hide` | Show additional agent diagnostics below the status-screen illustration and heading |
@@ -301,6 +300,7 @@ that page recovers or is replaced.
 | Field | Value or behavior |
 | --- | --- |
 | `server.listen` | Private management listener, normally `127.0.0.1:9000`. |
+| `server.disable_pairing` | Defaults to `false`. Set to `true` to disable new pairing codes and approvals while allowing enrolled keys to reconnect. |
 | `server.agent_listen` | IP and TCP port for direct device WebSockets, normally `0.0.0.0:8443`. |
 | `server.agent_url` | WSS origin advertised to installers. Include this hostname or IP in the agent listener certificate SAN. |
 | `server.content_proxy` | Fixed loopback upstream for authenticated content streams, default `127.0.0.1:3128`. Match `proxy.listen`. |

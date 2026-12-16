@@ -72,6 +72,7 @@ neodse_api() {
 neodse_api https://127.0.0.1:9000/api/v1/session
 read -rp 'Tenant ID from the session response: ' TENANT_ID
 neodse_api "https://127.0.0.1:9000/api/v1/tenants/${TENANT_ID}/agents"
+read -rp 'Display ID from agent_id: ' AGENT_ID
 ```
 
 Do not export the token or enable shell tracing. When finished, run
@@ -101,7 +102,14 @@ In the dashboard, open **Administration → Tenants** to create or rename a
 tenant and copy its ID. Use **Accounts** to create an operator, save its token
 or rotate credentials. Select a tenant and open **Permissions** to assign
 roles. Clearing every checkbox and saving revokes access to that tenant.
-A tenant can be deleted once its displays and active invitations are removed.
+To [enroll a display](DEPLOYMENT.md#provision-displays), select the tenant
+and open **Enroll display**. API clients can POST `{"code":"K7MP-4XRT"}` to
+`/api/v1/tenants/{tenantId}/pairings/preview`, check the hostname and version,
+then POST the same `code` with the returned `request_id` and an optional
+`friendly_name` to `/api/v1/tenants/{tenantId}/pairings/approve`. Both routes
+require a global administrator. Save the returned `agent_id` for display actions.
+Only supply `replace_agent_id` when deliberately replacing an existing device.
+A tenant can be deleted once its displays are removed.
 
 To use the API, sign in as a global administrator. Create the tenant once,
 or use the ID of an existing tenant returned by `GET /api/v1/session`.
@@ -155,7 +163,7 @@ then publish one to six HTTP(S) pages to a display:
 ```bash
 neodse_api --request PUT -H 'Content-Type: application/json' \
   --data '{"urls":["https://signage.example/a","https://signage.example/b"],"interval":30,"proxy_allow":["https://assets.example"]}' \
-  "https://127.0.0.1:9000/api/v1/tenants/${TENANT_ID}/agents/display-001/playlist"
+  "https://127.0.0.1:9000/api/v1/tenants/${TENANT_ID}/agents/${AGENT_ID}/playlist"
 ```
 
 Page origins are authorized automatically. Add API, redirect, font, script and
@@ -181,21 +189,21 @@ rotation timing and current position. The equivalent API request is:
 
 ```bash
 neodse_api --request POST \
-  "https://127.0.0.1:9000/api/v1/tenants/${TENANT_ID}/agents/display-001/playlist/reload"
+  "https://127.0.0.1:9000/api/v1/tenants/${TENANT_ID}/agents/${AGENT_ID}/playlist/reload"
 ```
 
 To restore the waiting screen:
 
 ```bash
 neodse_api --request DELETE \
-  "https://127.0.0.1:9000/api/v1/tenants/${TENANT_ID}/agents/display-001/playlist"
+  "https://127.0.0.1:9000/api/v1/tenants/${TENANT_ID}/agents/${AGENT_ID}/playlist"
 ```
 
 To revoke web-content access while retaining the saved playlist:
 
 ```bash
 neodse_api --request POST \
-  "https://127.0.0.1:9000/api/v1/tenants/${TENANT_ID}/agents/display-001/proxy/revoke"
+  "https://127.0.0.1:9000/api/v1/tenants/${TENANT_ID}/agents/${AGENT_ID}/proxy/revoke"
 ```
 
 Revocation blocks new authorizations as soon as it is saved and closes existing
@@ -219,7 +227,7 @@ create, replace or delete it; all scoped roles can read it. For example:
 ```bash
 neodse_api --request POST -H 'Content-Type: application/json' \
   --data '{"days":["monday","tuesday","wednesday","thursday","friday"],"power_on":"08:00","power_off":"18:00","enabled":true,"reminder_enabled":true}' \
-  "https://127.0.0.1:9000/api/v1/tenants/${TENANT_ID}/agents/display-001/schedules"
+  "https://127.0.0.1:9000/api/v1/tenants/${TENANT_ID}/agents/${AGENT_ID}/schedules"
 ```
 
 This switches a compatible screen through HDMI-CEC and shows warning banners
@@ -232,7 +240,7 @@ synchronization, broadcasts and other operations.
 Connect monitoring tools with an administrator-supplied script or webhook adapter
 that calls the API. Store its token and controller certificate through your
 secret-management process. The examples below use the [`neodse_api` helper](#api-access)
-and an tenant membershipd to `display-001`.
+and a tenant membership with the appropriate role.
 
 ### Display a banner and play a notification
 
@@ -241,9 +249,9 @@ Assign `alert_operator` for both the banner and the sound:
 ```bash
 neodse_api --request POST -H 'Content-Type: application/json' \
   --data '{"message":"Database latency above threshold","severity":"critical","duration_seconds":60}' \
-  "https://127.0.0.1:9000/api/v1/tenants/${TENANT_ID}/agents/display-001/banner"
+  "https://127.0.0.1:9000/api/v1/tenants/${TENANT_ID}/agents/${AGENT_ID}/banner"
 neodse_api --request POST \
-  "https://127.0.0.1:9000/api/v1/tenants/${TENANT_ID}/agents/display-001/sound/critical"
+  "https://127.0.0.1:9000/api/v1/tenants/${TENANT_ID}/agents/${AGENT_ID}/sound/critical"
 ```
 
 Banners hold up to 256 Unicode characters on one line, truncated with an
@@ -283,7 +291,7 @@ Use `alert_operator` to show a border with the same `info` (blue), `warning`
 ```bash
 neodse_api --request POST -H 'Content-Type: application/json' \
   --data '{"severity":"critical","duration_seconds":60}' \
-  "https://127.0.0.1:9000/api/v1/tenants/${TENANT_ID}/agents/display-001/border"
+  "https://127.0.0.1:9000/api/v1/tenants/${TENANT_ID}/agents/${AGENT_ID}/border"
 ```
 
 Like a banner, the border lasts 1–300 seconds and expires automatically. A new request
@@ -309,7 +317,7 @@ turn the screen on:
 
 ```bash
 neodse_api --request POST \
-  "https://127.0.0.1:9000/api/v1/tenants/${TENANT_ID}/agents/display-001/display/on"
+  "https://127.0.0.1:9000/api/v1/tenants/${TENANT_ID}/agents/${AGENT_ID}/display/on"
 ```
 
 Serial actions require `alert_operator`, enabled serial configuration and a
@@ -321,7 +329,7 @@ pending serial I/O. For a supported beacon:
 ```bash
 neodse_api --request POST -H 'Content-Type: application/json' \
   --data '{"command":"beacon","state":"blink","period_ms":500}' \
-  "https://127.0.0.1:9000/api/v1/tenants/${TENANT_ID}/agents/display-001/serial"
+  "https://127.0.0.1:9000/api/v1/tenants/${TENANT_ID}/agents/${AGENT_ID}/serial"
 ```
 
 The integration controls request ordering, routing and repeat notifications.
@@ -476,7 +484,7 @@ quickly: a locked controller refuses connections on its API port, including
 `/healthz`, and `sudo test -S /run/neodse-server/unlock.sock` succeeds only while
 it waits for the passphrase.
 
-The root commands that open the database, `invite-agent`, `remove-agent` and
+The root commands that open the database, `approve-agent`, `remove-agent` and
 `recover-admin`, also ask for the passphrase. They work whether the service is
 running or not. When standard input is not a terminal, every command reads the
 passphrase from its first line, for example piped from a secret manager. Never

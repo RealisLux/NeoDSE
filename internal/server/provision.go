@@ -1,4 +1,4 @@
-// File purpose: Manages controller maintenance and device invitations.
+// File purpose: Manages controller maintenance and device pairing.
 // Copyright (c) 2026 RealisLux
 // SPDX-License-Identifier: MIT
 // Project: https://github.com/RealisLux/NeoDSE
@@ -20,9 +20,9 @@ import (
 	"unicode/utf8"
 
 	"github.com/RealisLux/NeoDSE/internal/config"
-	"github.com/RealisLux/NeoDSE/internal/device"
 	"github.com/RealisLux/NeoDSE/internal/identity"
 	"github.com/RealisLux/NeoDSE/internal/provisioning"
+	"github.com/RealisLux/NeoDSE/internal/store"
 )
 
 // maintenanceCommands lists the root commands of neodse-server in the order --help shows them.
@@ -30,7 +30,7 @@ var maintenanceCommands = []struct{ name, summary string }{
 	{"bootstrap", "Create the controller configuration, keys and database"},
 	{"unlock", "Unlock an encrypted controller database after startup"},
 	{"change-passphrase", "Replace the database passphrase"},
-	{"invite-agent", "Issue a one-time enrollment invitation"},
+	{"approve-agent", "Approve a display pairing code in a tenant"},
 	{"remove-agent", "Remove a display and revoke its identity"},
 	{"recover-admin", "Issue a new administrator token"},
 	{"renew-certificate", "Replace a generated API or agent listener certificate"},
@@ -62,7 +62,7 @@ func runProvisionCommand(ctx context.Context, args []string) error {
 		return bootstrapServer(ctx, args[1:])
 	case "renew-certificate":
 		return renewServerCertificate(args[1:])
-	case "invite-agent":
+	case "approve-agent":
 		return manageDevice(ctx, true, args[1:])
 	case "remove-agent":
 		return manageDevice(ctx, false, args[1:])
@@ -247,25 +247,25 @@ func closeProvisioningDatabase(s *Server) {
 	}
 }
 
-// manageDevice is local to the controller; only the token digest enters SQLite.
-func manageDevice(ctx context.Context, invite bool, args []string) error {
+// manageDevice keeps pairing codes off the command line.
+func manageDevice(ctx context.Context, approve bool, args []string) error {
 	name := "remove-agent"
-	if invite {
-		name = "invite-agent"
+	if approve {
+		name = "approve-agent"
 	}
 	f := flag.NewFlagSet(name, flag.ContinueOnError)
 	path := f.String("config", config.DefaultServerPath, "controller configuration")
 	tenant := f.String("tenant", "", "tenant identifier")
 	var id string
-	var replace bool
-	if invite {
-		f.StringVar(&id, "id", "", "display identifier")
-		f.BoolVar(&replace, "replace", false, "authorize replacing the enrolled device key")
+	var friendly string
+	if approve {
+		f.StringVar(&id, "replace", "", "replace an existing display in this tenant")
+		f.StringVar(&friendly, "friendly-name", "", "display label")
 	}
 	if err := f.Parse(args); err != nil {
 		return err
 	}
-	if !invite && f.NArg() == 1 {
+	if !approve && f.NArg() == 1 {
 		id = f.Arg(0)
 	} else if f.NArg() != 0 {
 		return errors.New("unexpected positional arguments")
@@ -273,7 +273,7 @@ func manageDevice(ctx context.Context, invite bool, args []string) error {
 	if !validHexBytes(*tenant, 16) {
 		return errors.New("valid --tenant identifier required")
 	}
-	if !identity.ValidAgentID(id) {
+	if (!approve || id != "") && !identity.ValidAgentID(id) {
 		return errors.New("valid display identifier required")
 	}
 	cfg, err := config.LoadServer(*path)
@@ -285,19 +285,36 @@ func manageDevice(ctx context.Context, invite bool, args []string) error {
 		return err
 	}
 	defer closeProvisioningDatabase(s)
-	if !invite {
+	if !approve {
 		return s.store.RemoveAgent(ctx, *tenant, id)
 	}
-	cert, err := prepareServerCertificate(cfg.Server.AgentTLSCert, cfg.Server.AgentTLSKey, *path)
+	if cfg.Server.DisablePairing {
+		return errors.New("enrollment is disabled")
+	}
+	friendly = strings.TrimSpace(friendly)
+	if !identity.ValidFriendlyName(friendly) {
+		return errors.New("invalid friendly name")
+	}
+	raw, err := provisioning.ReadPassphrase(ctx, os.Stdin, os.Stderr, "Pairing code: ", 16)
 	if err != nil {
 		return err
 	}
-	token := identity.RandomHex(32)
-	expires := time.Now().Add(15 * time.Minute)
-	if err = s.store.Invite(ctx, *tenant, id, token, replace, expires); err != nil {
+	defer clear(raw)
+	code := pairingCode(string(raw))
+	if code == "" {
+		return errors.New("invalid pairing code")
+	}
+	request, err := s.store.PreviewPairing(ctx, code, s.now())
+	if err != nil {
 		return err
 	}
-	fmt.Fprintf(os.Stderr, "Endpoint %s\nCertificate SHA-256 %s\nInvitation for %s in tenant %s expires %s\n", cfg.Server.AgentURL, device.Fingerprint(cert.Leaf.Raw), id, *tenant, expires.UTC().Format(time.RFC3339))
-	_, err = fmt.Fprintln(os.Stdout, token)
-	return err
+	if friendly == "" {
+		friendly = request.FriendlyName
+	}
+	decision := store.Approval{TenantID: *tenant, AgentID: id, Code: code, RequestID: request.RequestID, FriendlyName: friendly}
+	if err = s.approveDevice(ctx, &decision); err != nil {
+		return err
+	}
+	fmt.Fprintf(os.Stdout, "Approved %q in tenant %s as %s\n", request.Hostname, *tenant, decision.AgentID)
+	return nil
 }

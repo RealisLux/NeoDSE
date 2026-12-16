@@ -1,5 +1,5 @@
--- Multi-tenant controller database identifier (NDST).
-PRAGMA application_id = 0x4e445354;
+-- Multi-tenant controller database identifier (NDSP).
+PRAGMA application_id = 0x4e445350;
 
 CREATE TABLE tenants(
     id TEXT PRIMARY KEY CHECK(length(id)=32),
@@ -12,6 +12,7 @@ CREATE TABLE tenants(
 CREATE TABLE agent_credentials(
     tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
     agent_id TEXT PRIMARY KEY CHECK(length(agent_id) BETWEEN 1 AND 128),
+    assigned_name TEXT NOT NULL DEFAULT '' CHECK(length(assigned_name)<=32),
     key_fingerprint TEXT NOT NULL UNIQUE CHECK(length(key_fingerprint) = 64),
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
@@ -181,10 +182,14 @@ CREATE INDEX pending_deliveries_agent_created ON pending_deliveries(agent_id, cr
 
 CREATE INDEX pending_deliveries_expiry ON pending_deliveries(expires_at);
 
-CREATE TABLE enrollment_invitations(
-    tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
-    agent_id TEXT PRIMARY KEY,
-    digest BLOB NOT NULL UNIQUE CHECK(length(digest)=32),
-    expires_at INTEGER NOT NULL,
-    previous_key TEXT NOT NULL
+-- No tenant or display authority exists until an administrator approves the key.
+CREATE TABLE pending_pairings(
+    key_fingerprint TEXT PRIMARY KEY CHECK(length(key_fingerprint)=64),
+    request_id TEXT NOT NULL UNIQUE CHECK(length(request_id)=32),
+    code_digest BLOB NOT NULL UNIQUE CHECK(length(code_digest)=32),
+    hostname TEXT NOT NULL CHECK(length(hostname) BETWEEN 1 AND 255),
+    version TEXT NOT NULL CHECK(length(version) BETWEEN 1 AND 128),
+    friendly_name TEXT NOT NULL CHECK(length(friendly_name)<=32),
+    expires_at INTEGER NOT NULL
 ) STRICT;
+CREATE INDEX pending_pairings_expiry ON pending_pairings(expires_at);

@@ -8,7 +8,10 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"time"
+
+	"github.com/ncruces/go-sqlite3"
 )
 
 // Tenant describes a display group and the calling account’s roles in it.
@@ -40,28 +43,13 @@ func (s *Store) UpdateTenant(ctx context.Context, id, name, description string, 
 	return mapSQLError(requireChanged(s.db.ExecContext(ctx, `UPDATE tenants SET name=?,description=?,updated_at=? WHERE id=?`, name, description, now.UTC().Format(time.RFC3339), id)))
 }
 
-// DeleteTenant rejects occupied tenants and drops expired invitations atomically.
-func (s *Store) DeleteTenant(ctx context.Context, id string, now time.Time) error {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if _, err = tx.ExecContext(ctx, `DELETE FROM enrollment_invitations WHERE tenant_id=? AND expires_at<=?`, id, now.Unix()); err != nil {
-		return err
-	}
-	var occupied bool
-	if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM agent_credentials WHERE tenant_id=?)
-        OR EXISTS(SELECT 1 FROM enrollment_invitations WHERE tenant_id=?)`, id, id).Scan(&occupied); err != nil {
-		return err
-	}
-	if occupied {
+// DeleteTenant rejects tenants which still have displays.
+func (s *Store) DeleteTenant(ctx context.Context, id string) error {
+	err := requireChanged(s.db.ExecContext(ctx, `DELETE FROM tenants WHERE id=?`, id))
+	if errors.Is(err, sqlite3.CONSTRAINT) {
 		return ErrConflict
 	}
-	if err = requireChanged(tx.ExecContext(ctx, `DELETE FROM tenants WHERE id=?`, id)); err != nil {
-		return mapSQLError(err)
-	}
-	return tx.Commit()
+	return mapSQLError(err)
 }
 
 const visibleTenants = `SELECT t.id,t.name,t.description,t.created_at,t.updated_at,

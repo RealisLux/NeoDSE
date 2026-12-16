@@ -471,7 +471,7 @@ proxy, provisioning, schema, workflows or privilege policy. In the change
 description, explain the trust boundary, input limits, failure behavior and regression tests.
 
 Never log bodies, tokens, PSKs, session identifiers, signatures, nonces or
-enrollment invitations. Install `internal/logging` before application code. Keep
+pairing codes. Install `internal/logging` before application code. Keep
 proxy request summaries at `verbose`/`debug`, and test single-summary behavior,
 control-character neutralization and secret/source/path/query exclusion.
 

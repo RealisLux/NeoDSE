@@ -29,6 +29,7 @@ typedef enum
     UPDATE_PROXY_CONFIG,
     UPDATE_PROXY_AUTH,
     UPDATE_STATUS,
+    UPDATE_PAIRING,
     UPDATE_BANNER,
     UPDATE_BORDER,
     UPDATE_RELOAD,
@@ -46,6 +47,7 @@ static const struct
     [UPDATE_PLAYLIST] = { "playlist", { "urls", "interval", "start_at" } },
     [UPDATE_PROXY_CONFIG] = { "proxy_config", { "url" } },
     [UPDATE_PROXY_AUTH] = { "proxy_auth", { "agent_id", "token" } },
+    [UPDATE_PAIRING] = { "pairing", { "code", "hostname", "version", "expires_at" } },
     [UPDATE_STATUS]
     = { "status", { "agent_name", "friendly_name", "agent_ip", "stage", "severity", "message" } },
     [UPDATE_BANNER] = { "banner", { "message", "severity", "duration_seconds" } },
@@ -68,6 +70,8 @@ typedef struct
     const char* agent_id;
     const char* token;
     const char* agent_name;
+    const char* version;
+    gint64 pairing_expiry;
     const char* friendly_name;
     const char* agent_ip;
     const char* stage;
@@ -141,6 +145,9 @@ static void apply_message_now(Message* m)
         break;
     case UPDATE_PROXY_AUTH:
         webview_set_proxy_auth(m->agent_id, m->token);
+        break;
+    case UPDATE_PAIRING:
+        webview_show_pairing(m->text, m->agent_name, m->version, m->pairing_expiry);
         break;
     case UPDATE_STATUS:
         webview_set_default_status(
@@ -218,7 +225,8 @@ static gboolean queue_message_idle(gpointer data)
     }
     else
     {
-        if (m->update == UPDATE_DEFAULT || m->update == UPDATE_PLAYLIST)
+        if (m->update == UPDATE_DEFAULT || m->update == UPDATE_PLAYLIST
+            || m->update == UPDATE_PAIRING)
         {
             discard_pending();
         }
@@ -396,6 +404,15 @@ static gboolean read_arguments(JsonObject* obj, Message* m)
             return FALSE;
         }
         return TRUE;
+    case UPDATE_PAIRING:
+        m->text = string_member(obj, "code");
+        m->agent_name = string_member(obj, "hostname");
+        m->version = string_member(obj, "version");
+        m->pairing_expiry = integer_member(obj, "expires_at", -1);
+        return m->text && strlen(m->text) == 8
+            && strspn(m->text, "ABCDEFGHJKLMNPQRSTUVWXYZ23456789") == 8 && m->agent_name
+            && *m->agent_name && strlen(m->agent_name) <= 255 && m->version && *m->version
+            && strlen(m->version) <= 128 && m->pairing_expiry > 0;
     case UPDATE_STATUS:
         return read_status(obj, m);
     case UPDATE_BORDER:

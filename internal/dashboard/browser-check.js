@@ -46,12 +46,12 @@
     const role =
       token === "Bearer content"
         ? "content_manager"
-        : token === "Bearer admin" || token === "Bearer empty"
+        : token === "Bearer admin" || token === "Bearer empty" || token === "Bearer multi-admin"
           ? "administrator"
           : token.slice(7);
     const tenants = role === "unassigned" ? [] :
       [{ id: "demo", name: "Production", roles: [role === "multi" ? "content_manager" : role] }];
-    if (role === "multi") tenants.push({ id: "lab", name: "Lab", roles: ["viewer"] });
+    if (role === "multi" || token === "Bearer multi-admin") tenants.push({ id: "lab", name: "Lab", roles: ["viewer"] });
     if (path === "/api/v1/session")
       return json({ service_account_id: `account-${token.slice(7)}`,
         is_administrator: role === "administrator", tenants });
@@ -59,6 +59,14 @@
     if (path === "/api/v1/service-accounts")
       return options.method === "POST" ? json({ token: "secret-once" }, 201) :
         json([{ id: "operator", name: "Operator" }, { id: "account-admin", name: "Admin", is_administrator: true }]);
+    if (path === "/api/v1/tenants/demo/pairings/preview")
+      return json({ request_id: "reviewed", hostname: "hall-pi", version: "v1.2", expires_at: Date.now()/1000 + 300 });
+    if (path === "/api/v1/tenants/demo/pairings/approve") {
+      const body = JSON.parse(options.body);
+      if (body.request_id !== "reviewed" || body.code !== "K7MP-4XRT" || body.replace_agent_id || body.friendly_name !== "Hall")
+        return json({ message: "incorrect approval" }, 400);
+      return json({ agent_id: "generated-id", friendly_name: body.friendly_name });
+    }
     if (path === "/api/v1/tenants/demo/members")
       return json([{ account_id: "operator", roles: ["viewer"] }]);
     if (path === "/api/v1/tenants/demo/members/operator")
@@ -81,6 +89,7 @@
               agent_id,
               friendly_name: agent_id === "alpha" ? "Left lobby" : "",
               hostname: agent_id,
+              version: "v1.2",
               status: offline ? "offline" : "online",
               is_authenticated: !offline,
               last_seen: new Date().toISOString(),
@@ -262,13 +271,45 @@
         document.querySelector(".admin-row").requestSubmit();
         await until(() => requests.includes("PUT /api/v1/tenants/demo/members/operator"), "save tenant roles");
       });
+      await test("switching tenants cancels a pending pairing review", async () => {
+        await login("multi-admin");
+        const choose = (id) => {
+          $("tenant-picker").value = id;
+          $("tenant-picker").dispatchEvent(new Event("change"));
+        };
+        choose("demo");
+        await until(() => document.querySelector('[data-id="alpha"]'), "first tenant");
+        document.querySelector('[data-view="enrollment"]').click();
+        const panel = $("administration");
+        const preview = hold("POST /api/v1/tenants/demo/pairings/preview");
+        panel.querySelector("input").value = "K7MP-4XRT";
+        panel.querySelector("form").requestSubmit();
+        await until(() => preview.called, "pending preview");
+        choose("lab");
+        preview.release({ hostname: "stale-host", version: "old" });
+        await until(() => panel.textContent.includes("Enroll in Lab"), "new destination");
+        assert(preview.signal.aborted && !panel.querySelector("input").value &&
+          !panel.textContent.includes("stale-host"), "previous review survived tenant switch");
+      });
+      await test("administrator reviews and approves a display in the selected tenant", async () => {
+        await login();
+        document.querySelector('[data-view="enrollment"]').click();
+        const panel = $("administration");
+        panel.querySelector("input").value = "K7MP-4XRT";
+        panel.querySelector("form").requestSubmit();
+        await until(() => panel.textContent.includes("hall-pi · v1.2"), "review display");
+        assert(panel.textContent.includes("Production") && panel.querySelectorAll("option").length === 3, "tenant destinations");
+        panel.querySelector("input").value = "Hall";
+        panel.querySelector("form").requestSubmit();
+        await until(() => panel.textContent.includes("Hall · ID generated-id"), "approval result");
+      });
       await test("readiness and administrator controls", async () => {
         await login();
         await select("alpha");
-        assert($("selected-title").textContent === "alpha", "agent ID was replaced");
+        assert($("selected-title").textContent === "Left lobby", "friendly name missing");
         assert(
-          $("selected-subtitle").textContent.includes("Left lobby"),
-          "friendly name was not shown as selection detail",
+          $("selected-subtitle").textContent.includes("alpha · v1.2 · ID alpha"),
+          "missing hostname, version or ID",
         );
         assert($("server").textContent === "Ready", "readiness was not shown");
         assert(

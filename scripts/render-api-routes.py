@@ -104,7 +104,7 @@ def render():
             "SESSION AND MONITORING": "monitor", "CONTENT CONTROL": "content",
             "SCHEDULING": "calendar", "ADMINISTRATION": "accounts",
             "DEVICE AND HOST CONTROL": "gear", "ALERTS AND PERIPHERALS": "alert",
-            "BROADCAST": "broadcast", "TENANTS": "accounts",
+            "BROADCAST": "broadcast", "TENANTS": "accounts", "ENROLLMENT": "monitor",
         }[title]
         out.extend((rect(x, y, 880, height, "#f8fafc", color),
                     icon(heading_icon, x + 20, y + 11, color),
@@ -195,6 +195,10 @@ def render():
         ("POST", broadcast + "/sound/{profile}", "Play info / warning / critical notification audio"),
         ("POST", broadcast + "/serial", "Send a structured peripheral action"),
         ("POST", broadcast + "/{operation}", "restart / reboot / shutdown; per-target outcomes"),
+    ])
+    card(1496, 1500, "ENROLLMENT", "Global administrators · Select the destination tenant", "Accounts", [
+        ("POST", tenant + "/pairings/preview", "Review the display presenting a short-lived code"),
+        ("POST", tenant + "/pairings/approve", "Enroll a display or replace one in this tenant"),
     ])
     if seen != routes.keys():
         raise ValueError(f"Routes missing from diagram: {routes.keys() - seen}")

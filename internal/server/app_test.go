@@ -8,7 +8,6 @@ package server
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -961,9 +960,13 @@ func enrolledKey(t *testing.T, s *Server, id string) string {
 }
 
 func enrollTestKey(ctx context.Context, db *store.Store, id, fingerprint string, replace bool, now time.Time) error {
-	token := rand.Text()
-	if err := db.Invite(ctx, testTenant, id, token, replace, now.Add(time.Minute)); err != nil {
+	return pairTestDevice(ctx, db, testTenant, id, fingerprint, replace, now)
+}
+
+func pairTestDevice(ctx context.Context, db *store.Store, tenant, id, fingerprint string, replace bool, now time.Time) error {
+	code, request, err := db.RequestPairing(ctx, fingerprint, store.Pairing{Hostname: "test", Version: "test"}, now)
+	if err != nil {
 		return err
 	}
-	return db.Redeem(ctx, id, token, fingerprint, now)
+	return db.ApprovePairing(ctx, store.Approval{TenantID: tenant, AgentID: id, Code: code, RequestID: request.RequestID, Replace: replace}, now)
 }

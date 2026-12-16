@@ -14,6 +14,9 @@ import (
 	"unicode/utf8"
 )
 
+// PairingAlphabet omits visually ambiguous I, O, 0 and 1.
+const PairingAlphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+
 var agentIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$`)
 
 // RandomHex encodes size cryptographically random bytes as lowercase hex.

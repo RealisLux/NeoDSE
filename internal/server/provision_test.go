@@ -19,7 +19,7 @@ import (
 func TestCanceledProvisionCommandDoesNotStart(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if err := runProvisionCommand(ctx, []string{"invite-agent"}); !errors.Is(err, context.Canceled) {
+	if err := runProvisionCommand(ctx, []string{"approve-agent"}); !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled controller provisioning error=%v", err)
 	}
 }
@@ -51,7 +51,7 @@ func TestUsageListsMaintenanceCommands(t *testing.T) {
 	flags := flag.NewFlagSet("neodse-server", flag.ContinueOnError)
 	flags.SetOutput(&output)
 	writeServerUsage(flags)
-	for _, name := range []string{"bootstrap", "unlock", "change-passphrase", "invite-agent", "remove-agent", "recover-admin", "renew-certificate"} {
+	for _, name := range []string{"bootstrap", "unlock", "change-passphrase", "approve-agent", "remove-agent", "recover-admin", "renew-certificate"} {
 		if !isProvisionCommand(name) || !strings.Contains(output.String(), "\n  "+name+" ") {
 			t.Errorf("command %s is not dispatched or not listed in:\n%s", name, output.String())
 		}
@@ -78,7 +78,7 @@ func TestServerCommandsRejectUnexpectedArguments(t *testing.T) {
 			"recover-admin": func(args []string) error {
 				return recoverAdministrator(context.Background(), args)
 			},
-			"invite-agent": func(args []string) error {
+			"approve-agent": func(args []string) error {
 				return manageDevice(context.Background(), true, args)
 			},
 			"unlock": func(args []string) error {
@@ -103,14 +103,14 @@ func TestServerCommandsRejectUnexpectedArguments(t *testing.T) {
 
 func TestDeviceMaintenanceRequiresTenant(t *testing.T) {
 	for _, tenant := range []string{"", "all", "invalid"} {
-		for _, invite := range []bool{true, false} {
+		for _, approve := range []bool{true, false} {
 			args := []string{"--tenant", tenant}
-			if invite {
-				args = append(args, "--id")
+			if approve {
+				args = append(args, "--replace")
 			}
 			args = append(args, "display")
-			if err := manageDevice(t.Context(), invite, args); err == nil || !strings.Contains(err.Error(), "--tenant") {
-				t.Fatalf("invite=%t tenant=%q: %v", invite, tenant, err)
+			if err := manageDevice(t.Context(), approve, args); err == nil || !strings.Contains(err.Error(), "--tenant") {
+				t.Fatalf("approve=%t tenant=%q: %v", approve, tenant, err)
 			}
 		}
 	}

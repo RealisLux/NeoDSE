@@ -9,6 +9,7 @@ package store
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
 	"embed"
 	"encoding/hex"
@@ -43,7 +44,7 @@ var (
 const KeySize = 64
 
 // databaseApplicationID is the SQLite header marker installed by the initial schema.
-const databaseApplicationID = 0x4e445354 // NDST
+const databaseApplicationID = 0x4e445350 // NDSP
 
 // migrationFiles contains the ordered schema applied transactionally.
 //
@@ -52,6 +53,7 @@ var migrationFiles embed.FS
 
 // Store is the concrete owner of one SQLite connection pool.
 type Store struct {
+	pairingKey [32]byte
 	db         *sql.DB
 	statements preparedStatements
 }
@@ -112,7 +114,9 @@ func open(ctx context.Context, path, filesystem string, key []byte, create bool)
 		_ = db.Close()
 		return nil, err
 	}
-	return &Store{db: db, statements: statements}, nil
+	s := &Store{db: db, statements: statements}
+	rand.Read(s.pairingKey[:])
+	return s, nil
 }
 
 // CheckCreatePath refuses an existing database or SQLite sidecar. Orphaned

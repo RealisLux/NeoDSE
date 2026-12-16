@@ -25,7 +25,7 @@ func TestAgentIdentityCreationAndRetry(t *testing.T) {
 	if certPath != filepath.Join(dir, "agent.crt") || keyPath != filepath.Join(dir, "agent.key") {
 		t.Fatal("unexpected agent identity paths")
 	}
-	settings := config.AgentSettings{ID: "display", TLSCert: certPath, TLSKey: keyPath}
+	settings := config.AgentSettings{TLSCert: certPath, TLSKey: keyPath}
 	interrupted := errors.New("certificate write interrupted")
 	failCert := true
 	create := func(path string, data []byte, mode os.FileMode, owner, group string) error {

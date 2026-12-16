@@ -26,6 +26,8 @@ type Config = config.Server
 
 // Server owns all dependencies and mutable state for one control-server instance.
 type Server struct {
+	pairingRequests, pairingAttempts pairingLimiter
+
 	httpMu        sync.Mutex
 	httpClosing   bool
 	httpWorkers   sync.WaitGroup

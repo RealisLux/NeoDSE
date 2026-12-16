@@ -55,6 +55,15 @@ void webview_set_proxy_config(const char* url)
 /* webview_is_ready_for_remote_content exposes controlled readiness to IPC tests. */
 gboolean webview_is_ready_for_remote_content(void) { return remote_content_ready; }
 
+void webview_show_pairing(
+    const char* code, const char* hostname, const char* version, gint64 expires_at)
+{
+    g_assert_cmpstr(hostname, ==, "display");
+    g_assert_cmpstr(version, ==, "v1");
+    g_assert_cmpint(expires_at, ==, 1234);
+    g_set_str(&last_value, code);
+}
+
 /* webview_set_default_status records validated status dispatches. */
 void webview_set_default_status(const char* agent_name, const char* friendly_name,
     const char* agent_ip, const char* stage, const char* severity, const char* message)
@@ -236,6 +245,14 @@ static void test_valid_messages(void)
     drain_main_context();
     g_assert_cmpint(proxy_auth_calls, ==, 1);
     g_assert_cmpstr(last_value, ==, "display-01");
+
+    g_assert_true(process("{\"cmd\":\"pairing\",\"hostname\":\"display\",\"version\":\"v1\","
+                          "\"code\":\"K7MP4XRT\",\"expires_at\":1234}"));
+    drain_main_context();
+    g_assert_cmpstr(last_value, ==, "K7MP4XRT");
+    g_assert_false(process("{\"cmd\":\"pairing\",\"hostname\":\"display\",\"version\":\"v1\","
+                           "\"code\":\"INVALID!\",\"expires_at\":1234}"));
+    g_assert_false(process("{\"cmd\":\"pairing\",\"code\":\"K7MP4XRT\"}"));
 
     g_assert_true(process("{\"cmd\":\"status\",\"agent_name\":\"Display\","
                           "\"friendly_name\":\"Left lobby\","

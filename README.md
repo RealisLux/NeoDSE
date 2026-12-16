@@ -92,7 +92,7 @@ Linux display runs an agent and a fullscreen web renderer.
 | `neodse-ui` | Fullscreen GTK/WebKit rendering under Weston |
 | Weston and `neodse-vnc-auth` | Local TLS-protected VNC capture and one-use PAM authentication for read-only live viewing |
 
-Each display enrolls its own public key using a single-use invitation. Mutual TLS protects subsequent WebSocket connections. Browser state stays under `/run/neodse-ui` and content is restored after
+A global administrator pairs each display with a tenant using the single-use code on its screen. Mutual TLS protects subsequent WebSocket connections. Browser state stays under `/run/neodse-ui` and content is restored after
 reconnection. See [architecture](docs/ARCHITECTURE.md) for the protocol, storage
 and [API route map](docs/ARCHITECTURE.md#api-routes).
 

@@ -34,6 +34,8 @@ import (
 	"github.com/RealisLux/NeoDSE/internal/config"
 	"github.com/RealisLux/NeoDSE/internal/device"
 	"github.com/RealisLux/NeoDSE/internal/keyderivation"
+	"github.com/RealisLux/NeoDSE/internal/protocol"
+	"github.com/RealisLux/NeoDSE/internal/store"
 	"github.com/coder/websocket"
 	"go.yaml.in/yaml/v3"
 )
@@ -45,6 +47,7 @@ type agentUIFixture struct {
 	mu               sync.Mutex
 	mode             string
 	urls             []string
+	pairingCode      string
 	proxyToken       string
 	proxyURL         string
 	proxyStage       string
@@ -96,6 +99,7 @@ func newAgentUIFixtureAt(t *testing.T, path string) *agentUIFixture {
 					URL     string   `json:"url"`
 					Token   string   `json:"token"`
 					URLs    []string `json:"urls"`
+					Code    string   `json:"code"`
 					Stage   string   `json:"stage"`
 				}
 				if err := json.Unmarshal(data, &request); err != nil {
@@ -104,6 +108,10 @@ func newAgentUIFixtureAt(t *testing.T, path string) *agentUIFixture {
 				}
 				response := map[string]string{"status": "accepted"}
 				switch request.Command {
+				case "pairing":
+					ui.mu.Lock()
+					ui.pairingCode = request.Code
+					ui.mu.Unlock()
 				case "proxy_config":
 					ui.mu.Lock()
 					ui.proxyURL = request.URL
@@ -218,7 +226,7 @@ func TestRealAgentIntegration(t *testing.T) {
 	client.Timeout = 10 * time.Second
 	t.Cleanup(client.CloseIdleConnections)
 	ui := newAgentUIFixture(t)
-	cfg, enrolledClient := enrollFixture(t, controller, edge, "real-display", false)
+	cfg, enrolledClient := unpairedFixture(t, edge, "display")
 	cfg.Agent.UISocket = ui.path
 	agentConfig, err := yaml.Marshal(cfg)
 	if err != nil {
@@ -252,15 +260,33 @@ func TestRealAgentIntegration(t *testing.T) {
 	}
 	stopAgent := startAgent()
 	failures := make(chan error)
-	fleetWait(t, failures, 15*time.Second, func() bool { return controller.sessionFor("real-display") != nil })
+	var code string
+	fleetWait(t, failures, 15*time.Second, func() bool {
+		ui.mu.Lock()
+		defer ui.mu.Unlock()
+		code = ui.pairingCode
+		return len(code) == 8 && ui.proxyToken == "" && ui.proxyURL == ""
+	})
+	var pending store.Pairing
+	payload := fleetResponse(t, client, api.URL, token, "POST", testBase+"/pairings/preview", `{"code":"`+code+`"}`, http.StatusOK)
+	if err := json.Unmarshal(payload, &pending); err != nil || pending.Version != "integration-agent" || pending.Hostname == "" {
+		t.Fatal("invalid pairing review")
+	}
+	var result protocol.PairingReply
+	payload = fleetResponse(t, client, api.URL, token, "POST", testBase+"/pairings/approve", `{"code":"`+code+`","request_id":"`+pending.RequestID+`","friendly_name":"Lobby"}`, http.StatusOK)
+	if err := json.Unmarshal(payload, &result); err != nil || !validHexBytes(result.AgentID, 16) {
+		t.Fatal("invalid display ID")
+	}
+	cfg.Agent.ID = result.AgentID
+	fleetWait(t, failures, 15*time.Second, func() bool { return controller.sessionFor(cfg.Agent.ID) != nil })
 	fleetWait(t, failures, 15*time.Second, func() bool {
 		statuses, err := controller.store.AgentStatuses(ctx, testTenant)
-		return err == nil && len(statuses) == 1 && statuses[0].Version == "integration-agent" && !statuses[0].LastSeen.IsZero()
+		return err == nil && len(statuses) == 1 && statuses[0].FriendlyName == "Lobby" && statuses[0].Version == "integration-agent" && !statuses[0].LastSeen.IsZero()
 	})
 	assertProxySession := func() {
 		t.Helper()
 		fleetWait(t, failures, 15*time.Second, func() bool {
-			session := controller.sessionFor("real-display")
+			session := controller.sessionFor(cfg.Agent.ID)
 			ui.mu.Lock()
 			token := ui.proxyToken
 			ui.mu.Unlock()
@@ -315,7 +341,7 @@ func TestRealAgentIntegration(t *testing.T) {
 		return ui.proxyStage == "proxy_connection_restored"
 	})
 
-	for path, want := range map[string]int{"/v2/content/real-display": 403, "/v2/control/another-display": 403, "/internal/v1/proxy/authorize": 404, testBase + "/agents": 404} {
+	for path, want := range map[string]int{"/v2/content/" + cfg.Agent.ID: 403, "/v2/control/another-display": 403, "/internal/v1/proxy/authorize": 404, testBase + "/agents": 404} {
 		resp, err := enrolledClient.Get(edge.URL + path)
 		if err != nil {
 			t.Fatal(err)
@@ -325,7 +351,7 @@ func TestRealAgentIntegration(t *testing.T) {
 			t.Errorf("agent listener %s: got HTTP %d, want %d", path, resp.StatusCode, want)
 		}
 	}
-	const route = testBase + "/agents/real-display"
+	route := testBase + "/agents/" + cfg.Agent.ID
 	const firstURL = "https://display.example/first"
 	event := fleetRequest(t, client, api.URL, token, "PUT", route+"/playlist", `{"urls":["`+firstURL+`"]}`)
 	fleetWaitEvent(t, controller, failures, event, 1, "accepted")
@@ -350,7 +376,7 @@ func TestRealAgentIntegration(t *testing.T) {
 	// and the agent doubles its reconnect delay each time. Slow storage widens
 	// that window, so wait until the controller has sent the reconciled state.
 	reconciled := func() bool {
-		session := controller.sessionFor("real-display")
+		session := controller.sessionFor(cfg.Agent.ID)
 		if session == nil {
 			return false
 		}
@@ -364,13 +390,13 @@ func TestRealAgentIntegration(t *testing.T) {
 		before := ui.credentials
 		previousToken := ui.proxyToken
 		ui.mu.Unlock()
-		previous := controller.sessionFor("real-display")
-		controller.resetAgentConnection("real-display", previous)
+		previous := controller.sessionFor(cfg.Agent.ID)
+		controller.resetAgentConnection(cfg.Agent.ID, previous)
 		fleetWait(t, failures, 15*time.Second, func() bool {
 			ui.mu.Lock()
 			updated := ui.credentials > before
 			ui.mu.Unlock()
-			current := controller.sessionFor("real-display")
+			current := controller.sessionFor(cfg.Agent.ID)
 			return updated && current != nil && current != previous
 		})
 		assertProxySession()
@@ -453,7 +479,7 @@ func testDeviceListener(t *testing.T, s *Server) *httptest.Server {
 	return h
 }
 
-func enrollFixture(t *testing.T, s *Server, h *httptest.Server, id string, replace bool) (config.Agent, *http.Client) {
+func unpairedFixture(t *testing.T, h *httptest.Server, id string) (config.Agent, *http.Client) {
 	t.Helper()
 	key, err := device.NewPrivateKey()
 	if err != nil {
@@ -477,21 +503,22 @@ func enrollFixture(t *testing.T, s *Server, h *httptest.Server, id string, repla
 		t.Fatal(err)
 	}
 	t.Cleanup(client.CloseIdleConnections)
-	token := strings.Repeat("a", 64)
-	if err = s.store.Invite(t.Context(), testTenant, id, token, replace, time.Now().Add(time.Minute)); err != nil {
-		t.Fatal(err)
-	}
-	ws, _, err := websocket.Dial(t.Context(), cfg.Transport.URL+"/v2/enroll/"+id, &websocket.DialOptions{HTTPClient: client})
+	return cfg, client
+}
+
+func enrollFixture(t *testing.T, s *Server, h *httptest.Server, id string, replace bool) (config.Agent, *http.Client) {
+	t.Helper()
+	cfg, client := unpairedFixture(t, h, id)
+	code := requestTestPairing(t, client, cfg.Transport.URL).Code
+	request, err := s.store.PreviewPairing(t.Context(), code, s.now())
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer ws.CloseNow()
-	if err = ws.Write(t.Context(), websocket.MessageText, []byte(token)); err != nil {
+	if err = s.store.ApprovePairing(t.Context(), store.Approval{TenantID: testTenant, Code: code, RequestID: request.RequestID, AgentID: id, Replace: replace}, s.now()); err != nil {
 		t.Fatal(err)
 	}
-	_, reply, err := ws.Read(t.Context())
-	if err != nil || string(reply) != "enrolled" {
-		t.Fatalf("enrollment %q, %v", reply, err)
+	if replace {
+		s.authenticatedSession(t.Context(), id)
 	}
 	return cfg, client
 }
@@ -568,4 +595,22 @@ func TestAgentSystemActions(t *testing.T) {
 			fleetWaitEvent(t, controller, nil, event, 1, "accepted")
 		})
 	}
+}
+
+func requestTestPairing(t *testing.T, client *http.Client, url string) protocol.PairingReply {
+	t.Helper()
+	ws, _, err := websocket.Dial(t.Context(), url+"/v2/enroll", &websocket.DialOptions{HTTPClient: client})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.CloseNow()
+	if err = ws.Write(t.Context(), websocket.MessageText, []byte(`{"hostname":"test-display","version":"integration"}`)); err != nil {
+		t.Fatal(err)
+	}
+	_, raw, err := ws.Read(t.Context())
+	var reply protocol.PairingReply
+	if err != nil || protocol.Decode(raw, &reply) != nil {
+		t.Fatal("pairing reply", err)
+	}
+	return reply
 }

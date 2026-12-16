@@ -16,6 +16,8 @@
 typedef enum
 {
     SCENE_STARTING,
+    SCENE_PAIRING,
+    SCENE_PAIRING_DISABLED,
     SCENE_CONNECTING,
     SCENE_WAITING,
     SCENE_SCHEDULED,
@@ -29,6 +31,10 @@ static const struct
     const char* subtitle;
     const char* color;
 } scenes[] = {
+    [SCENE_PAIRING]
+    = { "Pair display", "Enter this code in the NeoDSE dashboard.", STATUS_COLOR_INFO },
+    [SCENE_PAIRING_DISABLED]
+    = { "Enrollment disabled", "Contact your controller administrator.", STATUS_COLOR_INFO },
     [SCENE_STARTING]
     = { "Starting display", "Waiting for the local control agent.", STATUS_COLOR_INFO },
     [SCENE_CONNECTING] = { "Connecting to controller",
@@ -50,6 +56,11 @@ struct WaitingScreen
     GtkWidget* title;
     GtkWidget* subtitle;
     GtkWidget* activity;
+    GtkWidget* pairing_info;
+    gint64 pairing_expiry;
+    guint pairing_timer;
+    char* pairing_device;
+    gboolean pairing_disabled;
     GtkWidget* details;
     GtkWidget* device_info;
     char* control_message;
@@ -64,6 +75,14 @@ struct WaitingScreen
 
 static WaitingScene select_scene(const RendererState* state)
 {
+    if (state->waiting_screen && state->waiting_screen->pairing_disabled)
+    {
+        return SCENE_PAIRING_DISABLED;
+    }
+    if (state->waiting_screen && state->waiting_screen->pairing_expiry > 0)
+    {
+        return SCENE_PAIRING;
+    }
     if (state->control_state == CONTROL_DISCONNECTED)
     {
         return SCENE_DISCONNECTED;
@@ -312,13 +331,23 @@ static void refresh_scene(const RendererState* state)
         gtk_widget_queue_draw(screen->activity);
         update_status_logo();
     }
+    gboolean pairing = next == SCENE_PAIRING;
+    gtk_widget_set_visible(screen->pairing_info, pairing);
+    if (pairing)
+    {
+        gtk_widget_add_css_class(screen->title, "pairing-code");
+    }
+    else
+    {
+        gtk_widget_remove_css_class(screen->title, "pairing-code");
+    }
     if (screen->details != NULL)
     {
         const char* details = next == SCENE_PROXY_UNAVAILABLE ? screen->proxy_message
             : next == SCENE_SCHEDULED                         ? NULL
                                                               : screen->control_message;
         set_text(screen->details, details);
-        gtk_widget_set_visible(screen->details, details != NULL && *details != '\0');
+        gtk_widget_set_visible(screen->details, !pairing && details != NULL && *details != '\0');
     }
 }
 
@@ -327,6 +356,57 @@ void show_waiting_screen(void)
     RendererState* state = renderer_state();
     refresh_scene(state);
     gtk_stack_set_visible_child(GTK_STACK(state->stack), state->waiting_view);
+}
+
+/* Expire independently of the agent so a stopped service cannot leave a stale code visible. */
+static gboolean refresh_pairing(gpointer data)
+{
+    WaitingScreen* screen = data;
+    gint64 remaining = screen->pairing_expiry - g_get_real_time() / G_USEC_PER_SEC;
+    if (remaining <= 0)
+    {
+        screen->pairing_timer = 0;
+        screen->pairing_expiry = 0;
+        refresh_scene(renderer_state());
+        return G_SOURCE_REMOVE;
+    }
+    g_autofree char* details
+        = g_strdup_printf("Expires in %02" G_GINT64_FORMAT ":%02" G_GINT64_FORMAT "   •   %s",
+            remaining / 60, remaining % 60, screen->pairing_device);
+    set_text(screen->pairing_info, details);
+    return G_SOURCE_CONTINUE;
+}
+
+void webview_show_pairing(
+    const char* code, const char* hostname, const char* version, gint64 expires_at)
+{
+    RendererState* state = renderer_state();
+    WaitingScreen* screen = state->waiting_screen;
+    screen->pairing_disabled = FALSE;
+    screen->pairing_expiry = expires_at;
+    state->control_state = CONTROL_CONNECTING;
+    set_text(state->friendly_name, "");
+    if (screen->device_info)
+    {
+        set_text(screen->device_info, "");
+    }
+    if (state->playlist.count > 0)
+    {
+        webview_restore_default();
+    }
+    else
+    {
+        show_waiting_screen();
+    }
+    g_autofree char* formatted = g_strdup_printf("%.4s-%.4s", code, code + 4);
+    set_text(screen->title, formatted);
+    g_free(screen->pairing_device);
+    screen->pairing_device = g_strdup_printf("%s   •   %s", hostname, version);
+    g_clear_handle_id(&screen->pairing_timer, g_source_remove);
+    if (refresh_pairing(screen) == G_SOURCE_CONTINUE)
+    {
+        screen->pairing_timer = g_timeout_add_seconds(1, refresh_pairing, screen);
+    }
 }
 
 void webview_set_default_status(const char* agent_name, const char* friendly_name,
@@ -345,6 +425,13 @@ void webview_set_default_status(const char* agent_name, const char* friendly_nam
     g_print("[UI] Waiting status stage=%s severity=%s\n", stage, severity);
 
     WaitingScreen* screen = state->waiting_screen;
+    g_clear_handle_id(&screen->pairing_timer, g_source_remove);
+    screen->pairing_expiry = 0;
+    screen->pairing_disabled = g_str_equal(stage, "pairing_disabled");
+    if (screen->pairing_disabled && state->playlist.count > 0)
+    {
+        webview_restore_default();
+    }
     gboolean proxy_lost = g_str_equal(stage, "proxy_connection_lost");
     if (proxy_lost || g_str_equal(stage, "proxy_connection_restored"))
     {
@@ -457,6 +544,10 @@ void create_waiting_screen(void)
         = append_label(screen->content, "waiting-subtitle", scenes[SCENE_STARTING].subtitle);
     gdk_rgba_parse(&screen->accent, scenes[SCENE_STARTING].color);
 
+    screen->pairing_info = append_label(screen->content, "waiting-details", "");
+    gtk_label_set_ellipsize(GTK_LABEL(screen->pairing_info), PANGO_ELLIPSIZE_END);
+    gtk_label_set_lines(GTK_LABEL(screen->pairing_info), 1);
+    gtk_widget_set_visible(screen->pairing_info, FALSE);
     screen->activity = append_drawing(screen, draw_activity);
     gtk_drawing_area_set_content_width(GTK_DRAWING_AREA(screen->activity), 44);
     gtk_drawing_area_set_content_height(GTK_DRAWING_AREA(screen->activity), 12);
@@ -475,6 +566,7 @@ void create_waiting_screen(void)
 
     install_overlay_css(".waiting-screen { background-color: #0b1019; }"
                         " .waiting-title { color: #f1f5fa; font-size: 54px; font-weight: 700; }"
+                        " .pairing-code { font-family: monospace; letter-spacing: 4px; }"
                         " .waiting-subtitle { color: #b8c6d7; font-size: 20px; }"
                         " .waiting-details { color: #9db1c9; font-size: 15px; }"
                         " .compact .waiting-title { font-size: 28px; }"
@@ -487,6 +579,8 @@ void destroy_waiting_screen(void)
 {
     WaitingScreen* screen = renderer_state()->waiting_screen;
     g_clear_handle_id(&screen->activity_timer, g_source_remove);
+    g_clear_handle_id(&screen->pairing_timer, g_source_remove);
+    g_free(screen->pairing_device);
     g_free(screen->control_message);
     g_free(screen->proxy_message);
     g_free(screen);

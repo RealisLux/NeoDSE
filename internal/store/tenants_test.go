@@ -24,22 +24,16 @@ func TestTenantOwnership(t *testing.T) {
 		t.Fatal(err)
 	}
 	expires := now.Add(time.Minute)
-	if err := db.Invite(ctx, otherTenant, "alpha", "token", true, expires); !errors.Is(err, ErrConflict) {
+	if err := pairTestDevice(ctx, db, otherTenant, "alpha", strings.Repeat("c", 64), true, now); !errors.Is(err, ErrNotFound) {
 		t.Fatal(err)
 	}
 	if err := db.RemoveAgent(ctx, otherTenant, "alpha"); !errors.Is(err, ErrNotFound) {
 		t.Fatal(err)
 	}
-	if err := db.Invite(ctx, otherTenant, "beta", "token", false, expires); err != nil {
+	if err := pairTestDevice(ctx, db, otherTenant, "beta", strings.Repeat("b", 64), false, now); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Invite(ctx, testTenant, "beta", "other", false, expires); !errors.Is(err, ErrConflict) {
-		t.Fatal(err)
-	}
-	if err := db.DeleteTenant(ctx, otherTenant, now); !errors.Is(err, ErrConflict) {
-		t.Fatal(err)
-	}
-	if err := db.Redeem(ctx, "beta", "token", strings.Repeat("b", 64), now); err != nil {
+	if err := db.DeleteTenant(ctx, otherTenant); !errors.Is(err, ErrConflict) {
 		t.Fatal(err)
 	}
 
@@ -88,10 +82,7 @@ func TestTenantOwnership(t *testing.T) {
 	if err := db.RemoveAgent(ctx, testTenant, "alpha"); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Invite(ctx, otherTenant, "alpha", "new", false, expires); err != nil {
-		t.Fatal(err)
-	}
-	if err := db.Redeem(ctx, "alpha", "new", strings.Repeat("a", 64), now); err != nil {
+	if err := pairTestDevice(ctx, db, otherTenant, "alpha", strings.Repeat("a", 64), false, now); err != nil {
 		t.Fatal(err)
 	}
 	fresh, err := db.DesiredState(ctx, otherTenant, "alpha")

@@ -90,9 +90,9 @@ func (s *Server) writeTenant(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) deleteTenant(w http.ResponseWriter, r *http.Request) {
-	err := s.store.DeleteTenant(r.Context(), r.PathValue("tenantId"), time.Now())
+	err := s.store.DeleteTenant(r.Context(), r.PathValue("tenantId"))
 	if errors.Is(err, store.ErrConflict) {
-		writeAPIError(w, http.StatusConflict, "remove displays and active invitations before deleting this tenant")
+		writeAPIError(w, http.StatusConflict, "remove displays before deleting this tenant")
 		return
 	}
 	if err != nil {

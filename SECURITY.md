@@ -64,14 +64,15 @@ including controller swap and configuration-secret protection, still apply.
 
 Configuration loading rejects symlinks, unexpected ownership, overly broad
 permissions and unknown fields. Keep tokens, PSKs, signatures, nonces and
-enrollment invitations out of source code, command arguments, logs and support records.
+pairing codes out of source code, command arguments, logs and support records.
 NeoDSE's Go services, maintenance commands and VNC authentication helper disable
 process core dumps before loading secrets. Host swap protection remains
 necessary for maintenance commands, as described under
 [residual risks](#residual-risks).
 
 - Rotate service-account tokens through the API.
-- Re-enroll an agent with a replacement invitation from `neodse-server invite-agent --tenant "$TENANT_ID" --id ID --replace`.
+- Replace a compromised key through **Enroll display** in the original tenant. Verify the display and choose the existing ID before approving the new key.
+- Pairing codes expire in five minutes. Check the device in person or via a trusted installer. Hostnames, versions and suggested labels are self-reported. Limit access to the device listener and set `server.disable_pairing` when provisioning is complete. The controller caps pending requests at 256 and limits both requests and administrator attempts by source address and across the controller.
 - Rotate internal service PSKs during a maintenance window and restart both peers.
 - Rotate the local VNC TLS identity using the [display configuration procedure](docs/CONFIGURATION.md#weston-drm-and-vnc-outputs); protect its private key in backups.
 - The API and agent WSS bootstrap certificates have separate keys and are valid for three years. Renew the selected pair with `neodse-server renew-certificate --listener api` or `--listener agent` as described in [certificate renewal](docs/OPERATIONS.md#certificate-renewal), then redistribute trust. Prefer an organizational CA in production.

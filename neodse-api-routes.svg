@@ -373,6 +373,24 @@
 <text x="1620" y="1163" font-family="DejaVu Sans Mono, monospace" font-size="16" fill="#0f172a" font-weight="600" text-anchor="start">/tenants/{tenantId}/agents/broadcast/{operation}</text>
 <text x="1620" y="1182" font-family="DejaVu Sans, Arial, sans-serif" font-size="14" fill="#475569" font-weight="400" text-anchor="start">restart / reboot / shutdown; per-target outcomes</text>
 </g>
+<rect x="1496" y="1500" width="880" height="158" rx="14" fill="#f8fafc" stroke="#64748b" stroke-width="2"/>
+<use href="#icon-monitor" transform="translate(1516 1511) scale(0.7)" color="#64748b" aria-hidden="true"/>
+<text x="1558" y="1532" font-family="DejaVu Sans, Arial, sans-serif" font-size="24" fill="#64748b" font-weight="700" text-anchor="start">ENROLLMENT</text>
+<text x="1516" y="1554" font-family="DejaVu Sans, Arial, sans-serif" font-size="15" fill="#475569" font-weight="400" text-anchor="start">Global administrators · Select the destination tenant</text>
+<g data-method="POST" data-path="/api/v1/tenants/{tenantId}/pairings/preview">
+<rect x="1508" y="1566" width="856" height="44" rx="7" fill="#f1f5f9" stroke="none" stroke-width="2"/>
+<rect x="1516" y="1570" width="88" height="31" rx="7" fill="#64748b" stroke="none" stroke-width="2"/>
+<text x="1560" y="1592" font-family="DejaVu Sans, Arial, sans-serif" font-size="16" fill="#ffffff" font-weight="700" text-anchor="middle">POST</text>
+<text x="1620" y="1583" font-family="DejaVu Sans Mono, monospace" font-size="16" fill="#0f172a" font-weight="600" text-anchor="start">/tenants/{tenantId}/pairings/preview</text>
+<text x="1620" y="1602" font-family="DejaVu Sans, Arial, sans-serif" font-size="14" fill="#475569" font-weight="400" text-anchor="start">Review the display presenting a short-lived code</text>
+</g>
+<g data-method="POST" data-path="/api/v1/tenants/{tenantId}/pairings/approve">
+<rect x="1508" y="1612" width="856" height="44" rx="7" fill="#ffffff" stroke="none" stroke-width="2"/>
+<rect x="1516" y="1616" width="88" height="31" rx="7" fill="#64748b" stroke="none" stroke-width="2"/>
+<text x="1560" y="1638" font-family="DejaVu Sans, Arial, sans-serif" font-size="16" fill="#ffffff" font-weight="700" text-anchor="middle">POST</text>
+<text x="1620" y="1629" font-family="DejaVu Sans Mono, monospace" font-size="16" fill="#0f172a" font-weight="600" text-anchor="start">/tenants/{tenantId}/pairings/approve</text>
+<text x="1620" y="1648" font-family="DejaVu Sans, Arial, sans-serif" font-size="14" fill="#475569" font-weight="400" text-anchor="start">Enroll a display or replace one in this tenant</text>
+</g>
 <rect x="932" y="130" width="536" height="100" rx="14" fill="#eff6ff" stroke="none" stroke-width="2"/>
 <text x="1200" y="174" font-family="DejaVu Sans Mono, monospace" font-size="38" fill="#0f172a" font-weight="700" text-anchor="middle">/api/v1</text>
 <text x="1200" y="209" font-family="DejaVu Sans, Arial, sans-serif" font-size="18" fill="#0f172a" font-weight="400" text-anchor="middle">All listed control routes use this prefix.</text>

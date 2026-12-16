@@ -7,17 +7,19 @@ package server
 
 import (
 	"encoding/json"
+	"encoding/pem"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/RealisLux/NeoDSE/internal/device"
 	"github.com/RealisLux/NeoDSE/internal/protocol"
 	"github.com/RealisLux/NeoDSE/internal/store"
 )
 
-func TestTenantBoundaries(t *testing.T) {
-	s := testServerWithAgents(t, Config{}, "alpha")
+func tenantAPI(t *testing.T, s *Server) (string, func(string, string, string, string, int, any)) {
+	t.Helper()
 	mux, admin := testAPI(t, s)
 	request := func(token, method, path, body string, want int, out any) {
 		t.Helper()
@@ -35,6 +37,12 @@ func TestTenantBoundaries(t *testing.T) {
 			}
 		}
 	}
+	return admin, request
+}
+
+func TestTenantBoundaries(t *testing.T) {
+	s := testServerWithAgents(t, Config{}, "alpha")
+	admin, request := tenantAPI(t, s)
 	var other store.Tenant
 	request(admin, "POST", "/api/v1/tenants", `{"name":"Second"}`, 201, &other)
 	otherBase := "/api/v1/tenants/" + other.ID
@@ -44,10 +52,7 @@ func TestTenantBoundaries(t *testing.T) {
 	}
 	request(admin, "POST", "/api/v1/tenants", `{"name":"Renamed"}`, 409, nil)
 	ctx, now := t.Context(), time.Now()
-	if err := s.store.Invite(ctx, other.ID, "beta", "invite", false, now.Add(time.Minute)); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.store.Redeem(ctx, "beta", "invite", strings.Repeat("a", 64), now); err != nil {
+	if err := pairTestDevice(ctx, s.store, other.ID, "beta", strings.Repeat("a", 64), false, now); err != nil {
 		t.Fatal(err)
 	}
 	request(admin, "DELETE", otherBase, "", 409, nil)
@@ -134,4 +139,98 @@ func TestTenantBoundaries(t *testing.T) {
 	}
 	request(admin, "DELETE", otherBase, "", 204, nil)
 	request(operator, "GET", otherBase, "", 404, nil)
+}
+
+func TestDisplayPairing(t *testing.T) {
+	s := testServerWithAgents(t, Config{})
+	edge := testDeviceListener(t, s)
+	admin, request := tenantAPI(t, s)
+	_, operator, err := testOperator(t, s, "viewer", RoleViewer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const preview = testBase + "/pairings/preview"
+	const approve = testBase + "/pairings/approve"
+	cfg, client := unpairedFixture(t, edge, "display")
+	url := cfg.Transport.URL
+	first := requestTestPairing(t, client, url)
+	if len(first.Code) != 8 || first.AgentID != "" || requestTestPairing(t, client, url) != first {
+		t.Fatal("unstable pairing")
+	}
+	code := strings.ToLower(first.Code[:4] + "-" + first.Code[4:])
+	body := `{"code":"` + code + `"}`
+	request(operator, "POST", preview, body, 403, nil)
+	request(operator, "POST", approve, body, 403, nil)
+	request(admin, "POST", preview, `{"code":"00000000"}`, 400, nil)
+	var review store.Pairing
+	request(admin, "POST", preview, body, 200, &review)
+	if review.Hostname != "test-display" || review.Version != "integration" || review.ExpiresAt != first.ExpiresAt {
+		t.Fatal(review)
+	}
+	approval := `{"code":"` + code + `","request_id":"` + review.RequestID + `","friendly_name":"Lobby"}`
+	request(admin, "POST", approve, strings.Replace(approval, review.RequestID, strings.Repeat("a", 32), 1), 404, nil)
+	request(admin, "POST", approve, approval[:len(approval)-1]+`,"agent_id":"chosen"}`, 400, nil)
+	var result protocol.PairingReply
+	request(admin, "POST", approve, approval, 200, &result)
+	if !validHexBytes(result.AgentID, 16) || result.FriendlyName != "Lobby" || requestTestPairing(t, client, url) != result {
+		t.Fatal("identity recovery failed")
+	}
+	closed := newServer(s.config, "closed")
+	closed.config.Server.DisablePairing = true
+	closed.store = s.store
+	closed.pairingRequests.total = 6000
+	closed.pairingRequests.until = time.Now().Add(time.Minute)
+	closedEdge := testDeviceListener(t, closed)
+	// Trust the second listener's certificate using the same device key.
+	cfg.Agent.PinnedCertificate = string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: closedEdge.Certificate().Raw}))
+	recovery, err := device.Client(cfg.Agent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(recovery.CloseIdleConnections)
+	if requestTestPairing(t, recovery, "wss"+strings.TrimPrefix(closedEdge.URL, "https")) != result {
+		t.Fatal("disabling pairing prevented recovery of an approved ID")
+	}
+	request(admin, "POST", approve, approval, 404, nil)
+	request(admin, "POST", preview, body, 404, nil)
+	request(admin, "GET", testBase+"/agents/"+result.AgentID, "", 200, nil)
+	_, replacement := unpairedFixture(t, edge, "display")
+	next := requestTestPairing(t, replacement, url)
+	request(admin, "POST", preview, `{"code":"`+next.Code+`"}`, 200, &review)
+	var other store.Tenant
+	request(admin, "POST", "/api/v1/tenants", `{"name":"Other"}`, 201, &other)
+	rotate := `{"code":"` + next.Code + `","request_id":"` + review.RequestID + `","replace_agent_id":"` + result.AgentID + `","friendly_name":"Lobby"}`
+	request(admin, "POST", "/api/v1/tenants/"+other.ID+"/pairings/approve", rotate, 404, nil)
+	request(admin, "POST", approve, rotate, 200, nil)
+	if requestTestPairing(t, replacement, url) != result || requestTestPairing(t, client, url).AgentID != "" {
+		t.Fatal("replacement binding failed")
+	}
+}
+
+func TestPairingDisabled(t *testing.T) {
+	var cfg Config
+	cfg.Server.DisablePairing = true
+	s := testServerWithAgents(t, cfg)
+	edge := testDeviceListener(t, s)
+	admin, request := tenantAPI(t, s)
+	device, client := unpairedFixture(t, edge, "display")
+	if !requestTestPairing(t, client, device.Transport.URL).Disabled {
+		t.Fatal("issued a code while disabled")
+	}
+	request(admin, "POST", testBase+"/pairings/preview", `{}`, 403, nil)
+	request(admin, "POST", testBase+"/pairings/approve", `{}`, 403, nil)
+}
+
+func TestPairingRateLimits(t *testing.T) {
+	var limiter pairingLimiter
+	now := time.Now()
+	if !limiter.allow("127.0.0.1:1", now, 1, 2) || limiter.allow("127.0.0.1:2", now, 1, 2) {
+		t.Fatal("changing ports bypassed the source limit")
+	}
+	if !limiter.allow("127.0.0.2:1", now, 1, 2) || limiter.allow("127.0.0.3:1", now, 1, 2) {
+		t.Fatal("incorrect global limit")
+	}
+	if !limiter.allow("127.0.0.1:2", now.Add(time.Minute), 1, 2) {
+		t.Fatal("limit did not reset")
+	}
 }

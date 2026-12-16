@@ -135,7 +135,7 @@ func TestRotatedCredentialRejectsEstablishedSession(t *testing.T) {
 				status.Signature, _ = protocol.SignStatus(status, old.keys[keyderivation.TransportStatus])
 				s.receiveDirect(id, mustJSON(t, protocol.Frame{Type: "status", Payload: mustJSON(t, status)}))
 				statuses, err := s.store.AgentStatuses(ctx, testTenant)
-				if err != nil || statuses[0].Hostname != "before" {
+				if err != nil || len(statuses) != 1 || statuses[0].Hostname != "" {
 					t.Fatal("old session persisted status after rotation")
 				}
 			case "receipt":
