@@ -96,7 +96,7 @@ func TestUIRequestCancellation(t *testing.T) {
 	}()
 	requestDone := make(chan error, 1)
 	go func() {
-		_, err := agent.sendUIRequest(uiCommandRequest{Command: "default"})
+		_, err := agent.sendUIRequest(agent.ctx, uiCommandRequest{Command: "default"})
 		requestDone <- err
 	}()
 	select {
@@ -114,7 +114,7 @@ func TestUIRequestCancellation(t *testing.T) {
 		t.Fatal("agent cancellation did not interrupt the renderer request")
 	}
 	// A new status update after cancellation must not dial the renderer again.
-	if _, err := agent.sendUIRequest(uiCommandRequest{Command: "default"}); err == nil {
+	if _, err := agent.sendUIRequest(agent.ctx, uiCommandRequest{Command: "default"}); err == nil {
 		t.Fatal("cancelled agent started a new renderer request")
 	}
 }

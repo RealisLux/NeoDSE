@@ -8,24 +8,38 @@ package agent
 import (
 	"bytes"
 	"crypto/tls"
+	"encoding/pem"
 	"errors"
 	"flag"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/RealisLux/NeoDSE/internal/config"
+	"github.com/RealisLux/NeoDSE/internal/device"
 	"github.com/RealisLux/NeoDSE/internal/provisioning"
+	"github.com/coder/websocket"
 )
 
 func TestAgentIdentityCreationAndRetry(t *testing.T) {
 	dir := t.TempDir()
-	certPath, keyPath := agentIdentityPaths(filepath.Join(dir, "agent.yaml"))
+	certPath, keyPath := config.AgentIdentityPaths(filepath.Join(dir, "agent.yaml"))
 	if certPath != filepath.Join(dir, "agent.crt") || keyPath != filepath.Join(dir, "agent.key") {
 		t.Fatal("unexpected agent identity paths")
 	}
-	settings := config.AgentSettings{TLSCert: certPath, TLSKey: keyPath}
+	path := filepath.Join(dir, "agent.yaml")
+	const minimal = "transport:\n  url: wss://signage.example.net:8443\n"
+	if err := os.WriteFile(path, []byte(minimal), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.LoadAgent(path)
+	if err != nil || cfg.Agent.TLSCert != certPath || cfg.Agent.TLSKey != keyPath {
+		t.Fatal("could not resolve default identity", err)
+	}
+	settings := cfg.Agent
 	interrupted := errors.New("certificate write interrupted")
 	failCert := true
 	create := func(path string, data []byte, mode os.FileMode, owner, group string) error {
@@ -49,7 +63,7 @@ func TestAgentIdentityCreationAndRetry(t *testing.T) {
 		}
 		return provisioning.AtomicCreateOwned(path, data, mode, os.Geteuid(), os.Getegid())
 	}
-	if err := ensureAgentIdentity(settings, create); !errors.Is(err, interrupted) {
+	if err := prepareAgentIdentity(path, settings, create); !errors.Is(err, interrupted) {
 		t.Fatalf("interrupted enrollment: %v", err)
 	}
 	original, err := os.ReadFile(keyPath)
@@ -58,7 +72,7 @@ func TestAgentIdentityCreationAndRetry(t *testing.T) {
 	}
 	failCert = false
 	for range 2 {
-		if err := ensureAgentIdentity(settings, create); err != nil {
+		if err := prepareAgentIdentity(path, settings, create); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -73,13 +87,21 @@ func TestAgentIdentityCreationAndRetry(t *testing.T) {
 	if _, err := tls.X509KeyPair(cert, key); err != nil {
 		t.Fatal(err)
 	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != minimal {
+		t.Fatal("startup changed the controller configuration", err)
+	}
+	settings.TLSCert = filepath.Join(dir, "externally-managed.crt")
+	settings.TLSKey = filepath.Join(dir, "externally-managed.key")
+	if err := prepareAgentIdentity(path, settings, create); err != nil {
+		t.Fatal("tried to create external identity", err)
+	}
 }
 
 func TestRemoveEnrollmentFiles(t *testing.T) {
 	for _, tc := range []struct{ key, cert bool }{{true, true}, {false, false}, {true, false}, {false, true}} {
 		dir := t.TempDir()
 		configPath := filepath.Join(dir, "agent.yaml")
-		cert, key := agentIdentityPaths(configPath)
+		cert, key := config.AgentIdentityPaths(configPath)
 		if !tc.cert {
 			cert = filepath.Join(dir, "pki.crt")
 		}
@@ -110,12 +132,68 @@ func TestUsageListsProvisionCommands(t *testing.T) {
 	flags := flag.NewFlagSet("neodse-agent", flag.ContinueOnError)
 	flags.SetOutput(&output)
 	writeAgentUsage(flags)
-	for _, name := range []string{"enroll", "trust-server", "remove-config"} {
+	for _, name := range []string{"prepare-identity", "enroll", "trust-server", "remove-config"} {
 		if !isProvisionCommand(name) || !strings.Contains(output.String(), "\n  "+name+" ") {
 			t.Errorf("command %s is not dispatched or not listed in:\n%s", name, output.String())
 		}
 	}
 	if isProvisionCommand("--config") {
 		t.Fatal("a service flag was treated as a provisioning command")
+	}
+}
+
+// Exercise the file-only setup with a private trust anchor, without needing
+// root or the packaged service accounts in the test environment.
+func TestFirstStartEnrollment(t *testing.T) {
+	dir := t.TempDir()
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v2/enroll" || len(r.TLS.PeerCertificates) != 1 {
+			t.Error("missing enrollment identity")
+			http.Error(w, "invalid request", http.StatusForbidden)
+			return
+		}
+		ws, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer ws.CloseNow()
+		if _, _, err = ws.Read(r.Context()); err != nil {
+			t.Error(err)
+			return
+		}
+		if err = ws.Write(r.Context(), websocket.MessageText, []byte(`{"disabled":true}`)); err != nil {
+			t.Error(err)
+		}
+	}))
+	server.TLS = &tls.Config{MinVersion: tls.VersionTLS13, ClientAuth: tls.RequireAnyClientCert}
+	server.StartTLS()
+	defer server.Close()
+	ca := filepath.Join(dir, "controller.crt")
+	if err := os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}), 0644); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "agent.yaml")
+	data := "transport:\n  url: wss" + strings.TrimPrefix(server.URL, "https") + "\nagent:\n  ca_file: " + ca + "\n"
+	if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.LoadAgent(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = prepareAgentIdentity(path, cfg.Agent, func(path string, data []byte, mode os.FileMode, _, _ string) error {
+		return provisioning.AtomicCreateOwned(path, data, mode, os.Geteuid(), os.Getegid())
+	}); err != nil {
+		t.Fatal(err)
+	}
+	client, err := device.Client(cfg.Agent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.CloseIdleConnections()
+	reply, err := requestEnrollment(t.Context(), client, cfg, "test")
+	if err != nil || !reply.Disabled {
+		t.Fatal("enrollment did not reach the controller", err)
 	}
 }

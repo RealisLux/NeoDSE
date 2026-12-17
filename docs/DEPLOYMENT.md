@@ -173,8 +173,8 @@ SELinux policy, which erasing the RPM removes again. Server services stay
 stopped until bootstrap. The agent starts only if `/etc/neodse/agent.yaml`
 exists and connects after enrollment.
 
-Weston and the renderer show a waiting screen when a display is connected. On a
-headless host they stay stopped; the configured agent remains available. After
+On a fresh installation, GTK shows **Enrollment required** on a connected display.
+On a headless host, Weston and GTK stay stopped while the configured agent remains available. After
 connecting a display, the packaged udev rule starts `neodse-weston.service` if it
 is enabled; the renderer follows when Weston is ready. See
 [DRM and VNC configuration](CONFIGURATION.md#weston-drm-and-vnc-outputs).
@@ -235,8 +235,29 @@ In **Administration → Tenants**, create a tenant for each independent group
 of displays. Bootstrap leaves the tenant list empty. You can also
 [create tenants through the API](OPERATIONS.md#accounts-and-roles).
 
-On the display, use the controller’s agent listener address. The friendly
-name is optional. Multiple displays can share the same name and hostname.
+### Configure the display after installation
+
+On a new display, create `/etc/neodse/agent.yaml` using the
+[agent configuration example](CONFIGURATION.md#agent). Use the controller's
+agent listener address. For the default self-signed controller, copy the
+public `agent-listener.crt` over a trusted channel and reference it with
+`agent.ca_file`, or use the interactive workflow below.
+
+```bash
+sudo chown root:neodse-agent /etc/neodse/agent.yaml
+sudo chmod 0640 /etc/neodse/agent.yaml
+sudo systemctl start neodse-agent.service
+```
+
+The service creates a unique device identity and GTK displays a pairing
+code. The agent checks for approval automatically. Restart the service if
+you edit the file while it is running.
+
+### Interactive setup
+
+The CLI can configure the same file, verify a self-signed certificate and
+print a pairing code on a headless host. The friendly name is optional.
+Multiple displays can share the same name and hostname.
 
 ```bash
 sudo neodse-agent enroll --server wss://signage.example.net:8443 --friendly-name "Lobby"
@@ -256,6 +277,8 @@ prints a code such as `K7MP-4XRT` and starts the agent. For an externally
 issued identity, install the P-256 client leaf certificate and matching
 private key at those paths before running the command.
 
+### Approve the display
+
 1. In the dashboard, select the destination tenant as a global administrator.
 2. Open **Administration → Enroll display**. Enter the code from the GTK
    waiting screen or terminal and select **Review display**.
@@ -264,8 +287,11 @@ private key at those paths before running the command.
    **Approve enrollment**. The agent connects automatically.
 
 The controller generates an immutable display ID when it approves a new
-display. The code is single-use and expires in five minutes. GTK automatically
-shows a fresh code. On a headless display, rerun the same enrollment command
+display. The code is single-use and expires in five minutes. GTK hides the
+expired code and stays on the enrollment screen while requesting a fresh one.
+Approval takes effect on the next [automatic check](ARCHITECTURE.md#enrollment),
+usually within five seconds at first and about a minute after a long wait.
+On a headless display, rerun the same enrollment command
 to see the current code. A restart or lost reply is safe while the display
 retains its private key.
 

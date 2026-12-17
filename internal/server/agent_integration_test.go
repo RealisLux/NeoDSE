@@ -273,6 +273,14 @@ func TestRealAgentIntegration(t *testing.T) {
 		code = ui.pairingCode
 		return len(code) == 8 && ui.proxyToken == "" && ui.proxyURL == ""
 	})
+	// Renderer recovery is local even when the next enrollment poll is far away.
+	ui.stop()
+	ui = newAgentUIFixtureAt(t, cfg.Agent.UISocket)
+	fleetWait(t, failures, 4*time.Second, func() bool {
+		ui.mu.Lock()
+		defer ui.mu.Unlock()
+		return ui.pairingCode == code && ui.proxyToken == "" && ui.proxyURL == ""
+	})
 	var pending store.Pairing
 	payload := fleetResponse(t, client, api.URL, token, "POST", testBase+"/pairings/preview", `{"code":"`+code+`"}`, http.StatusOK)
 	if err := json.Unmarshal(payload, &pending); err != nil || pending.Version != "integration-agent" || pending.Hostname == "" {

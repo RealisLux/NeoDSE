@@ -60,7 +60,11 @@ func (a *Agent) restartRendererService() error {
 
 // sendUICommand sends one typed UI request and requires an affirmative response.
 func (a *Agent) sendUICommand(payload any) error {
-	response, err := a.sendUIRequest(payload)
+	return a.sendUICommandContext(a.ctx, payload)
+}
+
+func (a *Agent) sendUICommandContext(ctx context.Context, payload any) error {
+	response, err := a.sendUIRequest(ctx, payload)
 	if err != nil {
 		return err
 	}
@@ -139,9 +143,8 @@ type uiProxyConfigRequest struct {
 }
 
 // sendUIRequest performs one bounded request-response exchange over local Unix IPC.
-func (a *Agent) sendUIRequest(payload any) (uiResponse, error) {
+func (a *Agent) sendUIRequest(ctx context.Context, payload any) (uiResponse, error) {
 	var response uiResponse
-	ctx := a.ctx
 	if ctx == nil {
 		ctx = context.Background()
 	}

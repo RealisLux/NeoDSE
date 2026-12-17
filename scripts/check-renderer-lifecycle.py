@@ -452,6 +452,20 @@ def check_renderer(binary, env, ipc_path, output):
                                    stderr=subprocess.STDOUT)
         try:
             wait_socket(ipc_path, process)
+            pairing = {"cmd": "pairing", "hostname": "test-display", "version": "test",
+                       "code": "K7MP4XRT", "expires_at": int(time.time()) + 300}
+            for command in (
+                {"cmd": "status", "stage": "pairing_required"},
+                {"cmd": "status", "stage": "enrollment_unavailable"},
+                pairing,
+                dict(pairing, expires_at=int(time.time()) - 1),
+                {"cmd": "status", "stage": "pairing_pending"},
+                {"cmd": "status", "stage": "pairing_disabled"},
+                dict(pairing, code="AJ3E3EQA"),
+                {"cmd": "status", "stage": "initializing"},
+            ):
+                response = request(ipc_path, json.dumps(command).encode() + b"\n")
+                assert response["status"] == "accepted", response
             response = request(ipc_path,
                                b'{"cmd":"status","stage":"waiting_for_playlist",'
                                b'"severity":"success","message":"IPC smoke test"}\n')

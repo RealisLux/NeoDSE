@@ -16,7 +16,12 @@
 typedef enum
 {
     SCENE_STARTING,
+    SCENE_PAIRING_REQUIRED,
+    SCENE_PAIRING_CHECK,
     SCENE_PAIRING,
+    SCENE_PAIRING_REFRESH,
+    SCENE_PAIRING_PENDING,
+    SCENE_ENROLLMENT_UNAVAILABLE,
     SCENE_PAIRING_DISABLED,
     SCENE_CONNECTING,
     SCENE_WAITING,
@@ -31,6 +36,17 @@ static const struct
     const char* subtitle;
     const char* color;
 } scenes[] = {
+    [SCENE_PAIRING_REQUIRED] = { "Enrollment required",
+        "Set the controller address in /etc/neodse/agent.yaml and start the agent.",
+        STATUS_COLOR_INFO },
+    [SCENE_PAIRING_CHECK] = { "Checking enrollment",
+        "Waiting for the controller to confirm this display.", STATUS_COLOR_INFO },
+    [SCENE_PAIRING_REFRESH] = { "Refreshing pairing code",
+        "A new code will appear here automatically.", STATUS_COLOR_INFO },
+    [SCENE_PAIRING_PENDING] = { "Enrollment pending",
+        "Waiting for the controller to issue a new code.", STATUS_COLOR_INFO },
+    [SCENE_ENROLLMENT_UNAVAILABLE] = { "Controller unavailable",
+        "Retrying the enrollment check automatically.", STATUS_COLOR_CRITICAL },
     [SCENE_PAIRING]
     = { "Pair display", "Enter this code in the NeoDSE dashboard.", STATUS_COLOR_INFO },
     [SCENE_PAIRING_DISABLED]
@@ -60,7 +76,7 @@ struct WaitingScreen
     gint64 pairing_expiry;
     guint pairing_timer;
     char* pairing_device;
-    gboolean pairing_disabled;
+    WaitingScene enrollment; /* SCENE_STARTING means no enrollment override. */
     GtkWidget* details;
     GtkWidget* device_info;
     gboolean show_details;
@@ -77,13 +93,9 @@ struct WaitingScreen
 
 static WaitingScene select_scene(const RendererState* state)
 {
-    if (state->waiting_screen && state->waiting_screen->pairing_disabled)
+    if (state->waiting_screen && state->waiting_screen->enrollment != SCENE_STARTING)
     {
-        return SCENE_PAIRING_DISABLED;
-    }
-    if (state->waiting_screen && state->waiting_screen->pairing_expiry > 0)
-    {
-        return SCENE_PAIRING;
+        return state->waiting_screen->enrollment;
     }
     if (state->control_state == CONTROL_DISCONNECTED)
     {
@@ -134,8 +146,8 @@ static void draw_artwork(GtkDrawingArea* area, cairo_t* cr, int width, int heigh
 {
     (void)area;
     const WaitingScreen* screen = data;
-    gboolean offline
-        = screen->scene == SCENE_DISCONNECTED || screen->scene == SCENE_PROXY_UNAVAILABLE;
+    gboolean offline = screen->scene == SCENE_ENROLLMENT_UNAVAILABLE
+        || screen->scene == SCENE_DISCONNECTED || screen->scene == SCENE_PROXY_UNAVAILABLE;
     gboolean waiting = screen->scene == SCENE_WAITING || screen->scene == SCENE_SCHEDULED;
     cairo_scale(cr, width / ART_WIDTH, height / ART_HEIGHT);
     cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
@@ -334,8 +346,9 @@ static void refresh_scene(const RendererState* state)
         update_status_logo();
     }
     gboolean pairing = next == SCENE_PAIRING;
+    gboolean enrolled = screen->enrollment == SCENE_STARTING;
     gtk_widget_set_visible(screen->pairing_info, pairing);
-    gtk_widget_set_visible(screen->device_info, !pairing && screen->show_device);
+    gtk_widget_set_visible(screen->device_info, enrolled && screen->show_device);
     if (pairing)
     {
         gtk_widget_add_css_class(screen->title, "pairing-code");
@@ -351,7 +364,7 @@ static void refresh_scene(const RendererState* state)
                                                               : screen->control_message;
         set_text(screen->details, details);
         gtk_widget_set_visible(screen->details,
-            screen->show_details && !pairing && details != NULL && *details != '\0');
+            screen->show_details && enrolled && details != NULL && *details != '\0');
     }
 }
 
@@ -388,6 +401,7 @@ static gboolean refresh_pairing(gpointer data)
     {
         screen->pairing_timer = 0;
         screen->pairing_expiry = 0;
+        screen->enrollment = SCENE_PAIRING_REFRESH;
         refresh_scene(renderer_state());
         return G_SOURCE_REMOVE;
     }
@@ -403,7 +417,7 @@ void webview_show_pairing(
 {
     RendererState* state = renderer_state();
     WaitingScreen* screen = state->waiting_screen;
-    screen->pairing_disabled = FALSE;
+    screen->enrollment = SCENE_PAIRING;
     screen->pairing_expiry = expires_at;
     state->control_state = CONTROL_CONNECTING;
     set_text(state->friendly_name, "");
@@ -426,7 +440,7 @@ void webview_show_pairing(
     g_clear_handle_id(&screen->pairing_timer, g_source_remove);
     if (refresh_pairing(screen) == G_SOURCE_CONTINUE)
     {
-        screen->pairing_timer = g_timeout_add_seconds(1, refresh_pairing, screen);
+        screen->pairing_timer = g_timeout_add(1000, refresh_pairing, screen);
     }
 }
 
@@ -446,10 +460,43 @@ void webview_set_default_status(const char* agent_name, const char* friendly_nam
     g_print("[UI] Waiting status stage=%s severity=%s\n", stage, severity);
 
     WaitingScreen* screen = state->waiting_screen;
-    g_clear_handle_id(&screen->pairing_timer, g_source_remove);
-    screen->pairing_expiry = 0;
-    screen->pairing_disabled = g_str_equal(stage, "pairing_disabled");
-    if (screen->pairing_disabled && state->playlist.count > 0)
+    if (g_str_equal(stage, "pairing_required"))
+    {
+        screen->enrollment = SCENE_PAIRING_REQUIRED;
+    }
+    else if (g_str_equal(stage, "pairing_check"))
+    {
+        screen->enrollment = SCENE_PAIRING_CHECK;
+    }
+    else if (g_str_equal(stage, "pairing_pending"))
+    {
+        screen->enrollment = SCENE_PAIRING_PENDING;
+    }
+    else if (g_str_equal(stage, "pairing_disabled"))
+    {
+        screen->enrollment = SCENE_PAIRING_DISABLED;
+    }
+    else if (g_str_equal(stage, "enrollment_unavailable"))
+    {
+        screen->enrollment = SCENE_ENROLLMENT_UNAVAILABLE;
+        state->control_state = CONTROL_DISCONNECTED;
+    }
+    else if (g_str_equal(stage, "initializing") || g_str_equal(stage, "connecting_control")
+        || g_str_equal(stage, DEFAULT_STATUS_STAGE) || neodse_transport_failure_stage(stage))
+    {
+        /* Only an approved agent initializes the content and control workers. */
+        screen->enrollment = SCENE_STARTING;
+    }
+    if (screen->enrollment != SCENE_PAIRING)
+    {
+        g_clear_handle_id(&screen->pairing_timer, g_source_remove);
+        screen->pairing_expiry = 0;
+        g_clear_pointer(&screen->pairing_device, g_free);
+        set_text(screen->pairing_info, "");
+    }
+    if ((screen->enrollment == SCENE_PAIRING_REQUIRED || screen->enrollment == SCENE_PAIRING_PENDING
+            || screen->enrollment == SCENE_PAIRING_DISABLED)
+        && state->playlist.count > 0)
     {
         webview_restore_default();
     }

@@ -26,4 +26,7 @@ if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
     # Fresh installations and deliberately stopped agents stay stopped.
     systemctl try-restart neodse-agent.service
 fi
-printf '%s\n' 'Run neodse-agent enroll --server wss://HOST:8443 and approve the displayed code in the controller dashboard. Use neodse-agent remove-config to remove local enrollment.'
+printf '%s\n' \
+    'Configure /etc/neodse/agent.yaml (root:neodse-agent, 0640), then run systemctl start neodse-agent.service.' \
+    'For interactive setup, run neodse-agent enroll --server wss://HOST:8443.' \
+    'Approve the displayed code in the controller dashboard. Use neodse-agent remove-config to remove local enrollment.'

@@ -13,7 +13,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"github.com/RealisLux/NeoDSE/internal/config"
@@ -39,6 +38,9 @@ func writeAgentConfig(path string, cfg config.Agent) error {
 	if cfg.Agent.UISocket == filepath.Join(config.DefaultRuntimeDir, "ui.sock") {
 		cfg.Agent.UISocket = ""
 	}
+	if cert, key := config.AgentIdentityPaths(path); cfg.Agent.TLSCert == cert && cfg.Agent.TLSKey == key {
+		cfg.Agent.TLSCert, cfg.Agent.TLSKey = "", ""
+	}
 	b, err := yaml.Marshal(cfg)
 	if err != nil {
 		return err
@@ -46,17 +48,8 @@ func writeAgentConfig(path string, cfg config.Agent) error {
 	return provisioning.WriteServiceFile(path, b, 0o640, "root", "neodse-agent")
 }
 
-// agentIdentityPaths places the certificate and private key beside the agent configuration.
-func agentIdentityPaths(configPath string) (string, string) {
-	stem, ok := strings.CutSuffix(configPath, ".yaml")
-	if !ok {
-		stem = configPath + ".agent"
-	}
-	return stem + ".crt", stem + ".key"
-}
-
 func removeEnrollmentFiles(configPath string, settings config.AgentSettings) error {
-	certPath, keyPath := agentIdentityPaths(configPath)
+	certPath, keyPath := config.AgentIdentityPaths(configPath)
 	var managed []string
 	if settings.TLSKey == keyPath {
 		managed = append(managed, keyPath)
@@ -70,6 +63,16 @@ func removeEnrollmentFiles(configPath string, settings config.AgentSettings) err
 		}
 	}
 	return nil
+}
+
+// Only generate an identity at managed paths. External certificates and keys
+// are supplied by the administrator and must already exist.
+func prepareAgentIdentity(path string, settings config.AgentSettings, create func(string, []byte, os.FileMode, string, string) error) error {
+	cert, key := config.AgentIdentityPaths(path)
+	if settings.TLSCert != cert || settings.TLSKey != key {
+		return nil
+	}
+	return ensureAgentIdentity(settings, create)
 }
 
 // ensureAgentIdentity runs under the enrollment directory lock. Publish the private key first
@@ -101,6 +104,7 @@ func ensureAgentIdentity(settings config.AgentSettings, create func(string, []by
 }
 
 var provisionCommands = []struct{ name, summary string }{
+	{"prepare-identity", "Prepare the local device key and certificate for service startup"},
 	{"enroll", "Start this display and show its pairing code"},
 	{"trust-server", "Verify a renewed controller certificate locally"},
 	{"remove-config", "Stop the agent and remove its enrollment"},
@@ -130,7 +134,7 @@ func runProvisionCommand(ctx context.Context, args []string, version string) err
 		flags.StringVar(&origin, "server", "", "controller wss://hostname:port")
 		flags.StringVar(&friendly, "friendly-name", "", "display label")
 	}
-	if name != "remove-config" {
+	if name == "trust-server" || name == "enroll" {
 		flags.StringVar(&ca, "ca-file", "", "trusted controller CA file")
 	}
 	if err := flags.Parse(args[1:]); err != nil {
@@ -153,11 +157,20 @@ func runProvisionCommand(ctx context.Context, args []string, version string) err
 	if err != nil && !fresh {
 		return fmt.Errorf("existing configuration: %w", err)
 	}
+	if name == "prepare-identity" {
+		if fresh {
+			return err
+		}
+		return prepareAgentIdentity(absolute, cfg.Agent, provisioning.CreateServiceFile)
+	}
 	if name == "remove-config" {
 		if err := provisioning.Run("systemctl", "stop", "neodse-agent.service"); err != nil {
 			return err
 		}
-		return removeEnrollmentFiles(absolute, cfg.Agent)
+		if err := removeEnrollmentFiles(absolute, cfg.Agent); err != nil {
+			return err
+		}
+		return provisioning.Run("systemctl", "try-restart", "neodse-ui.service")
 	}
 	if name == "trust-server" {
 		if fresh {
@@ -173,7 +186,7 @@ func runProvisionCommand(ctx context.Context, args []string, version string) err
 		if fresh {
 			cfg = agentBootstrapConfig(friendly)
 			cfg.Transport.URL = origin
-			cfg.Agent.TLSCert, cfg.Agent.TLSKey = agentIdentityPaths(absolute)
+			cfg.Agent.TLSCert, cfg.Agent.TLSKey = config.AgentIdentityPaths(absolute)
 			cfg.Agent.CAFile = ca
 		} else if cfg.Transport.URL != origin || ca != "" && ca != cfg.Agent.CAFile {
 			return errors.New("existing enrollment differs; use trust-server for certificate renewal or remove-config for a new identity")
@@ -190,9 +203,9 @@ func runProvisionCommand(ctx context.Context, args []string, version string) err
 		if err := writeAgentConfig(absolute, cfg); err != nil {
 			return err
 		}
-		return provisioning.Run("systemctl", "restart", "neodse-agent.service")
+		return restartAgent(lock)
 	}
-	if err := ensureAgentIdentity(cfg.Agent, provisioning.CreateServiceFile); err != nil {
+	if err := prepareAgentIdentity(absolute, cfg.Agent, provisioning.CreateServiceFile); err != nil {
 		return err
 	}
 	client, err := device.Client(cfg.Agent)
@@ -219,9 +232,17 @@ func runProvisionCommand(ctx context.Context, args []string, version string) err
 	}
 	err = provisioning.Run("systemctl", "enable", "neodse-agent.service")
 	if err == nil {
-		err = provisioning.Run("systemctl", "restart", "neodse-agent.service")
+		err = restartAgent(lock)
 	}
 	return err
+}
+
+// The service startup step needs to acquire the same directory lock.
+func restartAgent(lock *os.File) error {
+	if err := lock.Close(); err != nil {
+		return err
+	}
+	return provisioning.Run("systemctl", "restart", "neodse-agent.service")
 }
 
 func confirmTrust(ctx context.Context, cfg *config.Agent) error {

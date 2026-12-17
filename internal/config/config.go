@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	pathpkg "path"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -53,8 +54,8 @@ type Agent struct {
 type AgentSettings struct {
 	ID                string `yaml:"-"` // Resolved from the controller by proof of key possession.
 	FriendlyName      string `yaml:"-"`
-	TLSCert           string `yaml:"tls_cert"`
-	TLSKey            string `yaml:"tls_key"`
+	TLSCert           string `yaml:"tls_cert,omitempty"`
+	TLSKey            string `yaml:"tls_key,omitempty"`
 	CAFile            string `yaml:"ca_file,omitempty"`
 	PinnedCertificate string `yaml:"pinned_certificate,omitempty"`
 
@@ -141,11 +142,27 @@ const (
 	MaxProxyAgentConnections     = 1024
 )
 
+// AgentIdentityPaths places the certificate and private key beside the agent configuration.
+func AgentIdentityPaths(configPath string) (string, string) {
+	stem, ok := strings.CutSuffix(configPath, ".yaml")
+	if !ok {
+		stem = configPath + ".agent"
+	}
+	return stem + ".crt", stem + ".key"
+}
+
 // LoadAgent strictly decodes and validates an agent configuration file.
 func LoadAgent(path string) (Agent, error) {
 	cfg := Agent{CEC: CECSettings{Device: "/dev/cec0"}}
 	if err := load(path, &cfg); err != nil {
 		return cfg, err
+	}
+	if cfg.Agent.TLSCert == "" && cfg.Agent.TLSKey == "" {
+		absolute, err := filepath.Abs(path)
+		if err != nil {
+			return cfg, err
+		}
+		cfg.Agent.TLSCert, cfg.Agent.TLSKey = AgentIdentityPaths(absolute)
 	}
 	return ValidateAgent(cfg)
 }

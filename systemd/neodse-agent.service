@@ -8,8 +8,10 @@ User=neodse-agent
 Group=neodse-agent
 SupplementaryGroups=neodse-ipc
 
+# Create the local identity before dropping privileges. No controller contact.
+ExecStartPre=+/usr/bin/neodse-agent prepare-identity --config /etc/neodse/agent.yaml
 ExecStart=/usr/bin/neodse-agent --config /etc/neodse/agent.yaml
-# Only systemd runs the fixed power hook as root. Leave automatic recovery
+# Systemd runs the fixed power hook as root. Leave automatic recovery
 # enabled if a requested power transition fails.
 ExecStopPost=+/usr/lib/neodse/neodse-power-action
 Restart=always

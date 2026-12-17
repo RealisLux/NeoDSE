@@ -160,9 +160,23 @@ serial commands. See [configuration](CONFIGURATION.md#sound-and-peripherals).
 
 ## Enrollment
 
-The display generates a P-256 key and a client certificate before it has an ID.
-The controller verifies possession of the key during TLS and issues an
-eight-character code bound to that public key. The agent polls every five seconds.
+On service startup, `prepare-identity` runs locally as root under the provisioning
+lock. It creates the managed P-256 key and client certificate if needed. The
+agent runs as `neodse-agent` and opens a short-lived `/v2/enroll` WebSocket.
+The controller verifies key possession during TLS and returns the approved
+identity or an eight-character code bound to the public key when pairing is open.
+The control connection, relay and hardware workers start only after approval.
+
+The first request is immediate. While waiting for approval, checks start at
+five-second intervals and slow to 15 seconds after one minute, 30 seconds
+after five minutes and 60 seconds after half an hour. A new code preserves
+that schedule. Disabled enrollment is checked every five minutes. Failed
+requests back off exponentially from two seconds to a maximum of two minutes.
+Random jitter spreads requests across the fleet. A valid code's expiry
+shortens the next delay when necessary. GTK hides the code at expiry and
+remains in enrollment while a replacement is requested. The agent restores
+the current screen after a renderer restart without making an extra network request.
+
 Polling never extends the five-minute deadline. The controller derives codes from
 random request IDs with a process-local HMAC key and persists only their digests.
 A controller restart can therefore refresh a pending code on the next poll.

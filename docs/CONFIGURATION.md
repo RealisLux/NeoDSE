@@ -25,7 +25,7 @@ files, unexpected ownership and excessive permissions.
 | `/etc/neodse/agent.key` | `root:neodse-agent` `0640` |
 
 For a custom path, pass `--config` and override the packaged systemd unit's explicit
-default path. Give the service the required filesystem permissions and access.
+default path. For the agent, update both `ExecStartPre` and `ExecStart`. Give the service the required filesystem permissions and access.
 
 Edit each file on its service's host, preserve ownership and modes, then restart
 the service and check its journal. Keep secrets out of issue reports and examples.
@@ -34,19 +34,36 @@ The shared controller-to-proxy key is 64 hexadecimal characters. Bootstrap write
 
 ## Agent
 
-Enrollment writes only the local connection and identity information required to
-reach the controller. The agent retrieves its immutable ID from the controller
-using its device key. The following example uses system CA trust.
+After installing the client, create `/etc/neodse/agent.yaml` with the
+controller's agent listener URL. This is the entire file when the controller
+certificate is trusted by the operating system.
 
 ```yaml
-agent:
-  tls_cert: /etc/neodse/agent.crt
-  tls_key: /etc/neodse/agent.key
 transport:
   url: wss://signage.example.net:8443
 ```
 
-Keep any `agent.ca_file` or `agent.pinned_certificate` created during enrollment.
+For a private CA or the controller's default self-signed certificate, obtain
+the trusted public certificate separately and include its path in the same file.
+
+```yaml
+transport:
+  url: wss://signage.example.net:8443
+agent:
+  ca_file: /etc/neodse/controller-ca.crt
+```
+
+Use only one trust source. The interactive CLI can instead write an
+`agent.pinned_certificate` after fingerprint verification. The agent never
+automatically trusts an unknown certificate.
+
+The packaged service generates `agent.key` and `agent.crt` alongside
+`agent.yaml` on first startup. The agent retrieves its immutable ID from the
+controller by proving possession of that key. Keep each display's key private
+and unique. For an externally managed identity, set both `agent.tls_cert`
+and `agent.tls_key` to distinct absolute paths and install the files before
+starting the service. Custom identity paths are never populated automatically.
+
 The packaged IPC endpoint is `/run/neodse/ui.sock`. Tests and custom packaging
 can set `agent.ui_socket` to match the renderer's `NEODSE_UI_SOCKET`.
 

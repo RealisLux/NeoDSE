@@ -600,7 +600,7 @@ func TestSBOMChecksPrivateHelper(t *testing.T) {
 // systemctl stand-in and a temporary policy directory.
 func TestAgentPowerHook(t *testing.T) {
 	root := repositoryRoot(t)
-	for _, line := range []string{"User=neodse-agent", "NoNewPrivileges=true", "CapabilityBoundingSet=", "Restart=always", "ExecStopPost=+/usr/lib/neodse/neodse-power-action"} {
+	for _, line := range []string{"User=neodse-agent", "NoNewPrivileges=true", "CapabilityBoundingSet=", "ExecStartPre=+/usr/bin/neodse-agent prepare-identity --config /etc/neodse/agent.yaml", "Restart=always", "ExecStopPost=+/usr/lib/neodse/neodse-power-action"} {
 		requireFileText(t, root, "systemd/neodse-agent.service", "\n"+line+"\n")
 	}
 	requireFileText(t, root, "systemd/neodse-ui.service", "\nRestart=always\n")
