@@ -19,6 +19,7 @@
 typedef struct
 {
     int disconnect_grace_seconds, border_width;
+    double output_factor;
     double artwork_scale, logo_scale, name_scale, clock_scale, banner_scale, zoom;
     gboolean border_flash, animation, logo, alert_symbol, show_name, clock, device_info,
         status_message, status_overlays;

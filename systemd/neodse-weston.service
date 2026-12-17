@@ -77,7 +77,6 @@ UMask=0077
 Environment=WAYLAND_DISPLAY=wayland-0
 Environment=XDG_SESSION_CLASS=user
 Environment=XDG_SESSION_TYPE=wayland
-EnvironmentFile=-/etc/neodse/display.env
 
 [Install]
 WantedBy=multi-user.target

@@ -726,8 +726,7 @@ func TestRPMStagingExtractsBuiltPackage(t *testing.T) {
 	}
 }
 
-// TestClientFilesArePackagedAsConfiguration checks the real DEB metadata that
-// preserves operator settings during upgrades.
+// TestClientFilesArePackagedAsConfiguration checks the packaged output and exit helpers.
 func TestClientFilesArePackagedAsConfiguration(t *testing.T) {
 	if _, err := exec.LookPath("dpkg-deb"); err != nil {
 		t.Skip("dpkg-deb is required for client configuration checks")
@@ -755,7 +754,7 @@ func TestClientFilesArePackagedAsConfiguration(t *testing.T) {
 		path string
 		mode os.FileMode
 	}{
-		{"/etc/neodse/display.env", 0o600},
+		{"/usr/lib/neodse/neodse-weston-config", 0o755},
 		{"/usr/lib/neodse/neodse-power-action", 0o755},
 	} {
 		t.Run(settings.path, func(t *testing.T) {
@@ -792,14 +791,8 @@ func TestClientFilesArePackagedAsConfiguration(t *testing.T) {
 				t.Fatalf("extract configuration metadata: %v\n%s", err, output)
 			}
 			conffiles, err := os.ReadFile(filepath.Join(control, "conffiles"))
-			if settings.path == "/etc/neodse/display.env" {
-				if err != nil || strings.TrimSpace(string(conffiles)) != settings.path {
-					t.Fatalf("configuration must be preserved on upgrade: %q, %v", conffiles, err)
-				}
-			} else {
-				if (err != nil && !os.IsNotExist(err)) || len(bytes.TrimSpace(conffiles)) != 0 {
-					t.Fatalf("power hook must be a package executable: %q, %v", conffiles, err)
-				}
+			if (err != nil && !os.IsNotExist(err)) || len(bytes.TrimSpace(conffiles)) != 0 {
+				t.Fatalf("helper must be a package executable: %q, %v", conffiles, err)
 			}
 			// Inspect the archive directly. Unprivileged extraction changes
 			// ownership and may inherit a restrictive ACL from the test directory.

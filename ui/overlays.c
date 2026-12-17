@@ -29,7 +29,7 @@ static void visible_screen_changed(GObject* stack, GParamSpec* property, gpointe
     update_overlays();
 }
 
-static int scaled(int pixels, double scale) { return (int)(pixels * scale + 0.5); }
+static int scaled(int pixels, double scale) { return MAX(1, (int)(pixels * scale + 0.5)); }
 
 void update_overlays(void)
 {

@@ -1,5 +1,5 @@
 #!/bin/sh
-# File purpose: Dispatches only the agent's reserved power exits from ExecStopPost.
+# File purpose: Dispatches only the agent's reserved service exits from ExecStopPost.
 # Copyright (c) 2026 RealisLux
 # SPDX-License-Identifier: MIT
 # Project: https://github.com/RealisLux/NeoDSE
@@ -16,5 +16,8 @@ case "${SERVICE_RESULT-}:${EXIT_CODE-}:${EXIT_STATUS-}" in
     exit-code:exited:81)
         [ ! -e /etc/neodse/disable-shutdown ] && [ ! -L /etc/neodse/disable-shutdown ] || exit 0
         exec /usr/bin/systemctl --no-block poweroff
+        ;;
+    exit-code:exited:82)
+        exec /usr/bin/systemctl --no-block try-restart neodse-weston.service
         ;;
 esac

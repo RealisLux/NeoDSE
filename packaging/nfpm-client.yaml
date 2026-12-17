@@ -23,10 +23,6 @@ contents:
   - dst: /etc/neodse
     type: dir
     file_info: { mode: 0755, owner: root, group: root }
-  - src: config/display.env
-    dst: /etc/neodse/display.env
-    type: config
-    file_info: { mode: 0600, owner: root, group: root }
   - src: build/neodse-agent
     dst: /usr/bin/neodse-agent
     file_info: { mode: 0755 }

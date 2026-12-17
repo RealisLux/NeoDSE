@@ -71,8 +71,20 @@ void webview_destroy(void)
 }
 
 /* Apply in place on the GTK owner thread. Preserve views, timers and alert lifetimes. */
-void webview_apply_settings(const DisplayAppearance* v)
+void webview_apply_settings(const DisplayAppearance* input)
 {
+    /* Weston supplies integer scaling. Apply the remaining factor once to
+     * the original settings, including views created after this update. */
+    DisplayAppearance adjusted = *input;
+    double factor = input->output_factor;
+    adjusted.zoom *= factor;
+    adjusted.logo_scale *= factor;
+    adjusted.clock_scale *= factor;
+    adjusted.name_scale *= factor;
+    adjusted.banner_scale *= factor;
+    adjusted.artwork_scale *= factor;
+    adjusted.border_width = MAX(1, (int)(input->border_width * factor + 0.5));
+    const DisplayAppearance* v = &adjusted;
     RendererState* state = renderer_state();
     state->disconnect_grace_seconds = (guint)v->disconnect_grace_seconds;
     if (state->webview_zoom_level != v->zoom)

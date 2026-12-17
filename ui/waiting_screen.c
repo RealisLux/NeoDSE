@@ -86,6 +86,7 @@ struct WaitingScreen
     WaitingScene scene;
     GdkRGBA accent;
     double artwork_scale;
+    double output_factor;
     gboolean animation_enabled;
     guint activity_timer;
     guint activity_phase;
@@ -245,7 +246,8 @@ static void draw_activity(GtkDrawingArea* area, cairo_t* cr, int width, int heig
         const GdkRGBA* color = &screen->accent;
         cairo_set_source_rgba(
             cr, color->red, color->green, color->blue, dot == screen->activity_phase ? 1.0 : 0.30);
-        cairo_arc(cr, width / 2.0 + ((int)dot - 1) * 13, height / 2.0, 3, 0, 2 * G_PI);
+        cairo_arc(cr, width / 2.0 + ((int)dot - 1) * 13 * screen->output_factor, height / 2.0,
+            3 * screen->output_factor, 0, 2 * G_PI);
         cairo_fill(cr);
     }
 }
@@ -284,15 +286,16 @@ static void fit_artwork(GtkDrawingArea* area, int width, int height, gpointer da
 {
     (void)area;
     WaitingScreen* screen = data;
-    gboolean compact = width < 640 || height < 460;
-    double artwork_height = height * (height < 360 ? 0.23 : 0.34);
+    double factor = screen->output_factor;
+    gboolean compact = width < 640 * factor || height < 460 * factor;
+    double artwork_height = height * (height < 360 * factor ? 0.23 : 0.34);
     double fit_width = MIN(440.0 * screen->artwork_scale,
-        MIN(width - 2.0 * SCREEN_MARGIN, artwork_height * ART_WIDTH / ART_HEIGHT));
+        MIN(width - 2.0 * SCREEN_MARGIN * factor, artwork_height * ART_WIDTH / ART_HEIGHT));
     fit_width = MAX(1.0, fit_width);
     gtk_drawing_area_set_content_width(GTK_DRAWING_AREA(screen->artwork), (int)fit_width);
     gtk_drawing_area_set_content_height(
         GTK_DRAWING_AREA(screen->artwork), MAX(1, (int)(fit_width * ART_HEIGHT / ART_WIDTH)));
-    gtk_box_set_spacing(GTK_BOX(screen->content), compact ? 4 : 8);
+    gtk_box_set_spacing(GTK_BOX(screen->content), (int)((compact ? 4 : 8) * factor + 0.5));
     if (compact)
     {
         gtk_widget_add_css_class(screen->content, "compact");
@@ -374,6 +377,27 @@ void apply_waiting_settings(const DisplayAppearance* v)
     WaitingScreen* screen = state->waiting_screen;
     screen->animation_enabled = v->animation;
     screen->artwork_scale = v->artwork_scale;
+    if (screen->output_factor != v->output_factor)
+    {
+        double factor = v->output_factor;
+        screen->output_factor = factor;
+        GtkWidget* labels[] = { screen->title, screen->subtitle, screen->pairing_info,
+            screen->details, screen->device_info };
+        PangoAttrList* attrs = pango_attr_list_new();
+        pango_attr_list_insert(attrs, pango_attr_scale_new(factor));
+        for (guint i = 0; i < G_N_ELEMENTS(labels); ++i)
+        {
+            if (labels[i] != NULL)
+            {
+                gtk_label_set_attributes(GTK_LABEL(labels[i]), attrs);
+            }
+        }
+        pango_attr_list_unref(attrs);
+        gtk_widget_set_margin_start(screen->content, (int)(SCREEN_MARGIN * factor));
+        gtk_widget_set_margin_end(screen->content, (int)(SCREEN_MARGIN * factor));
+        gtk_drawing_area_set_content_width(GTK_DRAWING_AREA(screen->activity), (int)(44 * factor));
+        gtk_drawing_area_set_content_height(GTK_DRAWING_AREA(screen->activity), (int)(12 * factor));
+    }
     screen->show_details = v->status_message;
     screen->show_device = v->device_info;
     sync_activity(screen->activity, screen);
@@ -584,6 +608,7 @@ void create_waiting_screen(void)
     WaitingScreen* screen = g_new0(WaitingScreen, 1);
     state->waiting_screen = screen;
     screen->artwork_scale = 1.0;
+    screen->output_factor = 1.0;
     screen->animation_enabled = TRUE;
     state->waiting_view = gtk_overlay_new();
     gtk_widget_add_css_class(state->waiting_view, "waiting-screen");

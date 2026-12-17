@@ -12,6 +12,7 @@ RuntimeDirectoryMode=0700
 RuntimeDirectoryPreserve=yes
 
 ExecCondition=/usr/bin/systemctl is-active --quiet neodse-weston.service
+ExecStartPre=/usr/lib/neodse/neodse-weston-config --ready
 # Prepare the session without opening another PAM session on Weston's VT.
 ExecStart=/usr/lib/neodse/neodse-session-environment
 Restart=always

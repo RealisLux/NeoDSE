@@ -35,11 +35,13 @@ type Config = config.Agent
 
 // Agent owns all dependencies and mutable state for one display-agent instance.
 type Agent struct {
-	live           atomic.Pointer[liveSettings]
-	settingsMu     sync.Mutex
-	settingsSocket os.FileInfo
-	settingsWake   chan struct{}
-	sounds         atomic.Pointer[soundCache]
+	live              atomic.Pointer[liveSettings]
+	settingsMu        sync.Mutex
+	settingsSocket    os.FileInfo
+	settingsWake      chan struct{}
+	outputDir         string
+	outputWriteFailed atomic.Bool
+	sounds            atomic.Pointer[soundCache]
 
 	ctx                    context.Context
 	workers                sync.WaitGroup

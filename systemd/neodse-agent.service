@@ -7,11 +7,15 @@ ConditionPathExists=/etc/neodse/agent.yaml
 User=neodse-agent
 Group=neodse-agent
 SupplementaryGroups=neodse-ipc
+# Only the non-secret scale and orientation cross into the compositor service.
+RuntimeDirectory=neodse-output
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=restart
 
 # Create the local identity before dropping privileges. No controller contact.
 ExecStartPre=+/usr/bin/neodse-agent prepare-identity --config /etc/neodse/agent.yaml
 ExecStart=/usr/bin/neodse-agent --config /etc/neodse/agent.yaml
-# Systemd runs the fixed power hook as root. Leave automatic recovery
+# Systemd runs the fixed exit hook as root. Leave automatic recovery
 # enabled if a requested power transition fails.
 ExecStopPost=+/usr/lib/neodse/neodse-power-action
 Restart=always

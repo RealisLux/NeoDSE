@@ -163,10 +163,12 @@ and upload custom audio for the selected tenant. To automate, read the tenant's
 `/api/v1/tenants/{tenantId}/agents/{agentId}/settings`. PUT the returned
 `version` with a complete sparse `overrides` object. Preserve any fields you
 still want to override. An omitted field inherits from the parent. For example,
-a display can override the clock and border width with the following body.
+a display can override the clock, border width and [output settings](CONFIGURATION.md#weston-drm-and-vnc-outputs)
+with the following body. The 90° rotation will briefly interrupt playback and live view
+if the display currently uses another orientation.
 
 ```json
-{"version":"<version from GET>","overrides":{"clock":false,"border_width":12}}
+{"version":"<version from GET>","overrides":{"clock":false,"border_width":12,"weston_scale":1.5,"weston_transform":"rotate-90"}}
 ```
 
 A conflict (409) requires reading the current settings before editing again.

@@ -97,6 +97,14 @@ holds the IPC sockets and generated Weston configuration. Only `neodse-ui`
 can change entries in that directory; the agent's IPC group has traversal and
 socket access.
 
+For [output settings](CONFIGURATION.md#weston-drm-and-vnc-outputs) the agent
+stages only the integer scale and rotation in `/run/neodse-output/request`.
+This volatile file survives automatic agent restarts. Weston validates both
+fields before generating its configuration. After Weston signals readiness,
+the UI service marks the pending mode active. An unconfirmed mode triggers a
+fallback on the next start. Remembering the attempted mode prevents repeated
+agent restarts when a display cannot apply a setting.
+
 The controller commits desired content before sending it and reconciles it after
 reconnect. Revision, playlist and proxy grants are read in one transaction with
 the reconciliation event that identifies that snapshot. If a queued publication
@@ -135,7 +143,9 @@ A renderer restart uses peer-authenticated IPC and the UI unit's `Restart=always
 Host power requests end the agent process after a signed acceptance. Only systemd
 runs the root-owned `neodse-power-action` stop hook with elevated privileges.
 The hook checks the service result and main process exit type before mapping
-status 80 to reboot and 81 to power-off. Other exits and signals do nothing.
+status 80 to reboot, 81 to power-off and 82 to `try-restart neodse-weston.service`.
+The agent uses 82 after staging a changed output mode. An inactive compositor
+stays inactive. Other exits and signals do nothing.
 A compromised agent can still request either enabled host action by exiting
 with that status. The hook independently checks [local power restrictions](OPERATIONS.md#restrict-host-power-actions).
 
@@ -303,7 +313,7 @@ For individual files, including nested assets and vendored files, run
 | `.github/` | CI, release and CodeQL workflows and Dependabot |
 | `assets/` | Display logos, animation frames and notification sounds |
 | `cmd/` | Go program entry points, listed below |
-| `config/` | Packaged display settings and volatile-directory definitions |
+| `config/` | Runtime directory definitions for systemd-tmpfiles |
 | `docs/` | Deployment, firewall, operations, configuration, architecture, development, release and security-exception guides |
 | `internal/` | Go implementation, tests, embedded dashboard and API documentation, listed below |
 | `packaging/` | Client/server nFPM package manifests |

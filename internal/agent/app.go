@@ -32,9 +32,10 @@ import (
 )
 
 const (
-	// Only authenticated power requests may select these systemd stop-hook statuses.
-	exitReboot   cli.ExitStatus = 80
-	exitPowerOff cli.ExitStatus = 81
+	// Authenticated power commands and output settings select fixed systemd actions.
+	exitReboot        cli.ExitStatus = 80
+	exitPowerOff      cli.ExitStatus = 81
+	exitRestartWeston cli.ExitStatus = 82
 
 	commandReplayWindow    = 5 * time.Minute
 	transportRetryMax      = 15 * time.Second
@@ -89,6 +90,11 @@ func Run(ctx context.Context, args []string, buildVersion string) error {
 	if !a.awaitEnrollment(ctx) {
 		return nil
 	}
+	// The packaged service owns a dedicated volatile directory. Standalone
+	// agents without systemd must never request a host service restart.
+	if os.Getenv("RUNTIME_DIRECTORY") == "/run/neodse-output" {
+		a.outputDir = "/run/neodse-output"
+	}
 	a.settingsWake = make(chan struct{}, 1)
 	a.workers.Go(func() { a.soundWorker(ctx) })
 	a.startVNCAuthSupervisor(ctx)
@@ -102,7 +108,7 @@ func Run(ctx context.Context, args []string, buildVersion string) error {
 		started := time.Now()
 		progress := a.sessionProgress.Load()
 		if err := a.runSession(ctx); err != nil && ctx.Err() == nil {
-			if err == exitReboot || err == exitPowerOff {
+			if err == exitReboot || err == exitPowerOff || err == exitRestartWeston {
 				return err
 			}
 			a.infof("! Transport disconnected: %v", err)
@@ -168,6 +174,8 @@ func (a *Agent) runSession(ctx context.Context) error {
 		_ = connection.ws.CloseNow()
 		<-readerDone
 	}()
+	// Coalesce edits and stagger tenant-wide restarts without blocking frames.
+	var outputDue <-chan time.Time
 	for {
 		var incoming inboundFrame
 		select {
@@ -175,6 +183,15 @@ func (a *Agent) runSession(ctx context.Context) error {
 			return err
 		case <-ctx.Done():
 			return ctx.Err()
+		case <-outputDue:
+			outputDue = nil
+			if ctx.Err() == nil && a.stageOutput() {
+				return exitRestartWeston
+			}
+			if a.outputChangeNeeded() {
+				outputDue = time.After(30 * time.Second)
+			}
+			continue
 		case incoming = <-frames:
 		}
 		queuedBytes.Add(-incoming.bytes)
@@ -198,6 +215,12 @@ func (a *Agent) runSession(ctx context.Context) error {
 				_ = connection.ws.Close(websocket.StatusNormalClosure, "host power requested")
 			}
 			return err
+		}
+		if frame.Type == "welcome" || frame.Type == "settings" {
+			outputDue = nil
+			if a.outputChangeNeeded() {
+				outputDue = time.After(time.Second + randomDelay(9*time.Second))
+			}
 		}
 		if frame.Type != "welcome" {
 			a.sessionProgress.Add(1)

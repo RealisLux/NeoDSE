@@ -64,7 +64,7 @@
       return json([{ id: "bell", name: "Lobby bell", bytes: 4096 }]);
     if (path === "/api/v1/tenants/demo/display-settings" || path === "/api/v1/tenants/demo/agents/alpha/settings") {
       const display = path.endsWith("/alpha/settings");
-      const inherited = { clock: true, border_width: 6, zoom: 1, log_level: "info", sound_info: "info" };
+      const inherited = { weston_scale: 1, weston_transform: "normal", clock: true, border_width: 6, zoom: 1, log_level: "info", sound_info: "info" };
       if (options.method === "PUT") lastSettingsEdit = JSON.parse(options.body);
       const overrides = display && lastSettingsEdit ? lastSettingsEdit.overrides : {};
       return json({ version: "etag", revision: "current", inherited, overrides, values: { ...inherited, ...overrides },
@@ -294,6 +294,17 @@
         assert(clock.disabled && clock.value === "true", "missing inherited value");
         clock.closest(".setting-line").querySelector("input").click();
         clock.value = "false";
+        const scale = $("setting-weston_scale");
+        scale.closest(".setting-line").querySelector('input[type="checkbox"]').click();
+        scale.value = "0.9";
+        assert(!scale.checkValidity(), "accepted an output scale below 1");
+        scale.value = "1.25";
+        assert(!scale.checkValidity(), "accepted output precision finer than a tenth");
+        scale.value = "1.5";
+        const rotation = $("setting-weston_transform");
+        rotation.closest(".setting-line").querySelector('input[type="checkbox"]').click();
+        assert(rotation.options.length === 4, "unexpected Weston transforms");
+        rotation.value = "rotate-90";
         const sound = $("setting-sound_info");
         sound.closest(".setting-line").querySelector("input").click();
         sound.value = "bell";
@@ -301,8 +312,10 @@
         await until(() => lastSettingsEdit && $("setting-clock") !== clock &&
           !document.querySelector(".admin-panel").inert, "save overrides");
         assert(lastSettingsEdit.version === "etag" && lastSettingsEdit.overrides.clock === false &&
-          lastSettingsEdit.overrides.sound_info === "bell" && Object.keys(lastSettingsEdit.overrides).length === 2, "sparse overrides");
+          lastSettingsEdit.overrides.weston_scale === 1.5 && lastSettingsEdit.overrides.weston_transform === "rotate-90" &&
+          lastSettingsEdit.overrides.sound_info === "bell" && Object.keys(lastSettingsEdit.overrides).length === 4, "sparse overrides");
         document.querySelector(".settings-form .admin-row:last-child button:last-child").click();
+        assert($("setting-weston_transform").value === "normal" && $("setting-weston_scale").disabled, "reset output settings");
         assert($("setting-clock").disabled && $("setting-clock").value === "true", "reset to inherited value");
         document.querySelector('[data-view="sounds"]').click();
         await until(() => $("administration").textContent.includes("Lobby bell"), "tenant sound list");

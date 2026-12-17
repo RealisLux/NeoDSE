@@ -59,6 +59,7 @@ void webview_apply_settings(const DisplayAppearance* v)
 {
     g_assert_cmpint(v->border_width, ==, 9);
     g_assert_false(v->clock);
+    g_assert_cmpfloat(v->output_factor, ==, 1.3);
     g_assert_cmpfloat(v->zoom, ==, 1.25);
     g_set_str(&last_value, "settings");
 }
@@ -258,7 +259,7 @@ static void test_valid_messages(void)
     const char* appearance
         = "{\"cmd\":\"settings\",\"disconnect_grace_seconds\":0,\"border_width\":9,"
           "\"artwork_scale\":1,\"logo_scale\":1,\"name_scale\":1,\"clock_scale\":1,"
-          "\"banner_scale\":1,\"zoom\":1.25,"
+          "\"output_factor\":1.3,\"banner_scale\":1,\"zoom\":1.25,"
           "\"border_flash\":true,\"animation\":false,\"logo\":true,\"alert_"
           "symbol\":true,\"show_name\":false,"
           "\"clock\":false,\"device_info\":false,\"status_message\":true,\"status_"
@@ -267,6 +268,8 @@ static void test_valid_messages(void)
         { "\"border_width\":9", "\"border_width\":0" },
         { "\"border_width\":9", "\"border_width\":65" },
         { "\"disconnect_grace_seconds\":0", "\"disconnect_grace_seconds\":3601" },
+        { "\"output_factor\":1.3", "\"output_factor\":0.9" },
+        { "\"output_factor\":1.3", "\"output_factor\":2" },
         { "\"zoom\":1.25", "\"zoom\":0.49" },
         { "\"zoom\":1.25", "\"zoom\":3.01" },
         { "\"zoom\":1.25", "\"zoom\":\"2\"" },

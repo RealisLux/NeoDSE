@@ -61,3 +61,20 @@ func TestSnapshotBindsAssignedSounds(t *testing.T) {
 		t.Fatal("changed size accepted under old revision")
 	}
 }
+
+func TestOutputScale(t *testing.T) {
+	v := Defaults()
+	for i := 10; i <= 30; i++ {
+		v.WestonScale = float64(i) / 10
+		whole, factor := v.OutputScale()
+		if !v.Valid() || whole != i/10 || factor*float64(whole) != v.WestonScale {
+			t.Fatalf("scale %g got Weston %d and renderer %g", v.WestonScale, whole, factor)
+		}
+	}
+	for _, invalid := range []float64{-0.1, 0, 0.1, 0.9, 1.01, 2.999, 3.1} {
+		v.WestonScale = invalid
+		if v.Valid() {
+			t.Errorf("accepted scale %g", invalid)
+		}
+	}
+}

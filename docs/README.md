@@ -48,7 +48,7 @@ or [restricted LAN access](CONFIGURATION.md#lan-api-access).
 
 | Setting | Where to change it |
 | --- | --- |
-| Compositor scale and orientation | Edit the display's [Weston output settings](CONFIGURATION.md#weston-drm-and-vnc-outputs). |
+| Compositor scale and orientation | Set tenant defaults or per-display overrides in [Display settings → Output](CONFIGURATION.md#weston-drm-and-vnc-outputs). |
 | Banners, overlays and web content zoom | In **Administration → Display settings**, edit the [UI appearance settings](CONFIGURATION.md#ui-appearance-settings). |
 | Alert sounds, HDMI-CEC and serial devices | In the dashboard, configure [sound and peripherals](CONFIGURATION.md#sound-and-peripherals) for the tenant or individual display. |
 | Which web resources a playlist can load | On the controller. Configure [proxy destination networks](CONFIGURATION.md#proxy) and include [supporting origins](CONFIGURATION.md#content-compatibility) when publishing the playlist. |

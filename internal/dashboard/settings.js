@@ -8,6 +8,10 @@ const groups = {
     ["log_level", "Agent logging", ["info", "verbose", "debug"]],
     ["disconnect_grace_seconds", "Disconnect delay (seconds)", [0, 3600]],
   ],
+  Output: [
+    ["weston_scale", "Output scale (×)", [1, 3, 0.1]],
+    ["weston_transform", "Rotation", ["normal", "rotate-90", "rotate-180", "rotate-270"]],
+  ],
   Appearance: [
     ["zoom", "Web content zoom"], ["artwork_scale", "Waiting screen artwork scale"],
     ["animation", "Animate activity dots"], ["logo", "Status logo"], ["logo_scale", "Logo scale"],
@@ -161,6 +165,9 @@ export async function displayConfiguration(context) {
       const section = element("details");
       section.open = title === "General";
       section.append(element("summary", title));
+      if (title === "Output") {
+        section.append(element("p", "Choose 1× to 3× in steps of 0.1. The default is 1×. GTK and WebKit apply fractional scaling. Changing clockwise rotation or moving between the 1×, 2× and 3× Weston scales briefly interrupts playback and live view."));
+      }
       for (const [key, label, options] of entries) {
         const row = element("div", "", "setting-line");
         const value = cfg.values[key];
@@ -174,11 +181,14 @@ export async function displayConfiguration(context) {
         const caption = element("label", label);
         caption.htmlFor = control.id;
         if (choices) {
-          for (const [item, text] of choices) control.append(new Option(text, item));
+          for (const [item, text] of choices) {
+            const caption = key === "weston_transform" ? (item === "normal" ? "0° (normal)" : item.slice(7) + "°") : text;
+            control.append(new Option(caption, item));
+          }
         } else if (typeof value === "number") {
           control.type = "number";
           const [min, max] = options || [0.5, 3];
-          Object.assign(control, { min, max, step: options ? 1 : "any" });
+          Object.assign(control, { min, max, step: options ? options[2] ?? 1 : "any" });
         } else {
           control.pattern = key === "cec_adapter" ? "cec[0-9]{1,3}" : "tty(USB|ACM|S|AMA)[0-9]{1,3}";
           control.placeholder = key === "cec_adapter" ? "cec0" : "ttyUSB0";
@@ -215,7 +225,13 @@ export async function displayConfiguration(context) {
           if (!inherit.checked) overrides[key] = type === "number" ? control.valueAsNumber :
             type === "boolean" ? control.value === "true" : control.value;
         }
-        if (!id && !confirm(`Save defaults for displays in ${tenant.name}? Individual overrides will be preserved.`)) return;
+        const next = { ...cfg.inherited, ...overrides };
+        const restart = next.weston_transform !== cfg.values.weston_transform ||
+          Math.floor(next.weston_scale) !== Math.floor(cfg.values.weston_scale);
+        const warnings = [];
+        if (!id) warnings.push(`Save defaults for displays in ${tenant.name}? Individual overrides will be preserved.`);
+        if (restart) warnings.push("Restarting Weston on affected displays will interrupt playback and live view. Continue?");
+        if (warnings.length && !confirm(warnings.join("\n\n"))) return;
         const result = await (await request(path, "PUT", {
           version: cfg.version, overrides, friendly_name: name?.value.trim(),
         })).json();

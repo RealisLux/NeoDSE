@@ -7,7 +7,7 @@ matches the current source version; update all components together when configur
 changes. YAML loaders reject unknown fields, multiple documents, symlinks, non-regular
 files, unexpected ownership and excessive permissions.
 
-[Agent](#agent) · [Display configuration](#display-configuration-file) ·
+[Agent](#agent) · [Display settings](#controller-managed-settings) ·
 [Server and transport](#server-and-transport) · [LAN API access](#lan-api-access) ·
 [Proxy](#proxy) · [Content compatibility](#content-compatibility) ·
 [Logging](#logging-and-applying-changes)
@@ -20,7 +20,6 @@ files, unexpected ownership and excessive permissions.
 | `/etc/neodse/server.key`, `/etc/neodse/agent-listener.key` | `root:neodse-server` `0640` |
 | `/var/lib/neodse/controller.db`, its `.keyslot` (when encrypted) and SQLite sidecars | `neodse-server:neodse-server` `0600` |
 | `/etc/neodse/agent.yaml` | `root:neodse-agent` `0640` |
-| `/etc/neodse/display.env` | `root:root` `0600` |
 | `/etc/neodse/agent.crt` | `root:root` `0644` |
 | `/etc/neodse/agent.key` | `root:neodse-agent` `0640` |
 
@@ -153,24 +152,28 @@ sudo systemctl start neodse-weston.service
 sudo journalctl -b -u neodse-weston.service
 ```
 
-Set output scale and rotation in the shared
-[`/etc/neodse/display.env`](#display-configuration-file), then restart
-`neodse-weston.service`:
+Use **Administration → Display settings → Output** for the selected tenant
+or display. A fresh boot and the enrollment screen start at 1× with no
+rotation. After connecting, the agent receives the controller's settings.
 
-```ini
-NEODSE_WESTON_SCALE=2
-NEODSE_WESTON_TRANSFORM=normal
-```
+| Setting | Default | Accepted values |
+| --- | --- | --- |
+| `weston_scale` | `1` | `1` through `3` in steps of `0.1`. |
+| `weston_transform` | `normal` | `normal`, `rotate-90`, `rotate-180` or `rotate-270` clockwise |
 
-`NEODSE_WESTON_SCALE` must be a positive 32-bit integer (default `1`). Scale `2`
-gives a 4K screen a 1080p logical size while retaining its physical video mode.
-`NEODSE_WESTON_TRANSFORM` accepts `normal` (default), `rotate-90`, `rotate-180` or
-`rotate-270`, using clockwise angles. Invalid settings prevent Weston startup
-and leave the previous generated configuration intact.
+[Weston](https://manpages.debian.org/trixie/weston/weston.ini.5.en.html#scale=factor)
+uses an integer scale. NeoDSE rounds down to a minimum of 1 and applies the
+remaining multiplier to GTK sizes and WebKit zoom. For example, 2.5× uses
+Weston at 2× and the renderer at 1.25×. The physical video mode stays the same.
+Fractional adjustments within one Weston scale apply live.
 
-Missing settings use scale `1` and no rotation. Weston regenerates
-`/run/neodse/weston.ini` on every start. Restarting it also restarts the UI and
-briefly interrupts the display.
+A rotation or integer scale change restarts Weston and GTK, briefly interrupting
+playback and live view. The agent staggers restarts by 1–10 seconds and
+reconnects after the service restart delay (15 seconds). The host stays up.
+Weston regenerates `/run/neodse/weston.ini` on startup. If it fails to start
+with the requested mode, the next start uses 1× and no rotation. Open **Check
+status** to see a mismatch. Save a different rotation or integer scale before
+retrying a failed mode.
 
 VNC listens only on `127.0.0.1:5900`. The live-view stream is one-way; neither
 the operator nor controller needs direct VNC access. See
@@ -260,16 +263,11 @@ sudo systemctl restart neodse-weston.service neodse-ui.service
 
 </details>
 
-### Display configuration file
-
-Weston uses `/etc/neodse/display.env` for compositor scale and rotation.
-Restart `neodse-weston.service` to apply output changes. GTK receives
-appearance settings from the agent over local IPC.
-
 ### UI appearance settings
 
 Edit appearance and alerts in **Display settings**. Save to update running
-widgets and WebKit zoom. All scale and zoom values range from 0.5 through 3.
+widgets and WebKit zoom. The individual appearance scales and zoom range from 0.5 through 3
+and multiply the [output scale](#weston-drm-and-vnc-outputs).
 The following names also apply to the management API.
 
 | Setting | Default | Effect |

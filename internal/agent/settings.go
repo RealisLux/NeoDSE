@@ -74,7 +74,7 @@ func (a *Agent) applySettings(s settings.Snapshot) {
 	next.Serial = config.SerialSettings{Enabled: v.Serial, Port: "/dev/" + v.Port, Baudrate: v.Baud, ResponseTimeoutMS: v.Timeout}
 	a.settingsMu.Lock()
 	old := a.live.Load()
-	if old == nil || old.snapshot.Values.Appearance != v.Appearance {
+	if old == nil || old.snapshot.Values.Appearance != v.Appearance || old.snapshot.Values.WestonScale != v.WestonScale {
 		a.settingsSocket = nil
 	}
 	a.cecMu.Lock()
@@ -114,10 +114,12 @@ func (a *Agent) refreshSettings() {
 	if sameRendererSocket(a.settingsSocket, socket) {
 		return
 	}
+	_, factor := current.snapshot.Values.OutputScale()
 	err = a.sendUICommand(struct {
-		Command string `json:"cmd"`
+		Command string  `json:"cmd"`
+		Scale   float64 `json:"output_factor"`
 		settings.Appearance
-	}{"settings", current.snapshot.Values.Appearance})
+	}{"settings", factor, current.snapshot.Values.Appearance})
 	if err == nil {
 		a.settingsSocket = socket
 	} else {
@@ -140,6 +142,9 @@ func (a *Agent) settingsReport() *settings.Report {
 		}
 	}
 	var issues []string
+	if issue := a.outputIssue(active.snapshot.Values); issue != "" {
+		issues = append(issues, issue)
+	}
 	if a.settingsSocket == nil {
 		issues = append(issues, "Waiting for GTK")
 	}

@@ -365,7 +365,7 @@ sudo -u neodse-ui test -S "/run/user/${ui_uid}/wayland-0"
 
 After changing display units, run `sudo systemctl daemon-reload`, restart
 `neodse-weston.service`, then `neodse-ui.service`. See
-[display configuration](CONFIGURATION.md#display-configuration-file) for appearance settings.
+[display configuration](CONFIGURATION.md#controller-managed-settings) for appearance settings.
 
 ## Rotate or remove a display
 

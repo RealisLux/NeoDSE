@@ -376,7 +376,8 @@ static gboolean read_playback(JsonObject* obj, Message* m)
     return TRUE;
 }
 
-static gboolean read_scale(JsonObject* obj, const char* key, double* value)
+static gboolean read_factor(
+    JsonObject* obj, const char* key, double* value, double minimum, double maximum)
 {
     JsonNode* node = json_object_get_member(obj, key);
     if (!node || !JSON_NODE_HOLDS_VALUE(node))
@@ -389,7 +390,12 @@ static gboolean read_scale(JsonObject* obj, const char* key, double* value)
         return FALSE;
     }
     *value = json_node_get_double(node);
-    return *value >= 0.5 && *value <= 3.0;
+    return *value >= minimum && *value <= maximum;
+}
+
+static gboolean read_scale(JsonObject* obj, const char* key, double* value)
+{
+    return read_factor(obj, key, value, 0.5, 3.0);
 }
 
 static gboolean read_toggle(JsonObject* obj, const char* key, gboolean* value)
@@ -408,13 +414,14 @@ static gboolean read_settings(JsonObject* obj, DisplayAppearance* v)
 {
     gint64 grace = integer_member(obj, "disconnect_grace_seconds", -1);
     gint64 width = integer_member(obj, "border_width", -1);
-    if (json_object_get_size(obj) != 18 || grace < 0 || grace > 3600 || width < 1 || width > 64)
+    if (json_object_get_size(obj) != 19 || grace < 0 || grace > 3600 || width < 1 || width > 64)
     {
         return FALSE;
     }
     v->disconnect_grace_seconds = (int)grace;
     v->border_width = (int)width;
-    return read_scale(obj, "artwork_scale", &v->artwork_scale)
+    return read_factor(obj, "output_factor", &v->output_factor, 1.0, 1.9)
+        && read_scale(obj, "artwork_scale", &v->artwork_scale)
         && read_scale(obj, "logo_scale", &v->logo_scale)
         && read_scale(obj, "name_scale", &v->name_scale)
         && read_scale(obj, "clock_scale", &v->clock_scale)

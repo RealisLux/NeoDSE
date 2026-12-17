@@ -64,7 +64,7 @@ func TestWestonConfigFollowsConnectedOutput(t *testing.T) {
 	config := filepath.Join(dir, "weston.ini")
 	generate := func() ([]byte, error) {
 		command := exec.Command("bash", filepath.Join(root, "scripts/neodse-weston-config.sh"))
-		command.Env = append(os.Environ(), "NEODSE_DRM_SYSFS_ROOT="+filepath.Join(dir, "drm"), "NEODSE_WESTON_CONFIG_PATH="+config, "NEODSE_WESTON_SCALE=1", "NEODSE_WESTON_TRANSFORM=normal")
+		command.Env = append(os.Environ(), "NEODSE_DRM_SYSFS_ROOT="+filepath.Join(dir, "drm"), "NEODSE_WESTON_CONFIG_PATH="+config, "NEODSE_WESTON_REQUEST="+filepath.Join(dir, "request"))
 		return command.CombinedOutput()
 	}
 	connected := func() bool {
@@ -137,62 +137,53 @@ func TestWestonConfigDisplaySettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := filepath.Join(dir, "weston.ini")
-	generate := func(settings ...string) ([]byte, error) {
-		command := exec.Command("bash", filepath.Join(root, "scripts/neodse-weston-config.sh"))
-		for _, value := range os.Environ() {
-			if !strings.HasPrefix(value, "NEODSE_WESTON_SCALE=") && !strings.HasPrefix(value, "NEODSE_WESTON_TRANSFORM=") {
-				command.Env = append(command.Env, value)
-			}
+	request := filepath.Join(dir, "request")
+	generate := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("bash", append([]string{filepath.Join(root, "scripts/neodse-weston-config.sh")}, args...)...)
+		cmd.Env = append(os.Environ(), "NEODSE_DRM_SYSFS_ROOT="+filepath.Join(dir, "drm"), "NEODSE_WESTON_CONFIG_PATH="+path, "NEODSE_WESTON_REQUEST="+request)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("prepare Weston: %v: %s", err, out)
 		}
-		command.Env = append(command.Env, "NEODSE_DRM_SYSFS_ROOT="+filepath.Join(dir, "drm"), "NEODSE_WESTON_CONFIG_PATH="+path)
-		command.Env = append(command.Env, settings...)
-		return command.CombinedOutput()
 	}
-	if output, err := generate(); err != nil {
-		t.Fatalf("generate defaults: %v: %s", err, output)
-	}
-	defaults, err := os.ReadFile(path)
-	if err != nil || !strings.Contains(string(defaults), "scale=1\ntransform=normal\n") {
-		t.Fatalf("missing defaults: %v: %s", err, defaults)
-	}
-	for _, orientation := range []string{"normal", "rotate-90", "rotate-180", "rotate-270"} {
-		if output, err := generate("NEODSE_WESTON_SCALE=2", "NEODSE_WESTON_TRANSFORM="+orientation); err != nil {
-			t.Fatalf("generate scaled output: %v: %s", err, output)
-		}
-		contents, err := os.ReadFile(path)
-		if err != nil {
+	write := func(value string) {
+		t.Helper()
+		if err := os.WriteFile(request, []byte(value+"\n"), 0600); err != nil {
 			t.Fatal(err)
 		}
-		want := "name=HDMI-A-1\nforce-on=true\nscale=2\ntransform=" + orientation + "\n[output]\nname=vnc\nmirror-of=HDMI-A-1\nresizeable=false\n"
-		if !strings.Contains(string(contents), want) || strings.Contains(string(contents), "mode=") {
-			t.Fatalf("unexpected generated output:\n%s", contents)
+	}
+	check := func(scale, orientation string) {
+		t.Helper()
+		generate()
+		contents, err := os.ReadFile(path)
+		want := "name=HDMI-A-1\nforce-on=true\nscale=" + scale + "\ntransform=" + orientation + "\n[output]\nname=vnc\nmirror-of=HDMI-A-1\nresizeable=false\n"
+		if err != nil || !strings.Contains(string(contents), want) || strings.Contains(string(contents), "mode=") {
+			t.Fatal("bad Weston output", string(contents), err)
 		}
-		if output, err := generate("NEODSE_WESTON_SCALE=2", "NEODSE_WESTON_TRANSFORM="+orientation); err != nil {
-			t.Fatalf("regenerate output: %v: %s", err, output)
-		}
-		regenerated, err := os.ReadFile(path)
-		if err != nil || string(regenerated) != string(contents) {
-			t.Fatalf("restart changed output configuration: %v: %s", err, regenerated)
+		generate("--ready")
+		generate("--ready") // GTK alone can also restart.
+		active, err := os.ReadFile(path + ".active")
+		if err != nil || string(active) != scale+" "+orientation+"\n" {
+			t.Fatal("active output", string(active), err)
 		}
 	}
-	before, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
+	check("1", "normal")
+	for _, orientation := range []string{"normal", "rotate-90", "rotate-180", "rotate-270"} {
+		write("2 " + orientation)
+		check("2", orientation)
+		check("2", orientation)
 	}
-	for _, setting := range []string{
-		"NEODSE_WESTON_SCALE=0", "NEODSE_WESTON_SCALE=-1", "NEODSE_WESTON_SCALE=1.5", "NEODSE_WESTON_SCALE=02",
-		"NEODSE_WESTON_SCALE=2147483648", "NEODSE_WESTON_SCALE=999999999999999999999", "NEODSE_WESTON_SCALE=", "NEODSE_WESTON_SCALE=1+1",
-		"NEODSE_WESTON_TRANSFORM=90", "NEODSE_WESTON_TRANSFORM=", "NEODSE_WESTON_TRANSFORM=normal\nmode=off",
-		"NEODSE_WESTON_TRANSFORM=flipped", "NEODSE_WESTON_TRANSFORM=flipped-rotate-90",
-		"NEODSE_WESTON_TRANSFORM=flipped-rotate-180", "NEODSE_WESTON_TRANSFORM=flipped-rotate-270",
-	} {
-		if output, err := generate(setting); err == nil {
-			t.Fatalf("accepted invalid setting %q: %s", setting, output)
-		}
-		after, err := os.ReadFile(path)
-		if err != nil || string(after) != string(before) {
-			t.Fatalf("invalid setting replaced working configuration: %v: %s", err, after)
-		}
+	for _, invalid := range []string{"0 normal", "1.5 normal", "4 normal", "2 flipped", "1 rotate-90\nmode=off", "2 90", "2 $(false)", ""} {
+		write(invalid)
+		check("1", "normal")
 	}
-	requireFileText(t, root, "systemd/neodse-weston.service", "EnvironmentFile=-/etc/neodse/display.env")
+	write("3 rotate-90")
+	generate() // Startup never reached the UI.
+	generate() // The safe mode also failed. Keep the initial request quarantined.
+	check("1", "normal")
+	check("1", "normal")
+	write("2 rotate-180")
+	check("2", "rotate-180")
+	requireFileText(t, root, "systemd/neodse-ui.service", "ExecStartPre=/usr/lib/neodse/neodse-weston-config --ready")
+	requireFileText(t, root, "systemd/neodse-agent.service", "RuntimeDirectoryPreserve=restart")
 }
