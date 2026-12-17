@@ -15,6 +15,7 @@ import (
 	"github.com/RealisLux/NeoDSE/internal/keyderivation"
 	"github.com/RealisLux/NeoDSE/internal/protocol"
 	"github.com/RealisLux/NeoDSE/internal/replay"
+	"github.com/RealisLux/NeoDSE/internal/settings"
 	"github.com/RealisLux/NeoDSE/internal/store"
 	"github.com/RealisLux/NeoDSE/internal/wire"
 )
@@ -84,6 +85,17 @@ func (s *Server) handleStatus(agentID string, payload []byte) bool {
 	if err := s.store.SaveStatus(storeContext, session.tenantID, message, time.Now().UTC()); err != nil {
 		s.resetAgentConnection(agentID, session)
 		return false
+	}
+	if r := message.Settings; r != nil {
+		if len(r.Revision) > 64 || len(r.Applied) > 64 || len(r.Issue) > 256 || len(r.Devices) > 64 {
+			return false
+		}
+		for _, d := range r.Devices {
+			if !settings.ValidDevice(d) {
+				return false
+			}
+		}
+		session.report.Store(r)
 	}
 	session.lastReceived = message.Sequence
 	return true

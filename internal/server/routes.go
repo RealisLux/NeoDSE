@@ -46,6 +46,22 @@ func (s *Server) registerAPIRoutes(mux *http.ServeMux) {
 	s.registerAPIPath(agentMux, "/api/v1/tenants/{tenantId}/agents/{agentId}/display/stream", map[string]apiRoute{
 		http.MethodGet: {capability: capView, handler: s.displayStreamRoute},
 	})
+	s.registerAPIPath(mux, "/api/v1/tenants/{tenantId}/sounds/{soundId}", map[string]apiRoute{
+		http.MethodGet:    {capability: capAccounts, handler: s.soundItem},
+		http.MethodDelete: {capability: capAccounts, handler: s.soundItem},
+	})
+	s.registerAPIPath(mux, "/api/v1/tenants/{tenantId}/sounds", map[string]apiRoute{
+		http.MethodGet:  {capability: capAccounts, handler: s.soundLibrary},
+		http.MethodPost: {capability: capAccounts, handler: s.soundLibrary},
+	})
+	s.registerAPIPath(agentMux, "/api/v1/tenants/{tenantId}/agents/{agentId}/settings", map[string]apiRoute{
+		http.MethodGet: {capability: capAccounts, handler: s.displaySettings},
+		http.MethodPut: {capability: capAccounts, handler: s.displaySettings},
+	})
+	s.registerAPIPath(mux, "/api/v1/tenants/{tenantId}/display-settings", map[string]apiRoute{
+		http.MethodGet: {capability: capAccounts, handler: s.displaySettings},
+		http.MethodPut: {capability: capAccounts, handler: s.displaySettings},
+	})
 	s.registerActionRoutes(agentMux, "/api/v1/tenants/{tenantId}/agents/{agentId}", false)
 	s.registerActionRoutes(broadcastMux, "/api/v1/tenants/{tenantId}/agents/broadcast", true)
 	s.registerScheduleRoutes(agentMux)

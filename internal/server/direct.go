@@ -77,6 +77,7 @@ func (l *controllerLink) disconnect(id, conn string) error {
 
 func (s *Server) agentHandler() http.Handler {
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /v2/sounds/{id}/{soundId}", s.deviceSound)
 	mux.HandleFunc("GET /v2/enroll", s.enrollDevice)
 	mux.HandleFunc("GET /v2/control/{id}", s.controlDevice)
 	mux.HandleFunc("GET /v2/content/{id}", s.contentStream)

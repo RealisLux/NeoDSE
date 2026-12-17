@@ -64,7 +64,7 @@ func (s *Store) RequestPairing(ctx context.Context, key string, input Pairing, n
         FROM pending_pairings WHERE key_fingerprint=? AND expires_at>?`, key, now.Unix()).Scan(&existing.RequestID, &stored, &existing.Hostname, &existing.Version, &existing.FriendlyName, &existing.ExpiresAt)
 	if err == nil {
 		code, digest := s.pairingCode(existing.RequestID)
-		if hmac.Equal(stored, digest[:]) && existing.Hostname == input.Hostname && existing.Version == input.Version && existing.FriendlyName == input.FriendlyName {
+		if hmac.Equal(stored, digest[:]) && existing.Hostname == input.Hostname && existing.Version == input.Version && (input.FriendlyName == "" || existing.FriendlyName == input.FriendlyName) {
 			return code, existing, nil
 		}
 	} else if !errors.Is(err, sql.ErrNoRows) {

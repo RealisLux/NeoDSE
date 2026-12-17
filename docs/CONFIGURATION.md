@@ -34,35 +34,67 @@ The shared controller-to-proxy key is 64 hexadecimal characters. Bootstrap write
 
 ## Agent
 
-Enrollment generates the agent configuration and device identity. The agent retrieves its immutable ID from the controller at startup. Omit `agent.id` from YAML. Field names below include their YAML mapping prefix.
+Enrollment writes only the local connection and identity information required to
+reach the controller. The agent retrieves its immutable ID from the controller
+using its device key. The following example uses system CA trust.
 
-| Field | Value or behavior |
-| --- | --- |
-| `agent.friendly_name` | Optional friendly name suggested during pairing, up to 32 characters. The administrator chooses the final label during approval. Shown on the waiting screen and over playlist content unless hidden by the UI settings. |
-| `agent.tls_cert` | Absolute path to the PEM device certificate. Enrollment creates `/etc/neodse/agent.crt` with the packaged configuration. |
-| `agent.tls_key` | Absolute path to the matching PEM private key, normally `/etc/neodse/agent.key`. |
-| `agent.ca_file`, `agent.pinned_certificate` | Optional CA path or explicitly accepted certificate for this endpoint. |
-| `agent.ui_socket` | Defaults to `/run/neodse/ui.sock`. Absolute normalized path shorter than 108 bytes. The packaged renderer requires a filename directly below `/run/neodse`; set `NEODSE_UI_SOCKET` in `/etc/neodse/display.env` to the same path for a custom filename. |
-| `agent.log_level` | `info` (default), `verbose` or `debug`. |
-| `transport.url` | Advertised WSS origin with an explicit TCP port. |
-| `sound.info`, `sound.warning`, `sound.critical` | Absolute normalized paths to local audio files. An empty value disables that profile. |
-| `serial.enabled` | Enables the serial adapter; disabled in bootstrap configuration. |
-| `serial.port` | Absolute device path when enabled. Bootstrap uses `/dev/ttyUSB0` as an example. |
-| `serial.baudrate` | 1–115200 when enabled; match the peripheral. Bootstrap uses 9600. Serial framing is raw 8N1 without flow control. |
-| `serial.response_timeout_ms` | Required when enabled, from 100 to 60000 ms. Bounds the command write and response together; bootstrap supplies 5000 ms. Agent shutdown cancels pending I/O. |
-| `cec.enabled` | Enables the Linux HDMI-CEC adapter. Bootstrap writes `false`; an omitted field means `true`. |
-| `cec.device` | An explicit `/dev/cecN` path, even when CEC is disabled; defaults to `/dev/cec0`. |
+```yaml
+agent:
+  tls_cert: /etc/neodse/agent.crt
+  tls_key: /etc/neodse/agent.key
+transport:
+  url: wss://signage.example.net:8443
+```
+
+Keep any `agent.ca_file` or `agent.pinned_certificate` created during enrollment.
+The packaged IPC endpoint is `/run/neodse/ui.sock`. Tests and custom packaging
+can set `agent.ui_socket` to match the renderer's `NEODSE_UI_SOCKET`.
+
+**Upgrading an already paired display** — back up the client configuration
+and preserve the key, certificate, controller URL and trust settings. Remove
+`agent.log_level`, `agent.friendly_name` and the top-level `cec`, `serial` and
+`sound` sections from `agent.yaml`. The strict loader rejects these local
+settings. Transfer the desired values to the dashboard. Update controller,
+agent and GTK together. The controller applies database migration 0002
+on opening the existing pairing database. Existing keys remain enrolled.
+
+### Controller-managed settings
+
+Select a tenant as a global administrator and open **Administration → Display settings**.
+Choose **Tenant defaults** or an individual display. A checked **Use tenant**
+or **Use built-in** box inherits that field. Clear it to override the value.
+Reset restores inheritance after you save. The friendly name belongs to
+the individual display and can be cleared independently.
+
+The controller applies settings to connected displays. Offline displays receive
+the latest values when they reconnect. **Check status** shows the current
+session's report, including detected adapter names and any missing components.
+Allow a heartbeat interval (about ten seconds) for a status update.
+
+| Setting | Default | Accepted values |
+| --- | --- | --- |
+| `log_level` | `info` | `info`, `verbose` or `debug` |
+| `cec_enabled`, `cec_adapter` | `false`, `cec0` | Linux CEC adapter name, e.g. `cec1` |
+| `serial_enabled`, `serial_port` | `false`, `ttyUSB0` | `ttyUSB`, `ttyACM`, `ttyS` or `ttyAMA` followed by one to three digits |
+| `baudrate` | 9600 | 1 through 115200, raw 8N1 |
+| `response_timeout_ms` | 5000 | 100 through 60000 ms for the command and reply |
+| `sound_info`, `sound_warning`, `sound_critical` | Corresponding packaged sound | `info`, `warning`, `critical` or an uploaded sound ID in this tenant |
 
 ### Sound and peripherals
 
-Bootstrap uses the package's original notification sounds at
-`/usr/share/neodse/{info,warning,critical}.wav`. Playback runs `/usr/bin/aplay`
-through ALSA's default output, with a 30-second timeout. Custom files must be
-readable by `neodse-agent`; configure the host's audio output for the speakers.
+Upload up to 64 custom sounds per tenant under **Administration → Sound library**.
+Use mono 16-bit PCM WAV files at 44.1 kHz, at most five seconds and 445096
+bytes including metadata. Preview a sound in the browser. Assign it under
+**Display settings → Alerts**. Remove all assignments before deleting a sound.
 
-HDMI-CEC needs a compatible host adapter, screen and cable. Bootstrap leaves CEC
-disabled: set `cec.enabled: true` and restart `neodse-agent` once the screen is
-connected. Enable CEC on the screen and select the correct adapter. Power
+The agent verifies the size, SHA-256 digest and WAV format and holds custom
+audio in memory. While a clip is missing it plays the corresponding packaged
+sound and retries downloading on subsequent heartbeats. Playback uses the
+fixed `/usr/bin/aplay` player and ALSA's default output. Configure speakers,
+device access and mixer levels on the host.
+
+Enable HDMI-CEC on the physical display before enabling the adapter under
+**Display settings → Hardware**. Power
 commands target TV address `0`; audio commands prefer an Audio System at address
 `5`, falling back to the TV. Screen power commands do not boot or shut down the
 Linux host.
@@ -213,75 +245,38 @@ sudo systemctl restart neodse-weston.service neodse-ui.service
 
 ### Display configuration file
 
-Weston and the UI read `/etc/neodse/display.env` through systemd's
-`EnvironmentFile`. The client package supplies defaults. Edit it as root on the display:
-
-```sh
-sudoedit /etc/neodse/display.env
-```
-
-This example increases the banner and status illustration sizes on a 4K display
-and shows device information on status screens.
-
-```ini
-NEODSE_BANNER_SCALE=2.0
-NEODSE_UI_STATUS_ARTWORK_SCALE=3.0
-NEODSE_UI_DEVICE_INFO=show
-```
-
-Restart the UI to apply display settings. This briefly interrupts the display.
-
-```sh
-sudo systemctl restart neodse-ui.service
-sudo systemctl status neodse-ui.service --no-pager
-```
-
-Output scale and rotation changes require `sudo systemctl restart neodse-weston.service`;
-appearance changes need only the UI restart above. No `systemctl daemon-reload`
-is needed. Remove an assignment and restart its service to restore the default.
-Read startup messages with `journalctl -u neodse-ui.service -u neodse-weston.service`.
+Weston uses `/etc/neodse/display.env` for compositor scale and rotation.
+Restart `neodse-weston.service` to apply output changes. GTK receives
+appearance settings from the agent over local IPC.
 
 ### UI appearance settings
 
-Scaling values must be finite numbers from `0.5` to `3.0`; invalid values keep the
-`1.0` default. Visibility settings accept `show` or `hide`; invalid values use
-the defaults below.
+Edit appearance and alerts in **Display settings**. Save to update running
+widgets and WebKit zoom. All scale and zoom values range from 0.5 through 3.
+The following names also apply to the management API.
 
-| Environment variable | Default | Effect |
+| Setting | Default | Effect |
 | --- | --- | --- |
-| `NEODSE_UI_DISCONNECT_GRACE_SECONDS` | `5` | Whole seconds of continuous controller or content-proxy outage before switching from playback to the disconnection screen. Use `0` to switch immediately. Accepted range is `0`–`3600`. |
-| `NEODSE_UI_STATUS_ARTWORK_SCALE` | `1.0` | Status-screen illustration scale, limited to fit the display |
-| `NEODSE_STATUS_LOGO_SCALE` | `1.0` | Bottom-right status N scale; approximately 48 × 32 pixels at `1.0` |
-| `NEODSE_FRIENDLY_NAME_SCALE` | `1.0` | Top-left display-name scale |
-| `NEODSE_CLOCK_SCALE` | `1.0` | Top-right clock scale |
-| `NEODSE_BANNER_SCALE` | `1.0` | Notification-banner scale |
-| `NEODSE_BORDER_WIDTH` | `6` | Screen-border width in GTK logical pixels, integer `1`–`64`; invalid values use the default. Colors follow the banner palette: info blue, warning orange, critical red |
-| `NEODSE_BORDER_FLASH` | `off` | Set to `on` to flash the screen border: 500 ms visible, 500 ms hidden. Each new request starts visible; expiry and waiting-screen visibility follow the banner rules. Invalid values use `off` |
-| `NEODSE_UI_ZOOM` | `1.0` | WebKit content scale |
-| `NEODSE_UI_STATUS_ANIMATION` | `show` | Animate the activity dots on status screens. With `hide` or GTK animations disabled, the dots stay still |
-| `NEODSE_UI_STATUS_LOGO` | `show` | Static colored N indicating connection health on status screens and during playlist playback |
-| `NEODSE_UI_ALERT_SYMBOL` | `show` | Show a translucent symbol in the center with the screen border. It follows the border’s severity and flash timing. Banners work independently |
-| `NEODSE_UI_FRIENDLY_NAME` | `show` | Display-name overlay when a friendly name is assigned |
-| `NEODSE_UI_CLOCK` | `show` | Current device-local time in 24-hour `HH:MM:SS` format |
-| `NEODSE_UI_DEVICE_INFO` | `hide` | Agent name and LAN address on status screens |
-| `NEODSE_UI_STATUS_MESSAGE` | `hide` | Show additional agent diagnostics below the status-screen illustration and heading |
-| `NEODSE_UI_STATUS_OVERLAYS` | `hide` | Allow banners, screen borders, the center alert symbol, display name and clock on status screens, subject to their individual visibility settings |
-
-Existing display configurations can still use these aliases. The current key
-takes precedence when both are set.
-
-| Earlier key | Current key |
-| --- | --- |
-| `NEODSE_WAITING_LOGO_SCALE` | `NEODSE_UI_STATUS_ARTWORK_SCALE` |
-| `NEODSE_UI_LOGO_ANIMATION` | `NEODSE_UI_STATUS_ANIMATION` |
-| `NEODSE_UI_WAITING_OVERLAYS` | `NEODSE_UI_STATUS_OVERLAYS` |
+| `disconnect_grace_seconds` | 5 | Delay before showing the disconnection screen, from 0 through 3600 seconds |
+| `artwork_scale` | 1 | Illustration size, fitted to the display |
+| `logo_scale`, `name_scale`, `clock_scale` | 1 | Independent corner overlay sizes |
+| `banner_scale` | 1 | Banner and icon size |
+| `zoom` | 1 | WebKit page zoom |
+| `border_width` | 6 | Border width in logical pixels, from 1 through 64 |
+| `border_flash` | false | Alternate visibility every 500 ms |
+| `alert_symbol` | true | Center symbol synchronized with the border |
+| `animation` | true | Animate the waiting dots when GTK animations are enabled |
+| `logo` | true | Status N in the lower corner |
+| `show_name`, `clock` | true | Friendly name and local time |
+| `device_info`, `status_message` | false | Optional identity, LAN and status diagnostics |
+| `status_overlays` | false | Allow banners, border, center symbol, name and clock on status screens |
 
 Native GTK status screens cover display startup, connecting to the controller,
 waiting for a playlist assignment or scheduled start, and loss of controller
 or content-proxy connectivity. The heading and illustration identify the current
 state, and the corner N matches the illustration's status color. Device
 identifiers and detailed agent messages are optional.
-Set these in the [display configuration file](#display-configuration-file).
+These options also apply after a GTK restart.
 
 When the agent loses its controller connection or the relay encounters an
 unavailable content proxy, the corner N turns red. An active playlist stays
@@ -487,7 +482,7 @@ emitted only at `verbose` or `debug`, including authentication failures. Set
 `server.log_level: verbose` or start `neodse-server` with `--verbose` to enable
 them. Requests without a valid token remain rate limited per source address.
 
-For HDMI-CEC diagnostics, set `agent.log_level` to `verbose` to log command
+For HDMI-CEC diagnostics, set **Agent logging** to `verbose` in **Display settings** to log command
 results, adapter details, audio-target selection and fallback, and observed
 power-state changes. Command summaries use `result=sent` when the CEC exchange
 succeeds; the display's reported power state is logged separately. Failed
@@ -499,15 +494,9 @@ duration, along with unchanged power probes. These traces cover exchanges
 initiated by NeoDSE. Repeated successful probes with an unchanged state remain
 silent at `verbose`.
 
-For example, after changing agent configuration:
-
-```bash
-sudo systemctl restart neodse-agent
-sudo journalctl -u neodse-agent --since '-5 minutes' --no-pager
-```
-
-Restarting the agent interrupts its connection and transient operations. UI appearance
-changes instead require a `neodse-ui` restart.
+Use `sudo journalctl -u neodse-agent --since '-5 minutes' --no-pager` to
+inspect client logs. Restart the agent after editing its local bootstrap
+file. Dashboard changes take effect while the agent is running.
 
 ## Enterprise Linux
 

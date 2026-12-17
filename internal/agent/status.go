@@ -29,6 +29,7 @@ func (a *Agent) heartbeat(ctx context.Context) {
 			return
 		case <-ticker.C:
 		}
+		a.refreshSettings()
 		a.reconcileRenderer()
 		if !a.transportConnected.Load() {
 			continue
@@ -62,6 +63,7 @@ func (a *Agent) sendTransportPing(ctx context.Context) error {
 
 // sendStatus signs and sends one status message for the active session.
 func (a *Agent) sendStatus() error {
+	report := a.settingsReport()
 	a.sessionMu.Lock()
 	defer a.sessionMu.Unlock()
 	if a.sessionID == "" {
@@ -69,7 +71,7 @@ func (a *Agent) sendStatus() error {
 	}
 	a.nextOutboundSequence++
 	cecPower, cecOutput, cecCheckedAt := a.currentCECStatus()
-	st := protocol.Status{Protocol: protocol.Version, SessionID: a.sessionID, Sequence: a.nextOutboundSequence, AgentID: a.config.Agent.ID, FriendlyName: a.config.Agent.FriendlyName, Hostname: hostname(), Version: a.version, Status: "online", StartedAt: a.started.UTC().Format(time.RFC3339), UptimeSeconds: uint64(time.Since(a.started).Seconds()), LastEventID: a.currentLastEventID(), CECEnabled: a.config.CEC.Enabled, CECPower: cecPower, CECOutput: cecOutput, CECCheckedAt: formatCECCheckedAt(cecCheckedAt), Timestamp: time.Now().UTC().Format(time.RFC3339Nano)}
+	st := protocol.Status{Settings: report, Protocol: protocol.Version, SessionID: a.sessionID, Sequence: a.nextOutboundSequence, AgentID: a.config.Agent.ID, FriendlyName: a.operational().Agent.FriendlyName, Hostname: hostname(), Version: a.version, Status: "online", StartedAt: a.started.UTC().Format(time.RFC3339), UptimeSeconds: uint64(time.Since(a.started).Seconds()), LastEventID: a.currentLastEventID(), CECEnabled: a.operational().CEC.Enabled, CECPower: cecPower, CECOutput: cecOutput, CECCheckedAt: formatCECCheckedAt(cecCheckedAt), Timestamp: time.Now().UTC().Format(time.RFC3339Nano)}
 	sig, err := protocol.SignStatus(st, a.sessionKeys[keyderivation.TransportStatus])
 	if err != nil {
 		return err
@@ -81,7 +83,7 @@ func (a *Agent) sendStatus() error {
 // refreshCECStatusIfDue refreshes the local CEC observation at a slower cadence
 // than the heartbeat, preventing a hardware timeout from dominating transport work.
 func (a *Agent) refreshCECStatusIfDue() {
-	if !a.config.CEC.Enabled {
+	if !a.operational().CEC.Enabled {
 		return
 	}
 	previous, _, checkedAt := a.currentCECStatus()
@@ -90,7 +92,7 @@ func (a *Agent) refreshCECStatusIfDue() {
 	}
 	power, output, err := a.cecPowerStatus()
 	if err != nil {
-		a.verbosef("! HDMI-CEC status probe failed device=%s error=%v", a.config.CEC.Device, err)
+		a.verbosef("! HDMI-CEC status probe failed device=%s error=%v", a.operational().CEC.Device, err)
 	} else if checkedAt.IsZero() || power != previous {
 		a.verbosef("| HDMI-CEC power status previous=%s current=%s details=%q", previous, power, output)
 	} else {

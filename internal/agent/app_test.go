@@ -12,6 +12,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/RealisLux/NeoDSE/internal/settings"
 	"log"
 	"net"
 	"os"
@@ -86,7 +87,7 @@ func TestWelcomeReplayCannotResetSequence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	welcome := protocol.Welcome{Protocol: protocol.Version, AgentID: agent.config.Agent.ID, ClientNonce: clientNonce, ServerNonce: serverNonce, SessionID: strings.Repeat("33", 16), Timestamp: time.Now().UTC().Format(time.RFC3339Nano)}
+	welcome := protocol.Welcome{Settings: testInitialSettings(), Protocol: protocol.Version, AgentID: agent.config.Agent.ID, ClientNonce: clientNonce, ServerNonce: serverNonce, SessionID: strings.Repeat("33", 16), Timestamp: time.Now().UTC().Format(time.RFC3339Nano)}
 	welcome.Signature, _ = protocol.SignWelcome(welcome, handshake)
 	payload, _ := json.Marshal(welcome)
 	if err := agent.acceptWelcome(payload, hello, handshake); err != nil {
@@ -714,4 +715,10 @@ func TestPowerRequiresDelivery(t *testing.T) {
 	if err := agent.handleCommand(message); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("power request without a receipt connection returned %v", err)
 	}
+}
+
+func testInitialSettings() *settings.Snapshot {
+	snap := &settings.Snapshot{Schema: 1, Values: settings.Defaults()}
+	snap.Revision = snap.Fingerprint()
+	return snap
 }

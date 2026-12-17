@@ -30,23 +30,15 @@ func agentBootstrapConfig(friendlyName string) config.Agent {
 			UISocket:     filepath.Join(config.DefaultRuntimeDir, "ui.sock"),
 			LogLevel:     "info",
 		},
-		Serial: config.SerialSettings{
-			Enabled:           false,
-			Port:              "/dev/ttyUSB0",
-			Baudrate:          9600,
-			ResponseTimeoutMS: 5000,
-		},
-		Sound: config.SoundSettings{
-			Info:     "/usr/share/neodse/info.wav",
-			Warning:  "/usr/share/neodse/warning.wav",
-			Critical: "/usr/share/neodse/critical.wav",
-		},
 		CEC: config.CECSettings{Enabled: false, Device: "/dev/cec0"},
 	}
 }
 
 // writeAgentConfig serializes and atomically writes completed agent configuration.
 func writeAgentConfig(path string, cfg config.Agent) error {
+	if cfg.Agent.UISocket == filepath.Join(config.DefaultRuntimeDir, "ui.sock") {
+		cfg.Agent.UISocket = ""
+	}
 	b, err := yaml.Marshal(cfg)
 	if err != nil {
 		return err

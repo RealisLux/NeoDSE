@@ -64,7 +64,6 @@ Environment=XDG_CONFIG_HOME=/run/neodse-ui/config
 Environment=XDG_DATA_HOME=/run/neodse-ui/data
 Environment=WAYLAND_DISPLAY=wayland-0
 Environment=XDG_SESSION_TYPE=wayland
-EnvironmentFile=-/etc/neodse/display.env
 
 [Install]
 WantedBy=default.target

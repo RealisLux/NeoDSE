@@ -6,6 +6,7 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/RealisLux/NeoDSE/internal/cec"
 	"github.com/RealisLux/NeoDSE/internal/instruction"
+	"github.com/RealisLux/NeoDSE/internal/settings"
 )
 
 // cecAdapter is the local hardware boundary for CEC operations and diagnostics.
@@ -69,7 +71,7 @@ func (a *Agent) controlAudioVolume(level uint8) (string, error) {
 func (a *Agent) controlCECAudio(operation, detail string, send func(cecAdapter, uint8) error) (details string, err error) {
 	started := time.Now()
 	defer func() { a.logCECOperation(operation+detail, started, details, err) }()
-	if !a.config.CEC.Enabled {
+	if !a.operational().CEC.Enabled {
 		return "", errors.New("HDMI-CEC is disabled in agent configuration")
 	}
 	a.cecMu.Lock()
@@ -101,7 +103,7 @@ func (a *Agent) controlCECAudio(operation, detail string, send func(cecAdapter, 
 func (a *Agent) controlDisplay(state instruction.DisplayOperation) (details string, err error) {
 	started := time.Now()
 	defer func() { a.logCECOperation("HDMI-CEC display action="+string(state), started, details, err) }()
-	if !a.config.CEC.Enabled {
+	if !a.operational().CEC.Enabled {
 		return "", errors.New("HDMI-CEC is disabled in agent configuration")
 	}
 	a.cecMu.Lock()
@@ -133,16 +135,16 @@ func (a *Agent) controlDisplay(state instruction.DisplayOperation) (details stri
 // command proves the display's physical state. Failures retain adapter details.
 func (a *Agent) logCECOperation(operation string, started time.Time, details string, err error) {
 	if err != nil {
-		a.verbosef("! %s result=failed device=%s duration=%s details=%q error=%v", operation, a.config.CEC.Device, time.Since(started), details, err)
+		a.verbosef("! %s result=failed device=%s duration=%s details=%q error=%v", operation, a.operational().CEC.Device, time.Since(started), details, err)
 		return
 	}
-	a.verbosef("| %s result=sent device=%s duration=%s details=%q", operation, a.config.CEC.Device, time.Since(started), details)
+	a.verbosef("| %s result=sent device=%s duration=%s details=%q", operation, a.operational().CEC.Device, time.Since(started), details)
 }
 
 // cecPowerStatus queries the configured display and returns a normalized state
 // together with the bounded diagnostic output returned in the command receipt.
 func (a *Agent) cecPowerStatus() (string, string, error) {
-	if !a.config.CEC.Enabled {
+	if !a.operational().CEC.Enabled {
 		return "unknown", "", errors.New("HDMI-CEC is disabled in agent configuration")
 	}
 	a.cecMu.Lock()
@@ -159,21 +161,6 @@ func (a *Agent) cecPowerStatus() (string, string, error) {
 	return status.String(), details, nil
 }
 
-// initializeCEC opportunistically prepares the configured kernel adapter.
-func (a *Agent) initializeCEC() {
-	if !a.config.CEC.Enabled {
-		return
-	}
-	a.cecMu.Lock()
-	defer a.cecMu.Unlock()
-	device, err := a.cecDeviceLocked(true)
-	if err != nil {
-		a.verbosef("! HDMI-CEC initialization deferred: %v", err)
-		return
-	}
-	a.verbosef("| HDMI-CEC initialized: %s", device.Description())
-}
-
 // closeCEC releases the adapter after all workers stop.
 func (a *Agent) closeCEC() {
 	a.cecMu.Lock()
@@ -186,16 +173,21 @@ func (a *Agent) closeCEC() {
 
 // cecDeviceLocked opens and configures the adapter while the caller owns cecMu.
 func (a *Agent) cecDeviceLocked(requirePlayback bool) (cecAdapter, error) {
+	if !a.operational().CEC.Enabled {
+		return nil, errors.New("HDMI-CEC disabled")
+	}
 	if a.cecDevice == nil {
-		device, err := cec.Open(a.config.CEC.Device)
+		device, err := cec.Open(a.operational().CEC.Device)
 		if err != nil {
 			return nil, err
 		}
 		a.cecDevice = device
 		a.cecAudioAddressKnown = false
 	}
-	if a.debug {
+	if a.debug || a.operational().Agent.LogLevel == "debug" {
 		a.cecDevice.SetDebugLogger(a.debugf)
+	} else {
+		a.cecDevice.SetDebugLogger(nil)
 	}
 	if err := a.cecDevice.ConfigurePlayback("NeoDSE"); err != nil {
 		if requirePlayback || !errors.Is(err, cec.ErrNoPhysicalAddress) {
@@ -225,41 +217,50 @@ func (a *Agent) cecAudioTargetLocked(device cecAdapter) (uint8, error) {
 	return a.cecAudioAddress, nil
 }
 
-// playSound selects an allowlisted alert file and invokes the fixed player.
+// playSound uses only packaged files or verified in-memory WAV data.
 func (a *Agent) playSound(profile string) error {
-	var file string
-
-	switch profile {
-	case "info":
-		file = a.config.Sound.Info
-	case "warning":
-		file = a.config.Sound.Warning
-	case "critical":
-		file = a.config.Sound.Critical
-	default:
-		return fmt.Errorf("invalid sound profile=%s", profile)
+	v := settings.Defaults()
+	if active := a.live.Load(); active != nil {
+		v = active.snapshot.Values
 	}
-
-	if file == "" {
-		return fmt.Errorf("no sound file configured for profile=%s", profile)
+	id := map[string]string{"info": v.Info, "warning": v.Warning, "critical": v.Critical}[profile]
+	if id == "" {
+		return errors.New("invalid sound profile")
 	}
-
-	a.debugf("| Playing file=%s", file)
-
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	// #nosec G204 -- EXC-AGENT-AUDIO-COMMAND: the executable is fixed and file follows an argument terminator.
-	if err := exec.CommandContext(ctx, "/usr/bin/aplay", "--", file).Run(); err != nil {
+	var data []byte
+	if cache := a.sounds.Load(); cache != nil {
+		data = cache.clips[id]
+	}
+	var cmd *exec.Cmd
+	if data != nil {
+		cmd = exec.CommandContext(ctx, "/usr/bin/aplay", "-t", "wav")
+		cmd.Stdin = bytes.NewReader(data)
+	} else {
+		if settings.Custom(id) {
+			id = profile
+		}
+		file := map[string]string{"info": "/usr/share/neodse/info.wav", "warning": "/usr/share/neodse/warning.wav", "critical": "/usr/share/neodse/critical.wav"}[id]
+		if file == "" {
+			return errors.New("invalid built-in sound")
+		}
+		// #nosec G204 -- EXC-AGENT-AUDIO-COMMAND: both executable and file are package constants.
+		cmd = exec.CommandContext(ctx, "/usr/bin/aplay", "--", file)
+	}
+	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("sound: %w", err)
 	}
-
 	return nil
 }
 
 // writeSerial encodes one validated peripheral action, exchanges it with the device,
 // and returns any query data. One locked transaction keeps responses paired with writes.
 func (a *Agent) writeSerial(action instruction.SerialCommand) (string, error) {
-	if !a.config.Serial.Enabled {
+	a.serialMu.Lock()
+	defer a.serialMu.Unlock()
+	serial := a.operational().Serial
+	if !serial.Enabled {
 		return "", errors.New("serial is disabled")
 	}
 	command, err := encodeATCommand(action)
@@ -267,20 +268,18 @@ func (a *Agent) writeSerial(action instruction.SerialCommand) (string, error) {
 		return "", err
 	}
 
-	a.serialMu.Lock()
-	defer a.serialMu.Unlock()
 	ctx := a.ctx
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	timeout := time.Duration(a.config.Serial.ResponseTimeoutMS) * time.Millisecond
-	port, err := openSerialPort(ctx, a.config.Serial.Port, a.config.Serial.Baudrate, timeout)
+	timeout := time.Duration(serial.ResponseTimeoutMS) * time.Millisecond
+	port, err := openSerialPort(ctx, serial.Port, serial.Baudrate, timeout)
 	if err != nil {
 		return "", fmt.Errorf("serial open: %w", err)
 	}
 	defer port.Close()
 
-	a.debugf("| Serial port=%s command=%s", a.config.Serial.Port, action.Command)
+	a.debugf("| Serial port=%s command=%s", serial.Port, action.Command)
 
 	message := []byte(command)
 	for written := 0; written < len(message); {

@@ -115,33 +115,6 @@ transport:
 	}
 }
 
-// TestLoadAgentFriendlyName verifies the optional display label is normalized and bounded.
-func TestLoadAgentFriendlyName(t *testing.T) {
-	base := `
-agent:
-  friendly_name: "  Left lobby  "
-  tls_cert: /agent.crt
-  tls_key: /agent.key
-transport:
-  url: wss://127.0.0.1:8081
-`
-	cfg, err := LoadAgent(writeConfig(t, base))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cfg.Agent.FriendlyName != "Left lobby" {
-		t.Fatalf("friendly name = %q", cfg.Agent.FriendlyName)
-	}
-	tooLong := strings.Replace(base, `"  Left lobby  "`, `"`+strings.Repeat("🙂", 33)+`"`, 1)
-	if _, err := LoadAgent(writeConfig(t, tooLong)); err == nil {
-		t.Fatal("oversized friendly name was accepted")
-	}
-	withNUL := strings.Replace(base, `"  Left lobby  "`, `"Lobby\0hidden"`, 1)
-	if _, err := LoadAgent(writeConfig(t, withNUL)); err == nil {
-		t.Fatal("friendly name incompatible with renderer strings and SQLite was accepted")
-	}
-}
-
 // TestLoadAgentValidationMatrix verifies load agent validation matrix.
 func TestLoadAgentValidationMatrix(t *testing.T) {
 	base := `
@@ -151,15 +124,11 @@ agent:
   ui_socket: /run/neodse/ui.sock
 transport:
   url: wss://127.0.0.1:8081
-sound:
-  info: /usr/share/neodse/info.wav
-serial:
-  enabled: false
-  baudrate: 9600
 `
 	tests := map[string]string{
-		"valid":      base,
-		"identifier": strings.Replace(base, "  tls_cert:", "  id: display-01\n  tls_cert:", 1),
+		"valid":         base,
+		"friendly name": strings.Replace(base, "  tls_cert:", "  friendly_name: Label\n  tls_cert:", 1),
+		"identifier":    strings.Replace(base, "  tls_cert:", "  id: display-01\n  tls_cert:", 1),
 
 		"missing identity key":          strings.Replace(base, "tls_key: /agent.key", "", 1),
 		"missing identity certificate":  strings.Replace(base, "tls_cert: /agent.crt", "", 1),
@@ -168,8 +137,8 @@ serial:
 		"UI path":                       strings.Replace(base, "/run/neodse/ui.sock", "relative.sock", 1),
 		"UI oversized path":             strings.Replace(base, "/run/neodse/ui.sock", "/run/neodse/"+strings.Repeat("s", 97), 1),
 
-		"sound path":      strings.Replace(base, "/usr/share/neodse/info.wav", "relative.wav", 1),
-		"serial settings": strings.Replace(base, "enabled: false", "enabled: true", 1),
+		"sound path":      base + "sound:\n  info: /a.wav\n",
+		"serial settings": base + "serial:\n  enabled: true\n",
 	}
 	for name, contents := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -217,7 +186,7 @@ transport:
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !cfg.CEC.Enabled || cfg.CEC.Device != "/dev/cec0" {
+	if cfg.CEC.Enabled || cfg.CEC.Device != "/dev/cec0" {
 		t.Fatalf("CEC defaults=%+v", cfg.CEC)
 	}
 	for name, section := range map[string]string{

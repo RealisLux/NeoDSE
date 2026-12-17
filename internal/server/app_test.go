@@ -835,7 +835,7 @@ func TestAgentProjectionUsesSQLiteAndSessionAuthority(t *testing.T) {
 		t.Fatal(err)
 	}
 	states, err := server.loadAgentStates(context.Background(), testTenant)
-	if err != nil || len(states) != 1 || !states[0].IsAuthenticated || states[0].Status != "online" || states[0].Hostname != "display.local" || states[0].FriendlyName != "Left lobby" {
+	if err != nil || len(states) != 1 || !states[0].IsAuthenticated || states[0].Status != "online" || states[0].Hostname != "display.local" || states[0].FriendlyName != "" {
 		t.Fatalf("connected projection=%#v error=%v", states, err)
 	}
 	if err := server.store.SaveStatus(context.Background(), testTenant, status, now.Add(time.Hour)); err != nil {

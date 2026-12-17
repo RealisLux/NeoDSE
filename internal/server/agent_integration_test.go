@@ -48,6 +48,7 @@ type agentUIFixture struct {
 	mode             string
 	urls             []string
 	pairingCode      string
+	borderWidth      int
 	proxyToken       string
 	proxyURL         string
 	proxyStage       string
@@ -100,6 +101,7 @@ func newAgentUIFixtureAt(t *testing.T, path string) *agentUIFixture {
 					Token   string   `json:"token"`
 					URLs    []string `json:"urls"`
 					Code    string   `json:"code"`
+					Width   int      `json:"border_width"`
 					Stage   string   `json:"stage"`
 				}
 				if err := json.Unmarshal(data, &request); err != nil {
@@ -108,6 +110,10 @@ func newAgentUIFixtureAt(t *testing.T, path string) *agentUIFixture {
 				}
 				response := map[string]string{"status": "accepted"}
 				switch request.Command {
+				case "settings":
+					ui.mu.Lock()
+					ui.borderWidth = request.Width
+					ui.mu.Unlock()
 				case "pairing":
 					ui.mu.Lock()
 					ui.pairingCode = request.Code
@@ -283,6 +289,46 @@ func TestRealAgentIntegration(t *testing.T) {
 		statuses, err := controller.store.AgentStatuses(ctx, testTenant)
 		return err == nil && len(statuses) == 1 && statuses[0].FriendlyName == "Lobby" && statuses[0].Version == "integration-agent" && !statuses[0].LastSeen.IsZero()
 	})
+	// Apply a live tenant edit, transfer a real audio clip over the device
+	// listener and observe a signed application report on the same session.
+	sessionBefore := controller.sessionFor(cfg.Agent.ID)
+	ui.mu.Lock()
+	initialWidth := ui.borderWidth
+	ui.mu.Unlock()
+	if initialWidth != 6 {
+		t.Fatal("missing initial GTK settings", initialWidth)
+	}
+	wav, err := os.ReadFile("../../assets/sounds/info.wav")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sound, err := controller.store.AddSound(ctx, testTenant, "Chime", wav)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var defaults store.DisplaySettings
+	payload = fleetResponse(t, client, api.URL, token, "GET", testBase+"/display-settings", "", 200)
+	if err = json.Unmarshal(payload, &defaults); err != nil {
+		t.Fatal(err)
+	}
+	payload = fleetResponse(t, client, api.URL, token, "PUT", testBase+"/display-settings",
+		`{"version":"`+defaults.Version+`","overrides":{"border_width":13,"sound_info":"`+sound.ID+`"}}`, 200)
+	if err = json.Unmarshal(payload, &defaults); err != nil {
+		t.Fatal(err)
+	}
+	latest, err := controller.store.Settings(ctx, testTenant, cfg.Agent.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fleetWait(t, failures, 20*time.Second, func() bool {
+		ui.mu.Lock()
+		defer ui.mu.Unlock()
+		report := sessionBefore.report.Load()
+		return ui.borderWidth == 13 && report != nil && report.Applied == latest.Revision && report.Issue == ""
+	})
+	if controller.sessionFor(cfg.Agent.ID) != sessionBefore {
+		t.Fatal("settings failed or interrupted transport", err)
+	}
 	assertProxySession := func() {
 		t.Helper()
 		fleetWait(t, failures, 15*time.Second, func() bool {
@@ -413,6 +459,12 @@ func TestRealAgentIntegration(t *testing.T) {
 	// Renderer replacement is detected on the ten-second heartbeat. Allow three
 	// complete periods because package-local runs every Go package concurrently.
 	fleetWait(t, failures, 30*time.Second, func() bool { return ui.displaying(latestURL) })
+	ui.mu.Lock()
+	restoredWidth := ui.borderWidth
+	ui.mu.Unlock()
+	if restoredWidth != 13 {
+		t.Fatal("replacement renderer lost appearance")
+	}
 	assertProxySession()
 	stopAgent()
 	ui.mu.Lock()

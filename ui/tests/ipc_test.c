@@ -55,6 +55,14 @@ void webview_set_proxy_config(const char* url)
 /* webview_is_ready_for_remote_content exposes controlled readiness to IPC tests. */
 gboolean webview_is_ready_for_remote_content(void) { return remote_content_ready; }
 
+void webview_apply_settings(const DisplayAppearance* v)
+{
+    g_assert_cmpint(v->border_width, ==, 9);
+    g_assert_false(v->clock);
+    g_assert_cmpfloat(v->zoom, ==, 1.25);
+    g_set_str(&last_value, "settings");
+}
+
 void webview_show_pairing(
     const char* code, const char* hostname, const char* version, gint64 expires_at)
 {
@@ -245,6 +253,36 @@ static void test_valid_messages(void)
     drain_main_context();
     g_assert_cmpint(proxy_auth_calls, ==, 1);
     g_assert_cmpstr(last_value, ==, "display-01");
+
+    g_assert_false(process("{\"cmd\":\"settings\",\"clock\":false}"));
+    const char* appearance
+        = "{\"cmd\":\"settings\",\"disconnect_grace_seconds\":0,\"border_width\":9,"
+          "\"artwork_scale\":1,\"logo_scale\":1,\"name_scale\":1,\"clock_scale\":1,"
+          "\"banner_scale\":1,\"zoom\":1.25,"
+          "\"border_flash\":true,\"animation\":false,\"logo\":true,\"alert_"
+          "symbol\":true,\"show_name\":false,"
+          "\"clock\":false,\"device_info\":false,\"status_message\":true,\"status_"
+          "overlays\":false}";
+    const char* invalid[][2] = {
+        { "\"border_width\":9", "\"border_width\":0" },
+        { "\"border_width\":9", "\"border_width\":65" },
+        { "\"disconnect_grace_seconds\":0", "\"disconnect_grace_seconds\":3601" },
+        { "\"zoom\":1.25", "\"zoom\":0.49" },
+        { "\"zoom\":1.25", "\"zoom\":3.01" },
+        { "\"zoom\":1.25", "\"zoom\":\"2\"" },
+        { "\"clock\":false", "\"clock\":0" },
+        { "\"clock\":false", "\"unknown\":false" },
+        { "\"clock\":false", "\"clock\":false,\"unknown\":1" },
+    };
+    for (size_t i = 0; i < G_N_ELEMENTS(invalid); i++)
+    {
+        g_autoptr(GString) bad = g_string_new(appearance);
+        g_assert_cmpuint(g_string_replace(bad, invalid[i][0], invalid[i][1], 1), ==, 1);
+        g_assert_false(process(bad->str));
+    }
+    g_assert_true(process(appearance));
+    drain_main_context();
+    g_assert_cmpstr(last_value, ==, "settings");
 
     g_assert_true(process("{\"cmd\":\"pairing\",\"hostname\":\"display\",\"version\":\"v1\","
                           "\"code\":\"K7MP4XRT\",\"expires_at\":1234}"));

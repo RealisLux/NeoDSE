@@ -24,31 +24,11 @@ static void draw_border(
     cairo_fill(cr);
 }
 
-/* create_border reads local appearance settings once at UI startup. */
 void create_border(GtkOverlay* overlay)
 {
     RendererState* state = renderer_state();
     state->border_width = 6;
-    const char* configured = g_getenv("NEODSE_BORDER_WIDTH");
-    if (configured != NULL)
-    {
-        char* end = NULL;
-        gint64 width = g_ascii_strtoll(configured, &end, 10);
-        if (end != configured && *end == '\0' && width >= 1 && width <= 64)
-        {
-            state->border_width = (int)width;
-        }
-        else
-        {
-            g_printerr("[UI] ! Invalid NEODSE_BORDER_WIDTH; using default\n");
-        }
-    }
-    configured = g_getenv("NEODSE_BORDER_FLASH");
-    state->border_flash_enabled = g_strcmp0(configured, "on") == 0;
-    if (configured != NULL && g_strcmp0(configured, "off") != 0 && !state->border_flash_enabled)
-    {
-        g_printerr("[UI] ! Invalid NEODSE_BORDER_FLASH; using off\n");
-    }
+    state->border_flash_enabled = FALSE;
     state->border = gtk_drawing_area_new();
     gtk_widget_set_can_target(state->border, FALSE);
     gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(state->border), draw_border, NULL, NULL);
@@ -69,7 +49,7 @@ void update_border(void)
     gtk_widget_set_visible(state->border, visible);
     if (state->alert_symbol != NULL)
     {
-        gtk_widget_set_visible(state->alert_symbol, visible);
+        gtk_widget_set_visible(state->alert_symbol, visible && !state->hide_symbol);
     }
 }
 
@@ -119,10 +99,9 @@ void webview_show_border(const char* severity, guint duration_seconds)
     {
         gtk_widget_queue_draw(state->alert_symbol);
     }
+    state->border_flash_deadline = g_get_monotonic_time() + duration_seconds * G_TIME_SPAN_SECOND;
     if (state->border_flash_enabled)
     {
-        state->border_flash_deadline
-            = g_get_monotonic_time() + duration_seconds * G_TIME_SPAN_SECOND;
         state->border_timer = g_timeout_add(BORDER_FLASH_INTERVAL_MS, flash_border, NULL);
     }
     else
@@ -130,4 +109,31 @@ void webview_show_border(const char* severity, guint duration_seconds)
         state->border_timer = g_timeout_add_seconds(duration_seconds, expire_border, NULL);
     }
     update_border();
+}
+
+void apply_border_settings(const DisplayAppearance* v)
+{
+    RendererState* state = renderer_state();
+    state->hide_symbol = !v->alert_symbol;
+    state->border_width = v->border_width;
+    gtk_widget_queue_draw(state->border);
+    if (state->border_flash_enabled == v->border_flash)
+    {
+        return;
+    }
+    state->border_flash_enabled = v->border_flash;
+    if (state->border_timer == 0)
+    {
+        return;
+    }
+    destroy_border();
+    gint64 remaining = state->border_flash_deadline - g_get_monotonic_time();
+    state->border_flash_visible = TRUE;
+    if (remaining > 0)
+    {
+        guint ms = (guint)((remaining + 999) / 1000);
+        state->border_timer
+            = g_timeout_add(v->border_flash ? MIN(ms, BORDER_FLASH_INTERVAL_MS) : ms,
+                v->border_flash ? flash_border : expire_border, NULL);
+    }
 }

@@ -41,7 +41,7 @@ func lanAddress() string {
 // sendUIStatus publishes bounded volatile connectivity details to the UI.
 func (a *Agent) sendUIStatus(stage, severity, message string) error {
 	return a.sendUICommand(uiStatusRequest{
-		Command: "status", AgentName: a.config.Agent.ID, FriendlyName: a.config.Agent.FriendlyName,
+		Command: "status", AgentName: a.config.Agent.ID, FriendlyName: a.operational().Agent.FriendlyName,
 		AgentIP: lanAddress(),
 		Stage:   stage, Severity: severity, Message: message,
 	})

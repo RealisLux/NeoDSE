@@ -7,9 +7,9 @@ package agent
 
 import (
 	"crypto/rand"
-	"encoding/binary"
 	"errors"
 	"fmt"
+	"math/big"
 	"os"
 	"strconv"
 	"time"
@@ -40,6 +40,9 @@ func (a *Agent) handleDesiredState(message protocol.DesiredState) error {
 	// Bind the applied marker to the renderer socket that accepted this state.
 	socket, err := os.Stat(a.config.Agent.UISocket)
 	if err == nil {
+		// GTK can be replaced between welcome and the first playlist frame.
+		// Reconcile this socket before sending any content to it.
+		a.refreshSettings()
 		if message.Apply == "playback" && a.canApplyPlayback(message.Generation, message.Revision) {
 			err = a.sendUICommand(uiPlaybackRequest{Command: "playback", Interval: message.State.Content.Interval, StartAt: message.State.Content.StartAt})
 		} else {
@@ -69,7 +72,7 @@ const reconnectReloadSpread = 15 * time.Second
 // scheduleReconnectReload reloads the unchanged playlist after a random delay,
 // unless newer content or a renderer replacement makes the reload obsolete.
 func (a *Agent) scheduleReconnectReload(generation string, revision uint64) {
-	delay := reconnectReloadDelay()
+	delay := randomDelay(reconnectReloadSpread)
 	if a.reloadDelay != nil {
 		delay = a.reloadDelay()
 	}
@@ -110,13 +113,16 @@ func (a *Agent) cancelReconnectReload() {
 	}
 }
 
-// reconnectReloadDelay draws a uniform delay below reconnectReloadSpread.
-func reconnectReloadDelay() time.Duration {
-	var value [8]byte
-	if _, err := rand.Read(value[:]); err != nil {
+// randomDelay spreads fleet requests over the given interval.
+func randomDelay(spread time.Duration) time.Duration {
+	if spread <= 0 {
 		return 0
 	}
-	return time.Duration(binary.BigEndian.Uint64(value[:]) % uint64(reconnectReloadSpread))
+	value, err := rand.Int(rand.Reader, big.NewInt(int64(spread)))
+	if err != nil {
+		return 0
+	}
+	return time.Duration(value.Int64())
 }
 
 // canApplyPlayback permits timing-only changes only on the successfully applied

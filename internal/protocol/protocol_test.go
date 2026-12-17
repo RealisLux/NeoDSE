@@ -182,6 +182,9 @@ func TestSignatureDomainsPreventCrossTypeSubstitution(t *testing.T) {
 		{"welcome", Welcome{Protocol: Version}, func() (string, error) {
 			return SignWelcome(Welcome{Protocol: Version, Signature: "discard-me"}, key)
 		}},
+		{"settings", Settings{Protocol: Version}, func() (string, error) {
+			return SignSettings(Settings{Protocol: Version, Signature: "discard-me"}, key)
+		}},
 		{"desired-state", DesiredState{Protocol: Version}, func() (string, error) {
 			return SignDesiredState(DesiredState{Protocol: Version, Signature: "discard-me"}, key)
 		}},

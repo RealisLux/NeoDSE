@@ -30,7 +30,7 @@ func openSerialPort(ctx context.Context, path string, baudrate int, timeout time
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	// #nosec G304 -- EXC-AGENT-SERIAL-DEVICE: trusted local configuration selects a tty; termios validation precedes payload I/O.
+	// #nosec G304 -- EXC-AGENT-SERIAL-DEVICE: the controller selects an allowlisted tty name; termios validation precedes payload I/O.
 	file, err := os.OpenFile(path, os.O_RDWR|unix.O_NOCTTY|unix.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, err

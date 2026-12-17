@@ -456,12 +456,21 @@ def check_renderer(binary, env, ipc_path, output):
                                b'{"cmd":"status","stage":"waiting_for_playlist",'
                                b'"severity":"success","message":"IPC smoke test"}\n')
             assert response["status"] == "accepted", response
+            settings = {"cmd": "settings", "disconnect_grace_seconds": 5,
+                        "border_width": 8, "artwork_scale": 1, "logo_scale": 1,
+                        "name_scale": 1, "clock_scale": 1, "banner_scale": 1.25, "zoom": 1,
+                        "border_flash": False, "animation": True, "logo": True,
+                        "alert_symbol": True, "show_name": True, "clock": True,
+                        "device_info": False, "status_message": False, "status_overlays": True}
             for command in (
+                settings,
                 {"cmd": "proxy_config", "url": "http://127.0.0.1:3129"},
                 {"cmd": "banner", "message": "IPC smoke test", "severity": "info",
                  "duration_seconds": 1},
                 {"cmd": "border", "severity": "warning", "duration_seconds": 1},
                 {"cmd": "border", "severity": "critical", "duration_seconds": 30},
+                dict(settings, clock=False, border_flash=True, alert_symbol=False),
+                settings,
             ):
                 response = request(ipc_path, json.dumps(command).encode() + b"\n")
                 assert response["status"] == "accepted", response

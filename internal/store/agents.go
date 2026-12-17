@@ -62,7 +62,7 @@ func (store *Store) AgentIDs(ctx context.Context, tenant string) ([]string, erro
 	return collectStrings(store.db.QueryContext(ctx, `SELECT agent_id FROM agent_credentials WHERE tenant_id=? ORDER BY agent_id`, tenant))
 }
 
-const selectAgentStatus = `SELECT c.agent_id,COALESCE(NULLIF(c.assigned_name,''),st.friendly_name,''),COALESCE(st.protocol,?),
+const selectAgentStatus = `SELECT c.agent_id,c.assigned_name,COALESCE(st.protocol,?),
 	COALESCE(st.hostname,''),COALESCE(st.version,''),COALESCE(st.started_at,''),COALESCE(st.uptime_seconds,0),
 	COALESCE(st.last_event_id,''),COALESCE(st.cec_enabled,0),COALESCE(st.cec_power_status,'unknown'),
 	COALESCE(st.cec_output,''),COALESCE(st.cec_checked_at,''),COALESCE(st.reported_at,''),st.last_seen

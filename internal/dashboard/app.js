@@ -791,7 +791,7 @@ function clearTenant() {
 }
 
 function isAdminView() {
-  return ["accounts", "tenants", "permissions", "enrollment"].includes(view);
+  return ["accounts", "tenants", "permissions", "enrollment", "settings", "sounds"].includes(view);
 }
 
 function renderWorkspace() {
@@ -829,7 +829,7 @@ $("tenant-picker").addEventListener("change", () => {
   refreshController?.abort();
   clearTenant();
   tenant = tenants.find((item) => item.id === $("tenant-picker").value) || null;
-  showView(["permissions", "enrollment"].includes(view) ? view : "fleet");
+  showView(["permissions", "enrollment", "settings", "sounds"].includes(view) ? view : "fleet");
   refresh();
 });
 
@@ -856,7 +856,7 @@ async function refresh() {
     const current = tenants.find((item) => item.id === tenant?.id);
     if (tenant && !current) {
       clearTenant();
-      if (["permissions", "enrollment"].includes(view)) loadAdministration();
+      if (["permissions", "enrollment", "settings", "sounds"].includes(view)) loadAdministration();
     }
     tenant = current || (initial && tenants.length === 1 ? tenants[0] : null);
     roles = new Set(administrator ? ["administrator"] : tenant?.roles || []);

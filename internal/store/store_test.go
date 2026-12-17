@@ -177,7 +177,7 @@ func TestOpenRefusesUnrecognizedDatabase(t *testing.T) {
 
 // TestOpenRejectsInvalidMigrationHistory verifies open rejects invalid migration history.
 func TestOpenRejectsInvalidMigrationHistory(t *testing.T) {
-	for name, versions := range map[string][]int{"newer": {2}, "gap": {3}} {
+	for name, versions := range map[string][]int{"newer": {3}, "gap": {4}} {
 		t.Run(name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "controller.db")
 			created, err := Create(t.Context(), path, testKey)

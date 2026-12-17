@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: MIT
 // Project: https://github.com/RealisLux/NeoDSE
 
+import { displayConfiguration } from "./settings.js";
 import { isCancelled } from "./api.js";
 
 const roleNames = ["viewer", "content_manager", "alert_operator", "cec_manager", "system_operator"];
@@ -246,6 +247,14 @@ export async function showAdministration(root, view, tenant, accountID, api, sig
   }
 
   try {
+    if (view === "settings" || view === "sounds") {
+      if (!tenant) {
+        panel.append(element("p", "Choose a tenant in the navigation menu to manage display settings."));
+        return;
+      }
+      await displayConfiguration({ panel, view, tenant, api, read, signal, report, notify, refreshFleet, element, button, input });
+      return;
+    }
     if (view === "enrollment") return enrollment();
     if (view === "permissions") {
       if (!tenant) {

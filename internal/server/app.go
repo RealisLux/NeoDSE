@@ -114,6 +114,7 @@ func newConfiguredServer(loaded Config, buildVersion string, options serverRunOp
 // startBackgroundServices starts schedule and retention loops owned by ctx.
 func (s *Server) startBackgroundServices(ctx context.Context) {
 	s.workers.Go(func() { s.runScheduler(ctx) })
+	s.workers.Go(func() { s.runSettings(ctx) })
 	s.workers.Go(func() { s.runRetention(ctx) })
 }
 

@@ -45,34 +45,26 @@ type Agent struct {
 	Agent     AgentSettings `yaml:"agent"`
 	Transport Endpoint      `yaml:"transport"`
 
-	Sound  SoundSettings  `yaml:"sound"`
-	Serial SerialSettings `yaml:"serial"`
-	CEC    CECSettings    `yaml:"cec"`
+	Serial SerialSettings `yaml:"-"`
+	CEC    CECSettings    `yaml:"-"`
 }
 
 // AgentSettings identifies an agent and its local security-sensitive endpoints.
 type AgentSettings struct {
 	ID                string `yaml:"-"` // Resolved from the controller by proof of key possession.
-	FriendlyName      string `yaml:"friendly_name"`
+	FriendlyName      string `yaml:"-"`
 	TLSCert           string `yaml:"tls_cert"`
 	TLSKey            string `yaml:"tls_key"`
 	CAFile            string `yaml:"ca_file,omitempty"`
 	PinnedCertificate string `yaml:"pinned_certificate,omitempty"`
 
-	UISocket string `yaml:"ui_socket"`
-	LogLevel string `yaml:"log_level"`
+	UISocket string `yaml:"ui_socket,omitempty"`
+	LogLevel string `yaml:"-"`
 }
 
 // Endpoint identifies a service reached by the agent.
 type Endpoint struct {
 	URL string `yaml:"url"`
-}
-
-// SoundSettings maps alert profiles to fixed local media paths.
-type SoundSettings struct {
-	Info     string `yaml:"info"`
-	Warning  string `yaml:"warning"`
-	Critical string `yaml:"critical"`
 }
 
 // SerialSettings configures the optional structured serial peripheral adapter.
@@ -151,7 +143,7 @@ const (
 
 // LoadAgent strictly decodes and validates an agent configuration file.
 func LoadAgent(path string) (Agent, error) {
-	cfg := Agent{CEC: CECSettings{Enabled: true, Device: "/dev/cec0"}}
+	cfg := Agent{CEC: CECSettings{Device: "/dev/cec0"}}
 	if err := load(path, &cfg); err != nil {
 		return cfg, err
 	}
@@ -197,11 +189,6 @@ func ValidateAgent(cfg Agent) (Agent, error) {
 	}
 	if cfg.Serial.Enabled && (cfg.Serial.ResponseTimeoutMS < 100 || cfg.Serial.ResponseTimeoutMS > 60000) {
 		return cfg, errors.New("serial.response_timeout_ms must be 100-60000 when serial is enabled")
-	}
-	for name, value := range map[string]string{"sound.info": cfg.Sound.Info, "sound.warning": cfg.Sound.Warning, "sound.critical": cfg.Sound.Critical} {
-		if value != "" && !isAbsoluteLinuxPath(value) {
-			return cfg, fmt.Errorf("%s must be an absolute path", name)
-		}
 	}
 	return cfg, nil
 }

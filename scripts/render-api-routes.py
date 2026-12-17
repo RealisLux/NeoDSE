@@ -83,8 +83,8 @@ def render():
     routes = registered_routes()
     seen = set()
     out = [
-        '<svg xmlns="http://www.w3.org/2000/svg" width="2400" height="2020" '
-        'viewBox="0 0 2400 2020" role="img" aria-labelledby="api-title api-desc">',
+        '<svg xmlns="http://www.w3.org/2000/svg" width="2400" height="2220" '
+        'viewBox="0 0 2400 2220" role="img" aria-labelledby="api-title api-desc">',
         '<title id="api-title">NeoDSE API routes and request flow</title>',
         '<desc id="api-desc">All control API methods grouped by capability, including '
         'screen borders, serial peripherals and supported broadcasts. The request flow '
@@ -92,7 +92,7 @@ def render():
         'Public process liveness is separate from authenticated readiness.</desc>',
         '<defs>' + ''.join(f'<g id="icon-{name}">{markup}</g>'
                           for name, markup in ICONS.items()) + '</defs>',
-        rect(0, 0, 2400, 2020, "#ffffff", radius=0),
+        rect(0, 0, 2400, 2220, "#ffffff", radius=0),
         text(24, 65, "NeoDSE API routes and request flow", 52, weight=700),
         text(26, 103, "Methods and role capabilities from internal/server/routes.go · Endpoint contracts: internal/swagger/openapi.yaml", 19, "#475569"),
     ]
@@ -104,7 +104,7 @@ def render():
             "SESSION AND MONITORING": "monitor", "CONTENT CONTROL": "content",
             "SCHEDULING": "calendar", "ADMINISTRATION": "accounts",
             "DEVICE AND HOST CONTROL": "gear", "ALERTS AND PERIPHERALS": "alert",
-            "BROADCAST": "broadcast", "TENANTS": "accounts", "ENROLLMENT": "monitor",
+            "BROADCAST": "broadcast", "TENANTS": "accounts", "ENROLLMENT": "monitor", "DISPLAY SETTINGS": "gear",
         }[title]
         out.extend((rect(x, y, 880, height, "#f8fafc", color),
                     icon(heading_icon, x + 20, y + 11, color),
@@ -196,9 +196,19 @@ def render():
         ("POST", broadcast + "/serial", "Send a structured peripheral action"),
         ("POST", broadcast + "/{operation}", "restart / reboot / shutdown; per-target outcomes"),
     ])
-    card(1496, 1500, "ENROLLMENT", "Global administrators · Select the destination tenant", "Accounts", [
+    y = card(1496, 1500, "ENROLLMENT", "Global administrators · Select the destination tenant", "Accounts", [
         ("POST", tenant + "/pairings/preview", "Review the display presenting a short-lived code"),
         ("POST", tenant + "/pairings/approve", "Enroll a display or replace one in this tenant"),
+    ])
+    card(1496, y, "DISPLAY SETTINGS", "Global administrators · Defaults, overrides and sounds within one tenant", "Accounts", [
+        ("GET", tenant + "/display-settings", "Read tenant defaults and inherited values"),
+        ("PUT", tenant + "/display-settings", "Replace tenant defaults"),
+        ("GET", agent + "/settings", "Inspect effective settings and application status"),
+        ("PUT", agent + "/settings", "Replace overrides or reset to tenant defaults"),
+        ("GET", tenant + "/sounds", "List custom alert sounds"),
+        ("POST", tenant + "/sounds", "Upload a PCM WAV clip"),
+        ("GET", tenant + "/sounds/{soundId}", "Preview a clip"),
+        ("DELETE", tenant + "/sounds/{soundId}", "Delete an unassigned clip"),
     ])
     if seen != routes.keys():
         raise ValueError(f"Routes missing from diagram: {routes.keys() - seen}")
@@ -249,13 +259,13 @@ def render():
                 text(1516, y + 128, "Broadcasts report results per target; failures can differ between displays.", 17),
                 text(1516, y + 158, "A 202 response accepts work. Poll the event to inspect delivery and execution.", 17),
                 text(1516, y + 188, "Uncertain delivery may have executed; it is never automatically retried.", 17)))
-    out.append(rect(24, 1952, 2352, 48, "#eff6ff"))
+    out.append(rect(24, 2152, 2352, 48, "#eff6ff"))
     legend = [("View", "read / view"), ("Content", "content_manager"), ("CEC", "cec_manager"),
               ("Alert", "alert_operator"), ("System", "system_operator"), ("Accounts", "global administrator")]
     for index, (capability, label) in enumerate(legend):
         x = 66 + index * 392
-        out.extend((f'<circle cx="{x}" cy="1976" r="12" fill="{COLORS[capability]}"/>',
-                    text(x + 24, 1982, label, 19)))
+        out.extend((f'<circle cx="{x}" cy="2176" r="12" fill="{COLORS[capability]}"/>',
+                    text(x + 24, 2182, label, 19)))
     out.append('</svg>')
     (ROOT / "neodse-api-routes.svg").write_text("\n".join(out) + "\n")
     print(f"Rendered neodse-api-routes.svg: {len(seen)} authenticated methods + public /healthz.")

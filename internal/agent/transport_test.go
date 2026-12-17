@@ -179,7 +179,7 @@ func serveHardwareKeepaliveFixture(ws *websocket.Conn, agent *Agent, pong chan<-
 	if err != nil {
 		return err
 	}
-	welcome := protocol.Welcome{Protocol: protocol.Version, AgentID: agent.config.Agent.ID,
+	welcome := protocol.Welcome{Settings: testInitialSettings(), Protocol: protocol.Version, AgentID: agent.config.Agent.ID,
 		ClientNonce: hello.ClientNonce, ServerNonce: strings.Repeat("22", 32),
 		SessionID: strings.Repeat("33", 16), Timestamp: time.Now().UTC().Format(time.RFC3339Nano)}
 	welcome.Signature, err = protocol.SignWelcome(welcome, handshake)

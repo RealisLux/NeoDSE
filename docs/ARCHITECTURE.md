@@ -67,7 +67,7 @@ flowchart LR
   Server -.->|Framed JPEG response stream| Operator
 ```
 
-The agent opens one control WebSocket directly to the controller. Commands travel toward displays. Status, receipts and live images return on the same connection. The controller's agent listener exposes three routes under `/v2`. Management endpoints use their own HTTP mux and listener.
+The agent opens one control WebSocket directly to the controller. Commands travel toward displays. Status, receipts and live images return on the same connection. The controller's agent listener exposes four routes under `/v2`. Management endpoints use their own HTTP mux and listener.
 
 Each listener has its own server certificate, private key, routes and TCP connection limits. The management API authenticates operators with bearer tokens. The agent listener requests a client certificate during the TLS handshake and uses the public key to identify pending displays and authorize enrolled devices.
 
@@ -173,11 +173,31 @@ ID and saves the key fingerprint and initial state in one transaction. Explicit
 replacement rotates the key of a display in that tenant. Subsequent polls with the
 approved key return the assigned ID and friendly name. See [enrollment](DEPLOYMENT.md#provision-displays).
 
+## Display settings
+
+The controller resolves built-in values, tenant defaults and sparse display
+overrides in one transaction. The editing version detects competing writes.
+The effective revision covers the resolved configuration, name and sound
+manifest. Key rotation preserves overrides through the logical display ID.
+
+The signed welcome contains the initial snapshot. Subsequent signed settings
+frames share session sequencing with commands and carry an independent revision.
+A change to the clock or sound selection leaves playlist revisions and receipts
+untouched. The agent validates updates, switches runtime settings in memory
+and sends typed appearance values to GTK. A signed heartbeat reports the latest
+revision, device availability and any pending renderer or audio work.
+
+A running agent retains settings across a controller outage and restores them
+to a replacement renderer. A cold boot without the controller shows the local
+startup screen until reconnection. Only enrollment, trust and host-specific
+configuration persist on the display. Transient alerts are never restored.
+
 ## Protocol v2
 
 | Agent route | Admission and lifetime |
 | --- | --- |
 | `/v2/enroll` | Present a client certificate and report hostname, version and optional friendly name. Receive an expiring code, a disabled response or the assigned identity. |
+| `/v2/sounds/{id}/{soundId}` | HTTPS download using the enrolled key and current session header. Only currently assigned clips in the authenticated tenant are available. |
 | `/v2/control/{id}` | Exchange JSON in WebSocket text messages. Match the TLS peer's public key against the enrolled identity before claiming a display slot. Hello and welcome establish a fresh session ID. |
 | `/v2/content/{id}` | Present the enrolled key and current control session ID. Each binary WebSocket bridges one browser connection to the configured loopback proxy. |
 

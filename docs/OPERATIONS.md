@@ -155,6 +155,27 @@ regular administrators and delete the recovery account.
 
 </details>
 
+## Display settings and sounds
+
+Global administrators can [manage runtime settings](CONFIGURATION.md#controller-managed-settings)
+and upload custom audio for the selected tenant. To automate, read the tenant's
+`/api/v1/tenants/{tenantId}/display-settings` or the display's
+`/api/v1/tenants/{tenantId}/agents/{agentId}/settings`. PUT the returned
+`version` with a complete sparse `overrides` object. Preserve any fields you
+still want to override. An omitted field inherits from the parent. For example,
+a display can override the clock and border width with the following body.
+
+```json
+{"version":"<version from GET>","overrides":{"clock":false,"border_width":12}}
+```
+
+A conflict (409) requires reading the current settings before editing again.
+The `revision` identifies the effective values. Check it against `status.applied`
+on the display resource. A missing status means the display has no current session.
+The sound library is available under `/api/v1/tenants/{tenantId}/sounds`.
+Upload JSON containing `name` and a base64-encoded `wav`. Use the returned
+`id` as the value of a sound override.
+
 ## Content and schedules
 
 First [authorize destination networks](DEPLOYMENT.md#authorize-content-networks),
@@ -258,13 +279,13 @@ Banners hold up to 256 Unicode characters on one line, truncated with an
 ellipsis when too wide, and last 1–300 seconds at `info`, `warning` or
 `critical` severity. A new custom banner replaces the previous one and appears
 below the display name and clock. The waiting screen hides banners unless
-`NEODSE_UI_STATUS_OVERLAYS=show` is set.
+**Overlays on waiting screen** is enabled.
 
 The bottom-right N shows connection health during playlist playback. Its
 visibility and size, and waiting-screen status messages, are controlled by the
 [UI appearance settings](CONFIGURATION.md#ui-appearance-settings). Sounds use the
-same three severity names, with files selected in the
-[agent configuration](CONFIGURATION.md#agent).
+same three severity names, with clips assigned in the
+[display settings](CONFIGURATION.md#sound-and-peripherals).
 
 ### Highlight a screen that needs attention
 
@@ -279,11 +300,9 @@ hard to distinguish.
 | `critical` | Red octagon with an exclamation mark |
 
 The symbol appears and disappears with the border, including every flash
-when `NEODSE_BORDER_FLASH=on`. A banner has its own severity and duration.
+when **Flash border** is enabled. A banner has its own severity and duration.
 Sending a banner alone leaves the center clear, and a banner remains steady
-while a border flashes. To show only the border, set `NEODSE_UI_ALERT_SYMBOL=hide`
-in [display.env](CONFIGURATION.md#display-configuration-file) and restart
-`neodse-ui.service`.
+while a border flashes. To show only the border, disable **Center symbol with border** in **Display settings → Alerts**.
 
 Use `alert_operator` to show a border with the same `info` (blue), `warning`
 (orange) or `critical` (red) palette as banners:
@@ -298,12 +317,11 @@ Like a banner, the border lasts 1–300 seconds and expires automatically. A new
 replaces its color and restarts its timer. It surrounds the full viewport without
 resizing the page or intercepting input, stays visible across playlist changes,
 and follows the banner's waiting-screen setting: it is hidden unless
-`NEODSE_UI_STATUS_OVERLAYS=show`. Its timer continues while hidden.
-A UI restart clears it. Set `NEODSE_BORDER_WIDTH` in `display.env` to adjust its
-width. Set `NEODSE_BORDER_FLASH=on` to alternate 500 ms visible and 500 ms hidden;
-the default is a steady border (`off`). Each new request starts visible. When a
+**Overlays on waiting screen** is enabled. Its timer continues while hidden.
+A UI restart clears it. Adjust the width in **Display settings → Alerts**. Enable **Flash border** to alternate 500 ms visible and 500 ms hidden.
+The default is a steady border. Each new request starts visible. When a
 flashing request expires, any visible flash finishes its 500 ms interval before
-the border disappears. Restart the UI after editing `display.env`.
+the border disappears.
 
 Use `POST /api/v1/tenants/{tenantId}/agents/broadcast/border` with the same payload to target
 all displays in the selected tenant. These are transient commands requiring online
@@ -311,7 +329,7 @@ agents; check the returned event for delivery results.
 
 ### Control screen power and a serial warning light
 
-Assign `cec_manager`, enable HDMI-CEC in the agent configuration and on the
+Assign `cec_manager`, enable HDMI-CEC in **Display settings → Hardware** and on the
 screen, and verify the configured `/dev/cecN` adapter. With the Linux host running,
 turn the screen on:
 

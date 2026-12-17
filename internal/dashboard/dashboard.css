@@ -702,3 +702,16 @@ input[type="checkbox"] { accent-color: var(--accent); width: 16px; height: 16px;
 .admin-secret::backdrop { background: rgb(0 0 0 / .5); }
 #tenant-context { margin: 0 0 12px; overflow-wrap: anywhere; }
 @media (min-width: 1201px) { #tenant-context { display: none; } }
+
+.settings-form { display:grid; gap:18px; min-width:0; }
+.settings-form details { border:1px solid var(--line); border-radius:12px; padding:16px; }
+.settings-form summary { cursor:pointer; font-weight:600; color:var(--ink); }
+.setting-line { display:grid; grid-template-columns:minmax(155px,1fr) minmax(140px,1fr) minmax(140px,1fr); gap:12px; align-items:center; margin-top:14px; }
+.setting-line .field, .settings-form .field { width:100%; min-width:0; }
+.setting-line .admin-check { text-transform:none; color:var(--muted); font-size:13px; }
+.settings-form .admin-row { margin:0; }
+.settings-form .field:disabled { color:var(--muted); background:var(--canvas); opacity:1; }
+.admin-panel audio { max-width:100%; }
+@media (max-width:760px) {
+ .setting-line { grid-template-columns:minmax(0,1fr); gap:7px; border-top:1px solid var(--line); padding-top:12px; }
+}

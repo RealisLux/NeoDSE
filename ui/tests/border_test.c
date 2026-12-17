@@ -134,8 +134,6 @@ static void assert_pixels(int width, int height, guint32 color)
 
 static void test_border_lifecycle(void)
 {
-    g_unsetenv("NEODSE_BORDER_WIDTH");
-    g_unsetenv("NEODSE_BORDER_FLASH");
     create_border(NULL);
     g_assert_false(visible);
     g_assert_cmpint(state.border_width, ==, 6);
@@ -202,9 +200,9 @@ static void dispatch_flash_after(guint elapsed_ms)
 /* test_flashing checks phase, replacement, waiting visibility, expiry and teardown. */
 static void test_flashing(void)
 {
-    g_setenv("NEODSE_BORDER_FLASH", "on", TRUE);
     create_border(NULL);
-    g_unsetenv("NEODSE_BORDER_FLASH");
+    apply_border_settings(
+        &(DisplayAppearance) { .border_width = 6, .border_flash = TRUE, .alert_symbol = TRUE });
     g_assert_true(state.border_flash_enabled);
     webview_show_border("warning", 30);
     g_assert_true(visible);
@@ -244,9 +242,9 @@ static void test_flashing(void)
 
 static void test_flashing_finishes_visible_phase(void)
 {
-    g_setenv("NEODSE_BORDER_FLASH", "on", TRUE);
     create_border(NULL);
-    g_unsetenv("NEODSE_BORDER_FLASH");
+    apply_border_settings(
+        &(DisplayAppearance) { .border_width = 6, .border_flash = TRUE, .alert_symbol = TRUE });
     webview_show_border("warning", 2);
     g_assert_true(visible);
     dispatch_flash_after(500);
@@ -265,41 +263,26 @@ static void test_flashing_finishes_visible_phase(void)
 
 static void test_flash_setting(void)
 {
-    const char* invalid[] = { "", "yes", "true", "1", "show", "ON" };
-    for (guint i = 0; i < G_N_ELEMENTS(invalid); i++)
-    {
-        g_setenv("NEODSE_BORDER_FLASH", invalid[i], TRUE);
-        create_border(NULL);
-        g_assert_false(state.border_flash_enabled);
-    }
-    g_setenv("NEODSE_BORDER_FLASH", "on", TRUE);
     create_border(NULL);
+    webview_show_border("info", 10);
+    gint64 deadline = state.border_flash_deadline;
+    guint original = state.border_timer;
+    apply_border_settings(
+        &(DisplayAppearance) { .border_width = 6, .border_flash = TRUE, .alert_symbol = TRUE });
+    g_assert_true(removed_timers[original]);
     g_assert_true(state.border_flash_enabled);
-    g_setenv("NEODSE_BORDER_FLASH", "off", TRUE);
-    create_border(NULL);
-    g_assert_false(state.border_flash_enabled);
-    webview_show_border("info", 1);
-    g_assert_true(visible);
+    g_assert_cmpint(state.border_flash_deadline, ==, deadline);
     destroy_border();
-    g_unsetenv("NEODSE_BORDER_FLASH");
 }
 
 static void test_border_width(void)
 {
-    const char* invalid[] = { "", "0", "65", "-1", "2.5", "12px", "99999999999999999999" };
-    for (guint i = 0; i < G_N_ELEMENTS(invalid); i++)
-    {
-        g_setenv("NEODSE_BORDER_WIDTH", invalid[i], TRUE);
-        create_border(NULL);
-        g_assert_cmpint(state.border_width, ==, 6);
-    }
-    g_setenv("NEODSE_BORDER_WIDTH", "4", TRUE);
     create_border(NULL);
+    apply_border_settings(&(DisplayAppearance) { .border_width = 4, .alert_symbol = TRUE });
     g_assert_cmpint(state.border_width, ==, 4);
     webview_show_border("critical", 1);
     assert_pixels(100, 80, 0xffc62828);
     destroy_border();
-    g_unsetenv("NEODSE_BORDER_WIDTH");
 }
 
 static void assert_border_and_symbol(gboolean expected)
@@ -310,7 +293,6 @@ static void assert_border_and_symbol(gboolean expected)
 
 static void test_alert_symbol(void)
 {
-    g_unsetenv("NEODSE_BORDER_FLASH");
     create_border(NULL);
     state.alert_symbol = (GtkWidget*)&symbol_marker;
     state.notification_banner = (GtkWidget*)&banner_marker;
@@ -370,16 +352,19 @@ static void test_alert_symbol(void)
     g_assert_cmpuint(state.custom_banner_timer, ==, banner_timer);
     webview_show_banner(NULL, NULL, 0);
     state.border_flash_enabled = FALSE;
-    state.alert_symbol = NULL;
     state.notification_banner = NULL;
     state.banner_icon = NULL;
-
-    g_setenv("NEODSE_UI_ALERT_SYMBOL", "hide", TRUE);
-    create_alert_symbol(NULL);
-    g_unsetenv("NEODSE_UI_ALERT_SYMBOL");
-    g_assert_null(state.alert_symbol);
     webview_show_border("critical", 1);
+    DisplayAppearance v = { .border_width = 6, .alert_symbol = FALSE };
+    apply_border_settings(&v);
+    update_border();
     g_assert_true(visible);
+    g_assert_false(symbol_visible);
+    v.alert_symbol = TRUE;
+    apply_border_settings(&v);
+    update_border();
+    assert_border_and_symbol(TRUE);
+    state.alert_symbol = NULL;
     g_assert_cmpint(expiry(NULL), ==, G_SOURCE_REMOVE);
 }
 

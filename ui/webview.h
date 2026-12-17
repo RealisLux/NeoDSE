@@ -16,6 +16,15 @@
 #define DEFAULT_STATUS_STAGE "waiting_for_playlist"
 #define DEFAULT_STATUS_MESSAGE "Waiting for configuration…"
 
+typedef struct
+{
+    int disconnect_grace_seconds, border_width;
+    double artwork_scale, logo_scale, name_scale, clock_scale, banner_scale, zoom;
+    gboolean border_flash, animation, logo, alert_symbol, show_name, clock, device_info,
+        status_message, status_overlays;
+} DisplayAppearance;
+void webview_apply_settings(const DisplayAppearance* settings);
+
 /* All renderer operations run on the GTK main thread. Closing the window quits main_loop. */
 void webview_init(GMainLoop* main_loop);
 void webview_destroy(void);

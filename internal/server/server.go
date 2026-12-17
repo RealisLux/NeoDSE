@@ -7,8 +7,10 @@ package server
 
 import (
 	"context"
+	"github.com/RealisLux/NeoDSE/internal/settings"
 	"log"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/RealisLux/NeoDSE/internal/config"
@@ -26,6 +28,7 @@ type Config = config.Server
 
 // Server owns all dependencies and mutable state for one control-server instance.
 type Server struct {
+	settingsChanged                  chan struct{}
 	pairingRequests, pairingAttempts pairingLimiter
 
 	httpMu        sync.Mutex
@@ -57,14 +60,15 @@ func newServer(serverConfig Config, version string) *Server {
 		serverConfig.Server.EventRetentionDays = 30
 	}
 	return &Server{
-		config:        serverConfig,
-		version:       version,
-		now:           time.Now,
-		sessions:      make(map[string]*agentSession),
-		helloReplay:   replay.New(wire.MaxClockSkew, 8192),
-		displayRelays: make(map[string]*displayRelay),
-		verbose:       serverConfig.Server.LogLevel == "verbose",
-		debug:         serverConfig.Server.LogLevel == "debug",
+		settingsChanged: make(chan struct{}, 1),
+		config:          serverConfig,
+		version:         version,
+		now:             time.Now,
+		sessions:        make(map[string]*agentSession),
+		helloReplay:     replay.New(wire.MaxClockSkew, 8192),
+		displayRelays:   make(map[string]*displayRelay),
+		verbose:         serverConfig.Server.LogLevel == "verbose",
+		debug:           serverConfig.Server.LogLevel == "debug",
 	}
 }
 
@@ -75,16 +79,19 @@ func boundedStoreContext() (context.Context, context.CancelFunc) {
 
 // agentSession tracks one authenticated agent transport session.
 type agentSession struct {
-	tenantID     string
-	sendMu       sync.Mutex // serializes outbound frames and nextSend
-	receiveMu    sync.Mutex // serializes inbound effects and lastReceived
-	id           string
-	connectionID string
-	credential   string
-	done         chan struct{}
-	keys         map[keyderivation.Purpose][]byte
-	nextSend     uint64
-	lastReceived uint64
+	settingsDirty atomic.Bool
+	settingsSent  string // protected by sendMu
+	report        atomic.Pointer[settings.Report]
+	tenantID      string
+	sendMu        sync.Mutex // serializes outbound frames and nextSend
+	receiveMu     sync.Mutex // serializes inbound effects and lastReceived
+	id            string
+	connectionID  string
+	credential    string
+	done          chan struct{}
+	keys          map[keyderivation.Purpose][]byte
+	nextSend      uint64
+	lastReceived  uint64
 }
 
 // verbosef writes one operation-level summary when diagnostics are enabled.

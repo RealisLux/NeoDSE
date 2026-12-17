@@ -33,14 +33,14 @@ Controller bootstrap creates a missing configuration directory with mode `0711` 
 
 - Rule: gosec `G204`
 - Scope: `internal/agent/hardware.go`, `playSound`
-- Rationale: the executable is fixed to `/usr/bin/aplay`; the configured absolute media path is one argument placed after `--`, with no shell interpretation.
-- Regression evidence: `TestHardwareHelpersRejectUnknownCommandsBeforeExecution`; configuration tests reject relative sound paths.
+- Rationale: the executable is fixed to `/usr/bin/aplay`. The selected packaged sound path comes from three constants and follows `--`. Verified WAV uploads are streamed on standard input.
+- Regression evidence: `TestHardwareHelpersRejectUnknownCommandsBeforeExecution`, `TestWAV` and `TestManagedDisplaySettings` cover invalid commands, corrupt clips and unauthorized sound assignments.
 
 ### EXC-AGENT-SERIAL-DEVICE
 
 - Rule: gosec `G304`
 - Scope: `internal/agent/serial_linux.go`, `openSerialPort`
-- Rationale: the normalized absolute device path comes from local configuration whose ownership and permissions are checked by the configuration loader; API requests cannot supply it. The nonblocking open does not create or truncate files. Fixed termios ioctls reject non-tty targets before command data is read or written, and the Go runtime bounds tty I/O by deadlines and shutdown cancellation. Device symlinks remain supported for stable `/dev/serial/by-id` configuration.
+- Rationale: the agent builds a path under `/dev/` from a validated serial device name in the signed settings. Only numbered `ttyUSB`, `ttyACM`, `ttyS` and `ttyAMA` names are allowed.
 - Regression evidence: `TestSerialPortRejectsInvalidConfigurationAndNonTTY` rejects ordinary files and verifies failed opens release descriptors; real-tty tests verify command framing, write/read deadlines, shutdown cancellation, and exclusive-access cleanup.
 
 ### EXC-PROVISIONING-COMMAND

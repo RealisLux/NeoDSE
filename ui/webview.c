@@ -32,8 +32,8 @@ void webview_init(GMainLoop* main_loop)
     RendererState* state = g_new0(RendererState, 1);
     current_renderer = state;
     state->owner = g_thread_self();
-    state->webview_zoom_level = neodse_env_scale("NEODSE_UI_ZOOM");
-    state->disconnect_grace_seconds = neodse_env_disconnect_grace_seconds();
+    state->webview_zoom_level = 1.0;
+    state->disconnect_grace_seconds = 5;
 
     state->window = gtk_window_new();
     gtk_window_fullscreen(GTK_WINDOW(state->window));
@@ -68,4 +68,28 @@ void webview_destroy(void)
     g_clear_pointer(&state->proxy_credential, webkit_credential_free);
     g_clear_object(&state->network_session);
     g_clear_pointer(&current_renderer, g_free);
+}
+
+/* Apply in place on the GTK owner thread. Preserve views, timers and alert lifetimes. */
+void webview_apply_settings(const DisplayAppearance* v)
+{
+    RendererState* state = renderer_state();
+    state->disconnect_grace_seconds = (guint)v->disconnect_grace_seconds;
+    if (state->webview_zoom_level != v->zoom)
+    {
+        state->webview_zoom_level = v->zoom;
+        for (int i = 0; i < MAX_VIEWS; i++)
+        {
+            if (state->views[i] != NULL)
+            {
+                webkit_web_view_set_zoom_level(state->views[i], v->zoom);
+            }
+        }
+    }
+    state->hide_logo = !v->logo;
+    resize_status_logo(v->logo_scale);
+    apply_waiting_settings(v);
+    apply_overlay_settings(v);
+    apply_border_settings(v);
+    update_overlays();
 }

@@ -1,0 +1,134 @@
+// File purpose: Verifies tenant settings, override inheritance, sound ownership and safe removal.
+// Copyright (c) 2026 RealisLux
+// SPDX-License-Identifier: MIT
+// Project: https://github.com/RealisLux/NeoDSE
+
+package server
+
+import (
+	"encoding/base64"
+	"encoding/json"
+	"net/http"
+	"os"
+	"strings"
+	"testing"
+
+	"github.com/RealisLux/NeoDSE/internal/store"
+)
+
+func TestManagedDisplaySettings(t *testing.T) {
+	s := testServerWithAgents(t, Config{}, "one", "two")
+	admin, request := tenantAPI(t, s)
+	_, operator, err := testOperator(t, s, "operator", RoleContentManager)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const defaults = testBase + "/display-settings"
+	const display = testBase + "/agents/one/settings"
+	const sounds = testBase + "/sounds"
+	var other store.Tenant
+	request(admin, "POST", "/api/v1/tenants", `{"name":"Other"}`, 201, &other)
+	otherBase := "/api/v1/tenants/" + other.ID
+	for _, path := range []string{defaults, display, sounds} {
+		request(operator, "GET", path, "", 403, nil)
+	}
+	request(operator, "PUT", display, `{}`, 403, nil)
+	request(operator, "POST", sounds, `{}`, 403, nil)
+	request(admin, "GET", otherBase+"/agents/one/settings", "", 404, nil)
+	var d, a, b store.DisplaySettings
+	request(admin, "GET", defaults, "", 200, &d)
+	request(admin, "GET", display, "", 200, &a)
+	update := func(cfg store.DisplaySettings, patch string) string {
+		return `{"version":"` + cfg.Version + `","overrides":` + patch + `}`
+	}
+	request(admin, "PUT", defaults, update(d, `{"border_width":12,"clock":true}`), 200, &d)
+	request(admin, "PUT", display, update(a, `{}`), 409, nil)
+	request(admin, "GET", display, "", 200, &a)
+	for _, invalid := range []string{`{"clock":null}`, `{"clock":"false"}`, `{"border_width":65}`, `{"zoom":0.4}`, `{"serial_port":"/dev/ttyUSB0"}`, `{"cec_adapter":"../cec0"}`, `{"command":"x"}`, `{"sound_info":"https://example.com"}`} {
+		request(admin, "PUT", display, update(a, invalid), 400, nil)
+	}
+	request(admin, "PUT", display, update(a, `{"clock":false,"disconnect_grace_seconds":0}`), 200, &a)
+	request(admin, "PUT", defaults, update(d, `{"border_width":15}`), 200, &d)
+	request(admin, "GET", display, "", 200, &a)
+	request(admin, "GET", testBase+"/agents/two/settings", "", 200, &b)
+	if a.Values.Clock || a.Values.Grace != 0 || a.Values.Width != 15 || !b.Values.Clock || b.Values.Grace != 5 || b.Values.Width != 15 {
+		t.Fatal("bad inheritance")
+	}
+	wav, err := os.ReadFile("../../assets/sounds/info.wav")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var item store.Sound
+	request(admin, "POST", sounds, `{"name":"invalid","wav":"AAAA"}`, 400, nil)
+	upload := `{"name":"Bell","wav":"` + base64.StdEncoding.EncodeToString(wav) + `"}`
+	request(admin, "POST", sounds, upload, 201, &item)
+	request(admin, "POST", sounds, upload, 409, nil)
+	path := sounds + "/" + item.ID
+	request(admin, "GET", path, "", 200, nil)
+	request(admin, "GET", otherBase+"/sounds/"+item.ID, "", 404, nil)
+	request(admin, "DELETE", otherBase+"/sounds/"+item.ID, "", 404, nil)
+	var otherCfg store.DisplaySettings
+	request(admin, "GET", otherBase+"/display-settings", "", 200, &otherCfg)
+	patch := `{"sound_info":"` + item.ID + `"}`
+	request(admin, "PUT", otherBase+"/display-settings", update(otherCfg, patch), 400, nil)
+	request(admin, "PUT", display, update(a, patch), 200, &a)
+	if !a.Values.Clock || a.Values.Grace != 5 || !a.Snapshot.Valid() {
+		t.Fatal("reset failed")
+	}
+	if _, err = s.store.Sound(t.Context(), testTenant, "two", item.ID); err == nil {
+		t.Fatal("unassigned sound available")
+	}
+	request(admin, "DELETE", path, "", 409, nil)
+	request(admin, "PUT", display, update(a, `{}`), 200, nil)
+	request(admin, "DELETE", path, "", 204, nil)
+}
+
+func TestSoundAccessRequiresAssignedLiveDevice(t *testing.T) {
+	s := testServerWithAgents(t, Config{})
+	edge := testDeviceListener(t, s)
+	_, client := enrollFixture(t, s, edge, "screen", false)
+	wav, err := os.ReadFile("../../assets/sounds/info.wav")
+	if err != nil {
+		t.Fatal(err)
+	}
+	item, err := s.store.AddSound(t.Context(), testTenant, "bell", wav)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(session string, want int) {
+		req, err := http.NewRequestWithContext(t.Context(), "GET", edge.URL+"/v2/sounds/screen/"+item.ID, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("X-NeoDSE-Session", session)
+		res, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		if res.StatusCode != want {
+			t.Fatalf("got %d want %d", res.StatusCode, want)
+		}
+	}
+	check("", 403)
+	// Install both parts of the authenticated session fixture. The controller
+	// checks the live transport route as well as the durable credential.
+	s.link.mu.Lock()
+	s.link.peers["screen"] = &directPeer{id: "test-connection"}
+	s.link.mu.Unlock()
+	session := &agentSession{connectionID: "test-connection", id: strings.Repeat("a", 32), credential: enrolledKey(t, s, "screen"), tenantID: testTenant}
+	s.mu.Lock()
+	s.sessions["screen"] = session
+	s.mu.Unlock()
+	check("wrong", 403)
+	check(session.id, 404)
+	cfg, err := s.store.Settings(t.Context(), testTenant, "screen")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Overrides["sound_info"] = json.RawMessage(`"` + item.ID + `"`)
+	if _, err = s.store.SaveSettings(t.Context(), testTenant, "screen", cfg.Version, cfg.Overrides, nil); err != nil {
+		t.Fatal(err)
+	}
+	check(session.id, 200)
+}

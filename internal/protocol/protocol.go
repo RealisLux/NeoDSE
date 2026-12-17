@@ -15,6 +15,7 @@ import (
 	"fmt"
 
 	"github.com/RealisLux/NeoDSE/internal/instruction"
+	"github.com/RealisLux/NeoDSE/internal/settings"
 	"github.com/RealisLux/NeoDSE/internal/strictjson"
 	"github.com/RealisLux/NeoDSE/internal/wire"
 )
@@ -47,13 +48,30 @@ type Hello struct {
 
 // Welcome completes an authenticated agent session with controller nonce and identity.
 type Welcome struct {
-	Protocol    int    `json:"protocol"`
-	AgentID     string `json:"agent_id"`
-	ClientNonce string `json:"client_nonce"`
-	ServerNonce string `json:"server_nonce"`
-	SessionID   string `json:"session_id"`
-	Timestamp   string `json:"timestamp"`
-	Signature   string `json:"signature"`
+	Settings    *settings.Snapshot `json:"settings,omitempty"`
+	Protocol    int                `json:"protocol"`
+	AgentID     string             `json:"agent_id"`
+	ClientNonce string             `json:"client_nonce"`
+	ServerNonce string             `json:"server_nonce"`
+	SessionID   string             `json:"session_id"`
+	Timestamp   string             `json:"timestamp"`
+	Signature   string             `json:"signature"`
+}
+
+// Settings carries an independent, complete configuration update.
+type Settings struct {
+	Protocol  int               `json:"protocol"`
+	SessionID string            `json:"session_id"`
+	Sequence  uint64            `json:"sequence"`
+	AgentID   string            `json:"agent_id"`
+	Timestamp string            `json:"timestamp"`
+	Snapshot  settings.Snapshot `json:"snapshot"`
+	Signature string            `json:"signature"`
+}
+
+func SignSettings(value Settings, key []byte) (string, error) {
+	value.Signature = ""
+	return sign("settings", value, key)
 }
 
 // DesiredState carries one complete durable instruction inside an authenticated session.
@@ -102,23 +120,24 @@ type Receipt struct {
 
 // Status is an authenticated agent heartbeat.
 type Status struct {
-	Protocol      int    `json:"protocol"`
-	SessionID     string `json:"session_id"`
-	Sequence      uint64 `json:"sequence"`
-	AgentID       string `json:"agent_id"`
-	FriendlyName  string `json:"friendly_name,omitempty"`
-	Hostname      string `json:"hostname"`
-	Version       string `json:"version"`
-	Status        string `json:"status"`
-	StartedAt     string `json:"started_at"`
-	UptimeSeconds uint64 `json:"uptime_seconds"`
-	LastEventID   string `json:"last_event_id,omitempty"`
-	CECEnabled    bool   `json:"cec_enabled"`
-	CECPower      string `json:"cec_power_status"`
-	CECOutput     string `json:"cec_output,omitempty"`
-	CECCheckedAt  string `json:"cec_checked_at,omitempty"`
-	Timestamp     string `json:"timestamp"`
-	Signature     string `json:"signature"`
+	Settings      *settings.Report `json:"settings,omitempty"`
+	Protocol      int              `json:"protocol"`
+	SessionID     string           `json:"session_id"`
+	Sequence      uint64           `json:"sequence"`
+	AgentID       string           `json:"agent_id"`
+	FriendlyName  string           `json:"friendly_name,omitempty"`
+	Hostname      string           `json:"hostname"`
+	Version       string           `json:"version"`
+	Status        string           `json:"status"`
+	StartedAt     string           `json:"started_at"`
+	UptimeSeconds uint64           `json:"uptime_seconds"`
+	LastEventID   string           `json:"last_event_id,omitempty"`
+	CECEnabled    bool             `json:"cec_enabled"`
+	CECPower      string           `json:"cec_power_status"`
+	CECOutput     string           `json:"cec_output,omitempty"`
+	CECCheckedAt  string           `json:"cec_checked_at,omitempty"`
+	Timestamp     string           `json:"timestamp"`
+	Signature     string           `json:"signature"`
 }
 
 // Display carries one authenticated chunk of a short-lived read-only image stream.

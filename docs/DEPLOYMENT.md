@@ -280,6 +280,10 @@ sudo neodse-server approve-agent --tenant "$TENANT_ID" --friendly-name "Lobby"
 Set `server.disable_pairing: true` in the controller configuration and restart
 the service to close enrollment. Existing displays can still reconnect.
 
+After approval, choose **Administration → Display settings** to configure
+the tenant defaults or override individual displays. See the
+[client upgrade and configuration guide](CONFIGURATION.md#agent).
+
 ## Verify enrollment
 
 On the controller, check the services and API listener.
@@ -312,7 +316,7 @@ Start with the symptom below and the affected host's journal.
 | Display cannot connect | Check endpoint DNS and TCP reachability, clock synchronization, certificate hostname and expiry, the stored trust anchor and the controller journal. |
 | Dashboard opens, but web content does not load | Nonempty `proxy.authorized_networks`, playlist and supporting origins, eligible IPv4 resolution, trusted website certificates, pages accessible without signing in, controller certificate expiry, and capacity or `Proxy authorization unavailable` warnings in the proxy journal. |
 | Weston or the UI is inactive | Connected DRM display, Weston journal and `/run/user/<neodse-ui UID>/wayland-0`. Connecting a display starts Weston unless `neodse-weston.service` is disabled. |
-| Banner or sound is missing | Event result, agent connection, waiting-screen banner setting, configured sound file and ALSA output. |
+| Banner or sound is missing | Event result, agent connection, waiting-screen overlay setting, sound assignment, **Check status** in Display settings and ALSA output. |
 | CEC or a serial action fails | Enabled hardware configuration, adapter/device access, CEC support or the peripheral's AT protocol, and the event result. |
 | Live view is unavailable | Agent and Weston state, tenant membership and another active viewer. Only one viewer per display is supported. |
 

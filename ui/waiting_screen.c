@@ -63,6 +63,8 @@ struct WaitingScreen
     gboolean pairing_disabled;
     GtkWidget* details;
     GtkWidget* device_info;
+    gboolean show_details;
+    gboolean show_device;
     char* control_message;
     char* proxy_message;
     WaitingScene scene;
@@ -333,6 +335,7 @@ static void refresh_scene(const RendererState* state)
     }
     gboolean pairing = next == SCENE_PAIRING;
     gtk_widget_set_visible(screen->pairing_info, pairing);
+    gtk_widget_set_visible(screen->device_info, !pairing && screen->show_device);
     if (pairing)
     {
         gtk_widget_add_css_class(screen->title, "pairing-code");
@@ -347,8 +350,26 @@ static void refresh_scene(const RendererState* state)
             : next == SCENE_SCHEDULED                         ? NULL
                                                               : screen->control_message;
         set_text(screen->details, details);
-        gtk_widget_set_visible(screen->details, !pairing && details != NULL && *details != '\0');
+        gtk_widget_set_visible(screen->details,
+            screen->show_details && !pairing && details != NULL && *details != '\0');
     }
+}
+
+void apply_waiting_settings(const DisplayAppearance* v)
+{
+    RendererState* state = renderer_state();
+    WaitingScreen* screen = state->waiting_screen;
+    screen->animation_enabled = v->animation;
+    screen->artwork_scale = v->artwork_scale;
+    screen->show_details = v->status_message;
+    screen->show_device = v->device_info;
+    sync_activity(screen->activity, screen);
+    if (gtk_widget_get_width(state->waiting_view) > 0)
+    {
+        fit_artwork(NULL, gtk_widget_get_width(state->waiting_view),
+            gtk_widget_get_height(state->waiting_view), screen);
+    }
+    refresh_scene(state);
 }
 
 void show_waiting_screen(void)
@@ -493,12 +514,8 @@ static GtkWidget* append_label(GtkWidget* box, const char* style, const char* te
     return label;
 }
 
-static GtkWidget* append_diagnostic(GtkWidget* box, const char* setting, int lines)
+static GtkWidget* append_diagnostic(GtkWidget* box, int lines)
 {
-    if (!neodse_env_visibility(setting, FALSE))
-    {
-        return NULL;
-    }
     GtkWidget* label = append_label(box, "waiting-details", "");
     gtk_label_set_ellipsize(GTK_LABEL(label), PANGO_ELLIPSIZE_END);
     gtk_label_set_lines(GTK_LABEL(label), lines);
@@ -519,10 +536,8 @@ void create_waiting_screen(void)
     RendererState* state = renderer_state();
     WaitingScreen* screen = g_new0(WaitingScreen, 1);
     state->waiting_screen = screen;
-    screen->artwork_scale = neodse_env_scale(
-        neodse_env_setting_name("NEODSE_UI_STATUS_ARTWORK_SCALE", "NEODSE_WAITING_LOGO_SCALE"));
-    screen->animation_enabled = neodse_env_visibility(
-        neodse_env_setting_name("NEODSE_UI_STATUS_ANIMATION", "NEODSE_UI_LOGO_ANIMATION"), TRUE);
+    screen->artwork_scale = 1.0;
+    screen->animation_enabled = TRUE;
     state->waiting_view = gtk_overlay_new();
     gtk_widget_add_css_class(state->waiting_view, "waiting-screen");
     /* A zero-minimum-size base keeps the overlay from resizing the fullscreen window. */
@@ -557,12 +572,13 @@ void create_waiting_screen(void)
         "notify::gtk-enable-animations", G_CALLBACK(activity_preference_changed), screen->activity,
         0);
 
-    screen->details = append_diagnostic(screen->content, "NEODSE_UI_STATUS_MESSAGE", 2);
+    screen->details = append_diagnostic(screen->content, 2);
     if (screen->details != NULL)
     {
         gtk_widget_set_visible(screen->details, FALSE);
     }
-    screen->device_info = append_diagnostic(screen->content, "NEODSE_UI_DEVICE_INFO", 1);
+    screen->device_info = append_diagnostic(screen->content, 1);
+    gtk_widget_set_visible(screen->device_info, FALSE);
 
     install_overlay_css(".waiting-screen { background-color: #0b1019; }"
                         " .waiting-title { color: #f1f5fa; font-size: 54px; font-weight: 700; }"

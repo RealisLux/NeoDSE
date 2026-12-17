@@ -62,7 +62,12 @@ func (s *Server) handleHello(agentID, connectionID string, payload, channelKey, 
 		return errors.New("agent enrollment changed")
 	}
 	session := &agentSession{tenantID: tenant, id: sessionID, connectionID: connectionID, credential: fingerprint, done: make(chan struct{}), keys: keys}
-	welcome := protocol.Welcome{Protocol: protocol.Version, AgentID: agentID, ClientNonce: hello.ClientNonce, ServerNonce: serverNonce, SessionID: sessionID, Timestamp: time.Now().UTC().Format(time.RFC3339Nano)}
+	cfg, err := s.store.Settings(ctx, tenant, agentID)
+	if err != nil {
+		return fmt.Errorf("load display settings: %w", err)
+	}
+	session.settingsSent = cfg.Revision
+	welcome := protocol.Welcome{Settings: &cfg.Snapshot, Protocol: protocol.Version, AgentID: agentID, ClientNonce: hello.ClientNonce, ServerNonce: serverNonce, SessionID: sessionID, Timestamp: time.Now().UTC().Format(time.RFC3339Nano)}
 	welcome.Signature, err = protocol.SignWelcome(welcome, handshakeKey)
 	if err != nil {
 		return fmt.Errorf("sign welcome message: %w", err)
@@ -77,6 +82,8 @@ func (s *Server) handleHello(agentID, connectionID string, payload, channelKey, 
 	}
 	s.sessions[agentID] = session
 	s.mu.Unlock()
+	// Catch edits committed while the welcome was being sent.
+	s.queueSettings(tenant, agentID)
 	if err := s.sendDesiredState(agentID); err != nil {
 		s.clearSession(agentID, session)
 		return fmt.Errorf("reconcile authoritative state: %w", err)

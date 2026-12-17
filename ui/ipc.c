@@ -30,6 +30,7 @@ typedef enum
     UPDATE_PROXY_AUTH,
     UPDATE_STATUS,
     UPDATE_PAIRING,
+    UPDATE_SETTINGS,
     UPDATE_BANNER,
     UPDATE_BORDER,
     UPDATE_RELOAD,
@@ -47,6 +48,7 @@ static const struct
     [UPDATE_PLAYLIST] = { "playlist", { "urls", "interval", "start_at" } },
     [UPDATE_PROXY_CONFIG] = { "proxy_config", { "url" } },
     [UPDATE_PROXY_AUTH] = { "proxy_auth", { "agent_id", "token" } },
+    [UPDATE_SETTINGS] = { .name = "settings" },
     [UPDATE_PAIRING] = { "pairing", { "code", "hostname", "version", "expires_at" } },
     [UPDATE_STATUS]
     = { "status", { "agent_name", "friendly_name", "agent_ip", "stage", "severity", "message" } },
@@ -62,6 +64,7 @@ typedef struct
     /* All parsed strings below borrow from this tree or use literal defaults. */
     JsonNode* root;
     UpdateKind update;
+    DisplayAppearance settings;
     const char* urls[MAX_VIEWS];
     int count;
     int interval;
@@ -145,6 +148,9 @@ static void apply_message_now(Message* m)
         break;
     case UPDATE_PROXY_AUTH:
         webview_set_proxy_auth(m->agent_id, m->token);
+        break;
+    case UPDATE_SETTINGS:
+        webview_apply_settings(&m->settings);
         break;
     case UPDATE_PAIRING:
         webview_show_pairing(m->text, m->agent_name, m->version, m->pairing_expiry);
@@ -370,8 +376,64 @@ static gboolean read_playback(JsonObject* obj, Message* m)
     return TRUE;
 }
 
+static gboolean read_scale(JsonObject* obj, const char* key, double* value)
+{
+    JsonNode* node = json_object_get_member(obj, key);
+    if (!node || !JSON_NODE_HOLDS_VALUE(node))
+    {
+        return FALSE;
+    }
+    GType type = json_node_get_value_type(node);
+    if (type != G_TYPE_DOUBLE && type != G_TYPE_INT64)
+    {
+        return FALSE;
+    }
+    *value = json_node_get_double(node);
+    return *value >= 0.5 && *value <= 3.0;
+}
+
+static gboolean read_toggle(JsonObject* obj, const char* key, gboolean* value)
+{
+    JsonNode* node = json_object_get_member(obj, key);
+    if (!node || !JSON_NODE_HOLDS_VALUE(node) || json_node_get_value_type(node) != G_TYPE_BOOLEAN)
+    {
+        return FALSE;
+    }
+    *value = json_node_get_boolean(node);
+    return TRUE;
+}
+
+/* All fields are required. Validate the complete snapshot before GTK sees it. */
+static gboolean read_settings(JsonObject* obj, DisplayAppearance* v)
+{
+    gint64 grace = integer_member(obj, "disconnect_grace_seconds", -1);
+    gint64 width = integer_member(obj, "border_width", -1);
+    if (json_object_get_size(obj) != 18 || grace < 0 || grace > 3600 || width < 1 || width > 64)
+    {
+        return FALSE;
+    }
+    v->disconnect_grace_seconds = (int)grace;
+    v->border_width = (int)width;
+    return read_scale(obj, "artwork_scale", &v->artwork_scale)
+        && read_scale(obj, "logo_scale", &v->logo_scale)
+        && read_scale(obj, "name_scale", &v->name_scale)
+        && read_scale(obj, "clock_scale", &v->clock_scale)
+        && read_scale(obj, "banner_scale", &v->banner_scale) && read_scale(obj, "zoom", &v->zoom)
+        && read_toggle(obj, "border_flash", &v->border_flash)
+        && read_toggle(obj, "animation", &v->animation) && read_toggle(obj, "logo", &v->logo)
+        && read_toggle(obj, "alert_symbol", &v->alert_symbol)
+        && read_toggle(obj, "show_name", &v->show_name) && read_toggle(obj, "clock", &v->clock)
+        && read_toggle(obj, "device_info", &v->device_info)
+        && read_toggle(obj, "status_message", &v->status_message)
+        && read_toggle(obj, "status_overlays", &v->status_overlays);
+}
+
 static gboolean read_arguments(JsonObject* obj, Message* m)
 {
+    if (m->update == UPDATE_SETTINGS)
+    {
+        return read_settings(obj, &m->settings);
+    }
     JsonObjectIter iter;
     const char* member;
     json_object_iter_init(&iter, obj);
@@ -384,6 +446,8 @@ static gboolean read_arguments(JsonObject* obj, Message* m)
     }
     switch (m->update)
     {
+    case UPDATE_SETTINGS:
+        return FALSE;
     case UPDATE_DEFAULT:
     case UPDATE_RELOAD:
     case UPDATE_RESTART:

@@ -151,6 +151,151 @@ paths:
         '404': { $ref: '#/components/responses/NotFound' }
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
         '409': { description: Conflicting tenant or account state }
+  /api/v1/tenants/{tenantId}/display-settings:
+    parameters:
+      - $ref: '#/components/parameters/TenantID'
+    get:
+      tags: [Tenants]
+      summary: Read tenant defaults
+      description: Requires a global administrator. Changes are stored immediately and reconciled on the current or next connection.
+      responses:
+        '200':
+          description: Read tenant defaults
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DisplaySettings' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+    put:
+      tags: [Tenants]
+      summary: Replace tenant defaults
+      description: Requires a global administrator. Changes are stored immediately and reconciled on the current or next connection.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/DisplaySettingsInput' }
+      responses:
+        '200':
+          description: Replace tenant defaults
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DisplaySettings' }
+        '400': { description: Invalid settings or sound }
+        '409': { description: Stale edit, assigned sound, duplicate upload or full library }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /api/v1/tenants/{tenantId}/agents/{agentId}/settings:
+    parameters:
+      - $ref: '#/components/parameters/TenantID'
+      - $ref: '#/components/parameters/AgentID'
+    get:
+      tags: [Tenants]
+      summary: Read effective settings and current session status
+      description: Requires a global administrator. Changes are stored immediately and reconciled on the current or next connection.
+      responses:
+        '200':
+          description: Read effective settings and current session status
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DisplaySettings' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+    put:
+      tags: [Tenants]
+      summary: Replace display overrides and optionally rename a display
+      description: Requires a global administrator. Changes are stored immediately and reconciled on the current or next connection.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/DisplaySettingsInput' }
+      responses:
+        '200':
+          description: Replace display overrides and optionally rename a display
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DisplaySettings' }
+        '400': { description: Invalid settings or sound }
+        '409': { description: Stale edit, assigned sound, duplicate upload or full library }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /api/v1/tenants/{tenantId}/sounds:
+    parameters:
+      - $ref: '#/components/parameters/TenantID'
+    get:
+      tags: [Tenants]
+      summary: List custom sounds in this tenant
+      description: Requires a global administrator. Changes are stored immediately and reconciled on the current or next connection.
+      responses:
+        '200':
+          description: List custom sounds in this tenant
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SoundList' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+    post:
+      tags: [Tenants]
+      summary: Upload a PCM WAV sound
+      description: Requires a global administrator. Changes are stored immediately and reconciled on the current or next connection.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SoundInput' }
+      responses:
+        '201':
+          description: Upload a PCM WAV sound
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SoundItem' }
+        '400': { description: Invalid settings or sound }
+        '409': { description: Stale edit, assigned sound, duplicate upload or full library }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /api/v1/tenants/{tenantId}/sounds/{soundId}:
+    parameters:
+      - $ref: '#/components/parameters/TenantID'
+      - { in: path, name: soundId, required: true, schema: { type: string, pattern: '^[0-9a-f]{64}$' } }
+    get:
+      tags: [Tenants]
+      summary: Preview a custom sound
+      description: Requires a global administrator. Changes are stored immediately and reconciled on the current or next connection.
+      responses:
+        '200':
+          description: Preview a custom sound
+          content:
+            audio/wav:
+              schema: { type: string, format: binary }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+    delete:
+      tags: [Tenants]
+      summary: Delete an unassigned sound
+      description: Requires a global administrator. Changes are stored immediately and reconciled on the current or next connection.
+      responses:
+        '204':
+          description: Delete an unassigned sound
+        '409': { description: Stale edit, assigned sound, duplicate upload or full library }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
   /api/v1/tenants/{tenantId}/pairings/preview:
     parameters:
       - $ref: '#/components/parameters/TenantID'
@@ -517,7 +662,7 @@ paths:
       tags: [Agent]
       summary: Play a notification sound
       description: >-
-        Plays the local audio file configured for the `info`, `warning` or `critical` profile on
+        Plays the sound assigned to the `info`, `warning` or `critical` profile on
         the selected agent. Requires `alert_operator` and an online, authenticated agent
         within the selected tenant. Playback uses the agent's configured host audio output.
       parameters:
@@ -525,7 +670,7 @@ paths:
         - name: profile
           in: path
           required: true
-          schema: { type: string, enum: [info, warning, critical], description: Selects a local audio file configured on the agent }
+          schema: { type: string, enum: [info, warning, critical], description: Selects the sound assigned to this profile }
       responses: { '202': { $ref: '#/components/responses/QueuedEvent' }, '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '404': { $ref: '#/components/responses/NotFound' }, '409': { $ref: '#/components/responses/AgentOffline' }, '503': { $ref: '#/components/responses/ServiceUnavailable' } }
   /api/v1/tenants/{tenantId}/agents/{agentId}/serial:
     parameters: [ { $ref: '#/components/parameters/TenantID' } ]
@@ -571,7 +716,8 @@ paths:
         warning orange, critical red). Requires alert_operator and an online, authenticated
         agent within the selected tenant. A new border replaces the previous color and timer.
         Like banners, the border is hidden on the waiting screen unless
-        NEODSE_UI_WAITING_OVERLAYS=show; its timer continues while hidden. Width is configured by NEODSE_BORDER_WIDTH.
+        `status_overlays` is enabled. Its timer continues while hidden. The display settings
+        control `border_width`, `border_flash` and the synchronized `alert_symbol`.
         It expires automatically and is cleared by a UI restart. Offline broadcast targets
         are rejected in the event outcomes.
       parameters: [ { $ref: '#/components/parameters/AgentID' } ]
@@ -679,14 +825,14 @@ paths:
       tags: [Agent broadcast]
       summary: Play a notification sound on all agents in the tenant
       description: >-
-        Plays each agent's local audio file for the selected notification profile across agents
+        Plays the selected notification profile using each display's sound assignment
         in the selected tenant. Requires `alert_operator`. Offline targets are rejected in
         the event outcomes.
       parameters:
         - name: profile
           in: path
           required: true
-          schema: { type: string, enum: [info, warning, critical], description: Selects a local audio file configured on the agent }
+          schema: { type: string, enum: [info, warning, critical], description: Selects the sound assigned to this profile }
       responses: { '202': { $ref: '#/components/responses/QueuedEvent' }, '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '404': { $ref: '#/components/responses/NotFound' }, '503': { $ref: '#/components/responses/ServiceUnavailable' } }
   /api/v1/tenants/{tenantId}/agents/broadcast/serial:
     parameters: [ { $ref: '#/components/parameters/TenantID' } ]
@@ -728,7 +874,8 @@ paths:
         warning orange, critical red). Requires alert_operator and an online, authenticated
         agent within the selected tenant. A new border replaces the previous color and timer.
         Like banners, the border is hidden on the waiting screen unless
-        NEODSE_UI_WAITING_OVERLAYS=show; its timer continues while hidden. Width is configured by NEODSE_BORDER_WIDTH.
+        `status_overlays` is enabled. Its timer continues while hidden. The display settings
+        control `border_width`, `border_flash` and the synchronized `alert_symbol`.
         It expires automatically and is cleared by a UI restart. Offline broadcast targets
         are rejected in the event outcomes.
       requestBody:
@@ -954,6 +1101,79 @@ components:
     UnsupportedMediaType: { description: Request body must use application/json, content: { application/json: { schema: { $ref: '#/components/schemas/APIError' } } } }
     RequestTooLarge: { description: Request body exceeds the 1 MiB limit, content: { application/json: { schema: { $ref: '#/components/schemas/APIError' } } } }
   schemas:
+    DisplayValues:
+      type: object
+      additionalProperties: false
+      properties:
+        disconnect_grace_seconds: { type: integer, minimum: 0, maximum: 3600 }
+        border_width: { type: integer, minimum: 1, maximum: 64 }
+        log_level: { type: string, enum: [info, verbose, debug] }
+        cec_adapter: { type: string, pattern: '^cec[0-9]{1,3}$' }
+        serial_port: { type: string, pattern: '^tty(USB|ACM|S|AMA)[0-9]{1,3}$' }
+        baudrate: { type: integer, minimum: 1, maximum: 115200 }
+        response_timeout_ms: { type: integer, minimum: 100, maximum: 60000 }
+        artwork_scale: { type: number, minimum: 0.5, maximum: 3 }
+        logo_scale: { type: number, minimum: 0.5, maximum: 3 }
+        name_scale: { type: number, minimum: 0.5, maximum: 3 }
+        clock_scale: { type: number, minimum: 0.5, maximum: 3 }
+        banner_scale: { type: number, minimum: 0.5, maximum: 3 }
+        zoom: { type: number, minimum: 0.5, maximum: 3 }
+        serial_enabled: { type: boolean }
+        cec_enabled: { type: boolean }
+        clock: { type: boolean }
+        show_name: { type: boolean }
+        animation: { type: boolean }
+        alert_symbol: { type: boolean }
+        logo: { type: boolean }
+        status_overlays: { type: boolean }
+        status_message: { type: boolean }
+        device_info: { type: boolean }
+        border_flash: { type: boolean }
+        sound_info: { type: string, pattern: '^(info|warning|critical|[0-9a-f]{64})$' }
+        sound_warning: { type: string, pattern: '^(info|warning|critical|[0-9a-f]{64})$' }
+        sound_critical: { type: string, pattern: '^(info|warning|critical|[0-9a-f]{64})$' }
+    DisplaySettingsInput:
+      type: object
+      required: [version, overrides]
+      description: Send the version from GET. Omitted override fields inherit from the parent. An empty object resets all overrides. Friendly name is display-only.
+      properties:
+        version: { type: string }
+        overrides: { $ref: '#/components/schemas/DisplayValues' }
+        friendly_name: { type: string, maxLength: 32 }
+    DisplaySettings:
+      allOf:
+        - $ref: '#/components/schemas/DisplaySettingsInput'
+        - type: object
+          properties:
+            schema: { type: integer }
+            revision: { type: string }
+            inherited: { $ref: '#/components/schemas/DisplayValues' }
+            values: { $ref: '#/components/schemas/DisplayValues' }
+            sizes: { type: object, additionalProperties: { type: integer } }
+            status:
+              type: object
+              description: Omitted while offline. Compare applied to the effective revision.
+              properties:
+                revision: { type: string }
+                applied: { type: string }
+                issue: { type: string }
+                devices: { type: array, items: { type: string } }
+    SoundInput:
+      type: object
+      required: [name, wav]
+      description: Base64-encoded mono PCM WAV at 44100 Hz, 16 bits, up to five seconds. Limit of 64 clips per tenant.
+      properties:
+        name: { type: string, maxLength: 96 }
+        wav: { type: string, format: byte }
+    SoundItem:
+      type: object
+      properties:
+        id: { type: string, description: SHA-256 digest for a sound in this tenant }
+        name: { type: string }
+        bytes: { type: integer }
+    SoundList:
+      type: array
+      items: { $ref: '#/components/schemas/SoundItem' }
     PairingCode:
       type: string
       description: Single-use eight-character display code. Case insensitive with an optional middle hyphen. Expires after five minutes.

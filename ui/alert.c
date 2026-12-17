@@ -125,10 +125,6 @@ static gboolean position_symbol(
 
 void create_alert_symbol(GtkOverlay* overlay)
 {
-    if (!neodse_env_visibility("NEODSE_UI_ALERT_SYMBOL", TRUE))
-    {
-        return;
-    }
     RendererState* state = renderer_state();
     GtkWidget* symbol = gtk_drawing_area_new();
     state->alert_symbol = symbol;

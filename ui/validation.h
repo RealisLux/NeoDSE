@@ -19,18 +19,6 @@
 #define PLAYLIST_START_MAX ((gint64)4102444800LL)
 #define PLAYLIST_URL_MAX 8192
 
-/* Selects the legacy key only when the replacement is unset. */
-const char* neodse_env_setting_name(const char* name, const char* legacy_name);
-
-/* Reads a finite display scale from 0.5 through 3.0, defaulting to 1.0. */
-double neodse_env_scale(const char* name);
-
-/* Reads a display.env show/hide setting, keeping fallback when it is unset or invalid. */
-gboolean neodse_env_visibility(const char* name, gboolean fallback);
-
-/* Reads the playlist disconnect grace in whole seconds, defaulting to five. */
-guint neodse_env_disconnect_grace_seconds(void);
-
 /* Accepts bounded HTTP(S) content URLs without embedded credentials. */
 gboolean neodse_valid_remote_url(const char* value);
 

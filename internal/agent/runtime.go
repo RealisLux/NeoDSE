@@ -35,6 +35,12 @@ type Config = config.Agent
 
 // Agent owns all dependencies and mutable state for one display-agent instance.
 type Agent struct {
+	live           atomic.Pointer[liveSettings]
+	settingsMu     sync.Mutex
+	settingsSocket os.FileInfo
+	settingsWake   chan struct{}
+	sounds         atomic.Pointer[soundCache]
+
 	ctx                    context.Context
 	workers                sync.WaitGroup
 	config                 Config
@@ -196,14 +202,14 @@ func (a *Agent) infof(format string, values ...any) {
 
 // verbosef writes operation detail only when verbose diagnostics are enabled.
 func (a *Agent) verbosef(format string, values ...any) {
-	if a.verbose || a.debug {
+	if a.verbose || a.debug || a.operational().Agent.LogLevel == "verbose" || a.operational().Agent.LogLevel == "debug" {
 		log.Printf(format, values...)
 	}
 }
 
 // debugf writes protocol detail only when debug diagnostics are enabled.
 func (a *Agent) debugf(format string, values ...any) {
-	if a.debug {
+	if a.debug || a.operational().Agent.LogLevel == "debug" {
 		log.Printf(format, values...)
 	}
 }

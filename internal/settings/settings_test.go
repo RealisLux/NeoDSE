@@ -1,0 +1,63 @@
+// File purpose: Checks typed inheritance, device selection and the integrity of sound assignments.
+// Copyright (c) 2026 RealisLux
+// SPDX-License-Identifier: MIT
+// Project: https://github.com/RealisLux/NeoDSE
+
+package settings
+
+import (
+	"encoding/json"
+	"testing"
+)
+
+func TestOverrides(t *testing.T) {
+	defaults := Defaults()
+	v, err := Merge(defaults, Overrides{"clock": json.RawMessage("false"), "disconnect_grace_seconds": json.RawMessage("0")})
+	if err != nil || v.Clock || v.Grace != 0 || v.Width != defaults.Width {
+		t.Fatal("explicit overrides lost", err)
+	}
+	for _, p := range []Overrides{
+		nil,
+		{"Clock": json.RawMessage("true")},
+		{"zoom": json.RawMessage("null")},
+		{"zoom": json.RawMessage("3.01")},
+		{"sound_critical": json.RawMessage(`"/tmp/sound.wav"`)},
+		{"serial_port": json.RawMessage(`"../ttyUSB0"`)},
+		{"response_timeout_ms": json.RawMessage("99")},
+	} {
+		if _, err := Merge(defaults, p); err == nil {
+			t.Fatalf("invalid patch accepted: %v", p)
+		}
+	}
+	if !ValidDevice("ttyACM12") || !ValidDevice("cec0") || ValidDevice("tty") || ValidDevice("/dev/ttyS1") {
+		t.Fatal("unexpected hardware allowlist")
+	}
+}
+
+func TestSnapshotBindsAssignedSounds(t *testing.T) {
+	clip := Digest([]byte("bell"))
+	s := Snapshot{Schema: 1, Name: "Lobby", Values: Defaults()}
+	s.Values.Info, s.Values.Warning = clip, clip
+	for _, sizes := range []map[string]int{
+		nil,
+		{clip: 0},
+		{clip: MaxWAV + 1},
+		{clip: 100, Digest([]byte("unused")): 200},
+		{clip: 100, "info": 10},
+	} {
+		s.Sizes = sizes
+		s.Revision = s.Fingerprint()
+		if s.Valid() {
+			t.Fatalf("invalid assignment accepted: %v", sizes)
+		}
+	}
+	s.Sizes = map[string]int{clip: MaxWAV}
+	s.Revision = s.Fingerprint()
+	if !s.Valid() {
+		t.Fatal("one clip should be usable across severities")
+	}
+	s.Sizes[clip]--
+	if s.Valid() {
+		t.Fatal("changed size accepted under old revision")
+	}
+}

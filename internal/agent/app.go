@@ -89,7 +89,8 @@ func Run(ctx context.Context, args []string, buildVersion string) error {
 	if !a.awaitEnrollment(ctx) {
 		return nil
 	}
-	a.initializeCEC()
+	a.settingsWake = make(chan struct{}, 1)
+	a.workers.Go(func() { a.soundWorker(ctx) })
 	a.startVNCAuthSupervisor(ctx)
 	if err := a.startProxyRelay(ctx); err != nil {
 		return err
@@ -298,6 +299,12 @@ func (a *Agent) handleTransportFrame(frame protocol.Frame, hello protocol.Hello,
 	switch frame.Type {
 	case "welcome":
 		return a.acceptWelcome(frame.Payload, hello, handshakeKey)
+	case "settings":
+		var update protocol.Settings
+		if err := protocol.Decode(frame.Payload, &update); err != nil {
+			return err
+		}
+		return a.handleSettings(update)
 	case "desired_state":
 		var state protocol.DesiredState
 		if err := protocol.Decode(frame.Payload, &state); err != nil {
@@ -341,9 +348,13 @@ func (a *Agent) acceptWelcome(payload []byte, hello protocol.Hello, handshakeKey
 	if err != nil || !replay.Fresh(welcomeTime, time.Now().UTC(), commandReplayWindow) {
 		return errors.New("welcome timestamp is outside the accepted window")
 	}
+	if welcome.Settings == nil || !welcome.Settings.Valid() {
+		return errors.New("missing or invalid initial display settings")
+	}
 	if err := a.installSession(welcome.SessionID, welcome.ClientNonce, welcome.ServerNonce); err != nil {
 		return fmt.Errorf("install transport session: %w", err)
 	}
+	a.applySettings(*welcome.Settings)
 	// Install the new proxy credential even when reconciliation retains the playlist.
 	// A missing renderer is retried through normal desired-state reconciliation.
 	if err := a.sendProxyAuthToUI(); err != nil {

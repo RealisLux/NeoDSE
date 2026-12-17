@@ -8,82 +8,6 @@
 
 #include "../validation.h"
 
-/* test_scales rejects NaN, infinity, invalid text, and out-of-range GTK dimensions. */
-static void test_scales(void)
-{
-    const char* name = "NEODSE_TEST_SCALE";
-    const char* invalid[]
-        = { "", "nan", "NaN", "nan(1)", "inf", "-inf", "1e999", "0.49", "3.01", "1px", "1.0 " };
-    g_unsetenv(name);
-    g_assert_cmpfloat(neodse_env_scale(name), ==, 1.0);
-    for (size_t i = 0; i < G_N_ELEMENTS(invalid); i++)
-    {
-        g_setenv(name, invalid[i], TRUE);
-        g_assert_cmpfloat(neodse_env_scale(name), ==, 1.0);
-    }
-    g_setenv(name, "0.5", TRUE);
-    g_assert_cmpfloat(neodse_env_scale(name), ==, 0.5);
-    g_setenv(name, "2.5", TRUE);
-    g_assert_cmpfloat(neodse_env_scale(name), ==, 2.5);
-    g_setenv(name, "3.0", TRUE);
-    g_assert_cmpfloat(neodse_env_scale(name), ==, 3.0);
-    g_unsetenv(name);
-}
-
-/* test_environment_settings keeps defaults for unset and invalid display.env values. */
-static void test_environment_settings(void)
-{
-    const char* name = "NEODSE_TEST_SETTING";
-
-    g_unsetenv(name);
-    g_assert_true(neodse_env_visibility(name, TRUE));
-    g_assert_false(neodse_env_visibility(name, FALSE));
-    g_setenv(name, "", TRUE);
-    g_assert_false(neodse_env_visibility(name, FALSE));
-    g_setenv(name, "show", TRUE);
-    g_assert_true(neodse_env_visibility(name, FALSE));
-    g_setenv(name, "hide", TRUE);
-    g_assert_false(neodse_env_visibility(name, TRUE));
-    g_setenv(name, "Show", TRUE);
-    g_assert_true(neodse_env_visibility(name, TRUE));
-    g_assert_false(neodse_env_visibility(name, FALSE));
-    g_unsetenv(name);
-}
-
-/* An upgraded conffile keeps its custom value until the replacement key is set. */
-static void test_environment_setting_alias(void)
-{
-    const char* current = "NEODSE_UI_STATUS_ARTWORK_SCALE";
-    const char* legacy = "NEODSE_WAITING_LOGO_SCALE";
-    g_unsetenv(current);
-    g_setenv(legacy, "2.5", TRUE);
-    g_assert_cmpfloat(neodse_env_scale(neodse_env_setting_name(current, legacy)), ==, 2.5);
-    g_setenv(current, "1.5", TRUE);
-    g_assert_cmpfloat(neodse_env_scale(neodse_env_setting_name(current, legacy)), ==, 1.5);
-    g_setenv(current, "", TRUE);
-    g_assert_cmpfloat(neodse_env_scale(neodse_env_setting_name(current, legacy)), ==, 1.0);
-    g_unsetenv(current);
-    g_unsetenv(legacy);
-}
-
-static void test_disconnect_grace(void)
-{
-    const char* name = "NEODSE_UI_DISCONNECT_GRACE_SECONDS";
-    const char* invalid[] = { "", "-1", "+1", "1.5", "1s", " 1", "3601", "18446744073709551616" };
-    g_unsetenv(name);
-    g_assert_cmpuint(neodse_env_disconnect_grace_seconds(), ==, 5);
-    for (size_t i = 0; i < G_N_ELEMENTS(invalid); i++)
-    {
-        g_setenv(name, invalid[i], TRUE);
-        g_assert_cmpuint(neodse_env_disconnect_grace_seconds(), ==, 5);
-    }
-    g_setenv(name, "0", TRUE);
-    g_assert_cmpuint(neodse_env_disconnect_grace_seconds(), ==, 0);
-    g_setenv(name, "3600", TRUE);
-    g_assert_cmpuint(neodse_env_disconnect_grace_seconds(), ==, 3600);
-    g_unsetenv(name);
-}
-
 /* test_remote_urls distinguishes safe remote content from local or credentialed URLs. */
 static void test_remote_urls(void)
 {
@@ -191,10 +115,6 @@ static void test_transport_failure_stage(void)
 int main(int argc, char** argv)
 {
     g_test_init(&argc, &argv, NULL);
-    g_test_add_func("/validation/scales", test_scales);
-    g_test_add_func("/validation/environment-settings", test_environment_settings);
-    g_test_add_func("/validation/environment-setting-alias", test_environment_setting_alias);
-    g_test_add_func("/validation/disconnect-grace", test_disconnect_grace);
     g_test_add_func("/validation/remote-urls", test_remote_urls);
     g_test_add_func("/validation/socket-paths", test_socket_paths);
     g_test_add_func("/validation/proxy-credentials", test_proxy_credentials);

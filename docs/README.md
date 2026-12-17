@@ -48,8 +48,9 @@ or [restricted LAN access](CONFIGURATION.md#lan-api-access).
 
 | Setting | Where to change it |
 | --- | --- |
-| Scale, orientation, banners and overlays | On the display in [`/etc/neodse/display.env`](CONFIGURATION.md#display-configuration-file). See [Weston output settings](CONFIGURATION.md#weston-drm-and-vnc-outputs) and [UI appearance settings](CONFIGURATION.md#ui-appearance-settings) for accepted values. |
-| Speakers, HDMI-CEC and serial devices | On the display in [the agent configuration](CONFIGURATION.md#sound-and-peripherals). |
+| Compositor scale and orientation | Edit the display's [Weston output settings](CONFIGURATION.md#weston-drm-and-vnc-outputs). |
+| Banners, overlays and web content zoom | In **Administration → Display settings**, edit the [UI appearance settings](CONFIGURATION.md#ui-appearance-settings). |
+| Alert sounds, HDMI-CEC and serial devices | In the dashboard, configure [sound and peripherals](CONFIGURATION.md#sound-and-peripherals) for the tenant or individual display. |
 | Which web resources a playlist can load | On the controller. Configure [proxy destination networks](CONFIGURATION.md#proxy) and include [supporting origins](CONFIGURATION.md#content-compatibility) when publishing the playlist. |
 | Operator access from a management LAN | On the controller. Set the [API listener and TLS certificate](CONFIGURATION.md#lan-api-access) and apply [source-restricted firewall rules](FIREWALL.md#lan-api-access). |
 

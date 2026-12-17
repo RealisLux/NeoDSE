@@ -23,14 +23,23 @@ static void draw_status_logo(
     cairo_mask_surface(cr, mask, 0, 0);
 }
 
-void create_status_logo(GtkOverlay* overlay)
+void resize_status_logo(double scale)
 {
-    gboolean show = neodse_env_visibility("NEODSE_UI_STATUS_LOGO", TRUE);
-    double scale = neodse_env_scale("NEODSE_STATUS_LOGO_SCALE");
-    if (!show)
+    GtkWidget* logo = renderer_state()->status_logo;
+    if (logo == NULL)
     {
         return;
     }
+    int margin = (int)(24.0 * scale + 0.5);
+    gtk_drawing_area_set_content_width(
+        GTK_DRAWING_AREA(logo), (int)(STATUS_LOGO_HEIGHT * STATUS_LOGO_ASPECT * scale + 0.5));
+    gtk_drawing_area_set_content_height(
+        GTK_DRAWING_AREA(logo), (int)(STATUS_LOGO_HEIGHT * scale + 0.5));
+    gtk_widget_set_margin_end(logo, margin);
+    gtk_widget_set_margin_bottom(logo, margin);
+}
+void create_status_logo(GtkOverlay* overlay)
+{
     const char* path = NEODSE_ASSET_DIR "/logo-status-mask.png";
     cairo_surface_t* mask = cairo_image_surface_create_from_png(path);
     cairo_status_t status = cairo_surface_status(mask);
@@ -47,13 +56,7 @@ void create_status_logo(GtkOverlay* overlay)
     gtk_widget_set_can_target(logo, FALSE);
     gtk_widget_set_halign(logo, GTK_ALIGN_END);
     gtk_widget_set_valign(logo, GTK_ALIGN_END);
-    int margin = (int)(24.0 * scale + 0.5);
-    gtk_drawing_area_set_content_width(
-        GTK_DRAWING_AREA(logo), (int)(STATUS_LOGO_HEIGHT * STATUS_LOGO_ASPECT * scale + 0.5));
-    gtk_drawing_area_set_content_height(
-        GTK_DRAWING_AREA(logo), (int)(STATUS_LOGO_HEIGHT * scale + 0.5));
-    gtk_widget_set_margin_end(logo, margin);
-    gtk_widget_set_margin_bottom(logo, margin);
+    resize_status_logo(1.0);
     gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(logo), draw_status_logo, state, NULL);
     gtk_overlay_add_overlay(overlay, logo);
 }
@@ -83,7 +86,7 @@ void update_status_logo(void)
         return;
     }
     GtkWidget* screen = gtk_stack_get_visible_child(GTK_STACK(state->stack));
-    gtk_widget_set_visible(state->status_logo, screen != NULL);
+    gtk_widget_set_visible(state->status_logo, !state->hide_logo && screen != NULL);
     if (screen != NULL)
     {
         GdkRGBA color;

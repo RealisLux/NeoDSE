@@ -6,6 +6,7 @@
 (() => {
   const originalFetch = window.fetch;
   const requests = [];
+  let lastSettingsEdit;
   const serialBodies = [];
   const holds = new Map();
   let degraded = false;
@@ -59,6 +60,16 @@
     if (path === "/api/v1/service-accounts")
       return options.method === "POST" ? json({ token: "secret-once" }, 201) :
         json([{ id: "operator", name: "Operator" }, { id: "account-admin", name: "Admin", is_administrator: true }]);
+    if (path === "/api/v1/tenants/demo/sounds")
+      return json([{ id: "bell", name: "Lobby bell", bytes: 4096 }]);
+    if (path === "/api/v1/tenants/demo/display-settings" || path === "/api/v1/tenants/demo/agents/alpha/settings") {
+      const display = path.endsWith("/alpha/settings");
+      const inherited = { clock: true, border_width: 6, zoom: 1, log_level: "info", sound_info: "info" };
+      if (options.method === "PUT") lastSettingsEdit = JSON.parse(options.body);
+      const overrides = display && lastSettingsEdit ? lastSettingsEdit.overrides : {};
+      return json({ version: "etag", revision: "current", inherited, overrides, values: { ...inherited, ...overrides },
+        friendly_name: display ? "Left lobby" : "", status: display ? { applied: "current" } : null });
+    }
     if (path === "/api/v1/tenants/demo/pairings/preview")
       return json({ request_id: "reviewed", hostname: "hall-pi", version: "v1.2", expires_at: Date.now()/1000 + 300 });
     if (path === "/api/v1/tenants/demo/pairings/approve") {
@@ -270,6 +281,32 @@
         roles[1].click();
         document.querySelector(".admin-row").requestSubmit();
         await until(() => requests.includes("PUT /api/v1/tenants/demo/members/operator"), "save tenant roles");
+      });
+      await test("settings inherit, override and reset without changing playlist scope", async () => {
+        await login();
+        document.querySelector('[data-view="settings"]').click();
+        await until(() => $("setting-clock"), "tenant default form");
+        const target = document.querySelector('[aria-label="Settings for"]');
+        target.value = "alpha";
+        target.dispatchEvent(new Event("change"));
+        await until(() => $("administration").textContent.includes("Settings applied"), "applied display settings");
+        const clock = $("setting-clock");
+        assert(clock.disabled && clock.value === "true", "missing inherited value");
+        clock.closest(".setting-line").querySelector("input").click();
+        clock.value = "false";
+        const sound = $("setting-sound_info");
+        sound.closest(".setting-line").querySelector("input").click();
+        sound.value = "bell";
+        document.querySelector(".settings-form").requestSubmit();
+        await until(() => lastSettingsEdit && $("setting-clock") !== clock &&
+          !document.querySelector(".admin-panel").inert, "save overrides");
+        assert(lastSettingsEdit.version === "etag" && lastSettingsEdit.overrides.clock === false &&
+          lastSettingsEdit.overrides.sound_info === "bell" && Object.keys(lastSettingsEdit.overrides).length === 2, "sparse overrides");
+        document.querySelector(".settings-form .admin-row:last-child button:last-child").click();
+        assert($("setting-clock").disabled && $("setting-clock").value === "true", "reset to inherited value");
+        document.querySelector('[data-view="sounds"]').click();
+        await until(() => $("administration").textContent.includes("Lobby bell"), "tenant sound list");
+        assert($("administration").querySelector('input[type="file"]'), "upload control unavailable");
       });
       await test("switching tenants cancels a pending pairing review", async () => {
         await login("multi-admin");
