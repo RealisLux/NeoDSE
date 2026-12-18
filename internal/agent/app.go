@@ -1,4 +1,4 @@
-// File purpose: Wires the stateless display agent lifecycle and authenticated transport session.
+// File purpose: Wires the display agent lifecycle and authenticated transport session.
 // Copyright (c) 2026 RealisLux
 // SPDX-License-Identifier: MIT
 // Project: https://github.com/RealisLux/NeoDSE
@@ -14,6 +14,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"net/http"
 	"net/url"
 	"os"
 	"strings"
@@ -87,13 +88,23 @@ func Run(ctx context.Context, args []string, buildVersion string) error {
 		a.workers.Wait()
 		a.closeCEC()
 	}()
-	if !a.awaitEnrollment(ctx) {
-		return nil
-	}
 	// The packaged service owns a dedicated volatile directory. Standalone
 	// agents without systemd must never request a host service restart.
 	if os.Getenv("RUNTIME_DIRECTORY") == "/run/neodse-output" {
 		a.outputDir = "/run/neodse-output"
+	}
+	if os.Getenv("STATE_DIRECTORY") == agentStateDir {
+		a.restoreCache(agentStateDir)
+	}
+	// Release Weston as soon as local configuration is ready, even offline.
+	if err := notifyLocalReady(os.Getenv("NOTIFY_SOCKET")); err != nil {
+		return err
+	}
+	if err := a.awaitEnrollment(ctx); err != nil {
+		if ctx.Err() != nil {
+			return nil
+		}
+		return err
 	}
 	a.settingsWake = make(chan struct{}, 1)
 	a.workers.Go(func() { a.soundWorker(ctx) })
@@ -108,6 +119,14 @@ func Run(ctx context.Context, args []string, buildVersion string) error {
 		started := time.Now()
 		progress := a.sessionProgress.Load()
 		if err := a.runSession(ctx); err != nil && ctx.Err() == nil {
+			if err == errEnrollmentChanged {
+				if a.discardSettings() {
+					return exitRestartWeston
+				}
+				// The packaged agent restarts into enrollment. Drop previous content too.
+				_ = a.sendUICommand(uiCommandRequest{Command: "restart"})
+				return nil
+			}
 			if err == exitReboot || err == exitPowerOff || err == exitRestartWeston {
 				return err
 			}
@@ -273,6 +292,9 @@ func (a *Agent) openTransportConnection(ctx context.Context) (*agentConnection, 
 	opts := &websocket.DialOptions{HTTPClient: a.client}
 	ws, response, err := websocket.Dial(ctx, u.String(), opts)
 	if err != nil {
+		if a.cache != nil && response != nil && response.StatusCode == http.StatusForbidden && a.enrollmentChanged(ctx) {
+			return nil, nil, errEnrollmentChanged
+		}
 		return nil, nil, err
 	}
 	a.channelKey, err = device.ChannelKey(response.TLS)
@@ -397,6 +419,7 @@ func (a *Agent) acceptWelcome(payload []byte, hello protocol.Hello, handshakeKey
 // once authenticated. An already connected session restores them here as well.
 func (a *Agent) initializeUI(ctx context.Context) {
 	for ctx.Err() == nil {
+		a.refreshSettings()
 		if _, err := os.Stat(a.config.Agent.UISocket); err == nil &&
 			a.sendUIStatus("initializing", "info", "Starting display service") == nil &&
 			a.sendProxyConfigToUI() == nil &&

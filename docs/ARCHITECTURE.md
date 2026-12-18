@@ -211,10 +211,24 @@ untouched. The agent validates updates, switches runtime settings in memory
 and sends typed appearance values to GTK. A signed heartbeat reports the latest
 revision, device availability and any pending renderer or audio work.
 
-A running agent retains settings across a controller outage and restores them
-to a replacement renderer. A cold boot without the controller shows the local
-startup screen until reconnection. Only enrollment, trust and host-specific
-configuration persist on the display. Transient alerts are never restored.
+The packaged agent writes the effective snapshot and display ID atomically
+to its private `StateDirectory`. An HMAC binds the ID and snapshot revision
+to the device key, controller origin and trust settings. The revision covers
+all settings and sound digests. The agent validates the schema, permissions,
+integrity and assigned WAV files again on startup. It skips writes for an
+unchanged revision and removes obsolete audio files.
+
+The agent signals local readiness to systemd after preparing the volatile
+Weston request, before contacting the controller. Weston waits for this
+signal when the services start together. Only the integer scale and rotation
+cross the service boundary. The agent reapplies cached appearance to GTK
+even if its socket appears during enrollment retries. Cached identity is
+for display only. Proxy, command and hardware workers still require a fresh
+enrollment response. A rejected control connection prompts an enrollment
+check before the agent discards an old assignment.
+
+The [offline cache](CONFIGURATION.md#offline-startup) excludes session
+credentials, pairing codes, content, commands and transient alerts.
 
 ## Protocol v2
 

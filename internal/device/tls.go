@@ -10,6 +10,7 @@ import (
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
+	"crypto/hkdf"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/tls"
@@ -126,6 +127,26 @@ func Trust(cfg config.AgentSettings) (*tls.Config, error) {
 		}
 	}
 	return conf, nil
+}
+
+// SettingsCacheKey binds local settings to this device, controller origin
+// and trust configuration. It is independent of all transport credentials.
+func SettingsCacheKey(cfg config.Agent) ([]byte, error) {
+	trust := []byte(cfg.Agent.PinnedCertificate)
+	if cfg.Agent.CAFile != "" {
+		ca, err := readCertificateFile(cfg.Agent.CAFile)
+		if err != nil {
+			return nil, err
+		}
+		trust = ca
+	}
+	key, err := config.ReadPrivateFile(cfg.Agent.TLSKey)
+	if err != nil {
+		return nil, err
+	}
+	defer clear(key)
+	salt := sha256.Sum256(trust)
+	return hkdf.Key(sha256.New, key, salt[:], "neodse/display-cache/v1\x00"+cfg.Transport.URL, sha256.Size)
 }
 
 func Client(cfg config.AgentSettings) (*http.Client, error) {

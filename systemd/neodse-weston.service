@@ -1,6 +1,8 @@
 [Unit]
 Description=NeoDSE Weston compositor
 After=systemd-user-sessions.service
+# Wait only for local settings, never for enrollment or a controller connection.
+After=neodse-agent.service
 Wants=neodse-ui.service
 
 [Service]

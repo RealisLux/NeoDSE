@@ -1,4 +1,4 @@
-// File purpose: Applies authenticated memory-only configuration and reconciles GTK and sound assets.
+// File purpose: Applies authenticated configuration and reconciles GTK and sound assets.
 // Copyright (c) 2026 RealisLux
 // SPDX-License-Identifier: MIT
 // Project: https://github.com/RealisLux/NeoDSE
@@ -66,6 +66,12 @@ func (a *Agent) handleSettings(m protocol.Settings) error {
 
 // applySettings publishes a previously authenticated and validated snapshot.
 func (a *Agent) applySettings(s settings.Snapshot) {
+	a.publishSettings(s, true)
+	a.refreshSettings()
+}
+
+// Only the authenticated welcome and settings handlers may update the cache.
+func (a *Agent) publishSettings(s settings.Snapshot, persist bool) {
 	v := s.Values
 	next := a.config
 	next.Agent.FriendlyName = s.Name
@@ -90,12 +96,22 @@ func (a *Agent) applySettings(s settings.Snapshot) {
 	}
 	a.live.Store(&liveSettings{cfg: next, snapshot: s})
 	a.cecMu.Unlock()
+	if persist && a.cache != nil {
+		err := a.cache.save(a.config.Agent.ID, s)
+		a.cacheFailed.Store(err != nil)
+		if err != nil {
+			a.infof("! Cannot persist display settings: %v", err)
+		}
+	}
 	a.settingsMu.Unlock()
-	a.refreshSettings()
 }
 
 // A socket replacement invalidates GTK settings independently of the playlist.
 func (a *Agent) refreshSettings() {
+	a.refreshSettingsContext(a.ctx)
+}
+
+func (a *Agent) refreshSettingsContext(ctx context.Context) {
 	a.settingsMu.Lock()
 	defer a.settingsMu.Unlock()
 	current := a.live.Load()
@@ -115,7 +131,7 @@ func (a *Agent) refreshSettings() {
 		return
 	}
 	_, factor := current.snapshot.Values.OutputScale()
-	err = a.sendUICommand(struct {
+	err = a.sendUICommandContext(ctx, struct {
 		Command string  `json:"cmd"`
 		Scale   float64 `json:"output_factor"`
 		settings.Appearance
@@ -142,6 +158,9 @@ func (a *Agent) settingsReport() *settings.Report {
 		}
 	}
 	var issues []string
+	if a.cacheFailed.Load() {
+		issues = append(issues, "Local configuration cache unavailable")
+	}
 	if issue := a.outputIssue(active.snapshot.Values); issue != "" {
 		issues = append(issues, issue)
 	}
@@ -199,6 +218,15 @@ func (a *Agent) soundWorker(ctx context.Context) {
 			}
 			if data := a.fetchSound(ctx, id, n); data != nil {
 				next.clips[id] = data
+				// Serialize disk publication with manifest changes and pruning.
+				a.settingsMu.Lock()
+				if a.cache != nil && current == a.live.Load() {
+					if err := a.cache.saveSound(id, data); err != nil {
+						a.cacheFailed.Store(true)
+						a.infof("! Cannot persist alert sound: %v", err)
+					}
+				}
+				a.settingsMu.Unlock()
 			}
 		}
 		if current == a.live.Load() {
@@ -231,7 +259,7 @@ func (a *Agent) fetchSound(ctx context.Context, id string, n int) []byte {
 		return nil
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, int64(n)+1))
-	if err != nil || len(data) != n || settings.Digest(data) != id || !settings.ValidWAV(data) {
+	if err != nil || !validClip(id, n, data) {
 		return nil
 	}
 	return data

@@ -108,7 +108,7 @@ func TestSecuritySuppressionsAreRegistered(t *testing.T) {
 	}
 }
 
-// TestClientPersistenceContract guards the source-level stateless-client boundary.
+// TestClientPersistenceContract limits client persistence to enrollment and the display settings cache.
 func TestClientPersistenceContract(t *testing.T) {
 	root := repositoryRoot(t)
 	forbidden := []string{"os.WriteFile(", "os.Create(", "os.OpenFile(", "os.Rename(", "os.Mkdir(", "os.MkdirAll(", "os.Remove(", "os.Chmod("}
@@ -118,6 +118,9 @@ func TestClientPersistenceContract(t *testing.T) {
 			return
 		}
 		for _, operation := range forbidden {
+			if filepath.Base(path) == "cache.go" && (operation == "os.Mkdir(" || operation == "os.Remove(") {
+				continue
+			}
 			// The serial boundary opens an existing tty without creating or
 			// truncating files, and rejects non-ttys before exchanging data.
 			if filepath.Base(path) == "serial_linux.go" && operation == "os.OpenFile(" {
@@ -133,6 +136,10 @@ func TestClientPersistenceContract(t *testing.T) {
 			}
 		}
 	}, ".go")
+	for _, marker := range []string{"Type=notify", "NotifyAccess=main", "StateDirectory=neodse-agent", "StateDirectoryMode=0700", "ProtectSystem=strict"} {
+		requireFileText(t, root, "systemd/neodse-agent.service", marker)
+	}
+	requireFileText(t, root, "systemd/neodse-weston.service", "After=neodse-agent.service")
 	requireFileText(t, root, "ui/browser.c", "webkit_network_session_new_ephemeral()")
 	for _, value := range []string{
 		"Environment=XDG_CACHE_HOME=/run/neodse-ui/cache",

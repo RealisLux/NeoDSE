@@ -22,6 +22,8 @@ files, unexpected ownership and excessive permissions.
 | `/etc/neodse/agent.yaml` | `root:neodse-agent` `0640` |
 | `/etc/neodse/agent.crt` | `root:root` `0644` |
 | `/etc/neodse/agent.key` | `root:neodse-agent` `0640` |
+| `/var/lib/neodse-agent/` and its `sounds/` directory | `neodse-agent:neodse-agent` `0700` |
+| `/var/lib/neodse-agent/settings.json` and cached `sounds/*.wav` files | `neodse-agent:neodse-agent` `0600` |
 
 For a custom path, pass `--config` and override the packaged systemd unit's explicit
 default path. For the agent, update both `ExecStartPre` and `ExecStart`. Give the service the required filesystem permissions and access.
@@ -96,6 +98,31 @@ Allow a heartbeat interval (about ten seconds) for a status update.
 | `response_timeout_ms` | 5000 | 100 through 60000 ms for the command and reply |
 | `sound_info`, `sound_warning`, `sound_critical` | Corresponding packaged sound | `info`, `warning`, `critical` or an uploaded sound ID in this tenant |
 
+### Offline startup
+
+The packaged agent automatically saves the last authenticated configuration
+in `/var/lib/neodse-agent/`. Manage it through the dashboard or API. Local
+edits invalidate the integrity check. There is no extra installation step.
+
+On restart, the agent restores the friendly name, logging level, hardware
+settings, GTK appearance, output scale and rotation, and assigned alert sounds
+before contacting the controller. GTK shows the connection screen while the
+controller is unavailable. Playlists, web pages, commands, transient alerts,
+pairing codes and session credentials are never restored from this cache.
+
+A first installation or invalid cache uses the built-in defaults. Changing
+the device key, controller URL, pinned certificate or configured CA bundle
+also invalidates the cache. After reconnection, the controller supplies the
+current settings. Unchanged settings leave the cache and compositor alone.
+If the disk is unavailable for writes, the running agent can still apply
+updates in memory. Check **Display settings → Check status** and the agent
+journal for cache errors.
+
+`sudo neodse-agent remove-config` deletes the cached settings and sounds
+along with local enrollment. A display cannot learn of a remote removal
+while offline. It clears the old settings when the controller confirms
+the display is unpaired or assigned a different ID.
+
 ### Sound and peripherals
 
 Upload up to 64 custom sounds per tenant under **Administration → Sound library**.
@@ -103,8 +130,9 @@ Use mono 16-bit PCM WAV files at 44.1 kHz, at most five seconds and 445096
 bytes including metadata. Preview a sound in the browser. Assign it under
 **Display settings → Alerts**. Remove all assignments before deleting a sound.
 
-The agent verifies the size, SHA-256 digest and WAV format and holds custom
-audio in memory. While a clip is missing it plays the corresponding packaged
+The agent checks the size, SHA-256 digest and WAV format on download and
+again on startup. It removes cached files when their assignments disappear.
+While a clip is missing or damaged it plays the corresponding packaged
 sound and retries downloading on subsequent heartbeats. Playback uses the
 fixed `/usr/bin/aplay` player and ALSA's default output. Configure speakers,
 device access and mixer levels on the host.
@@ -153,8 +181,8 @@ sudo journalctl -b -u neodse-weston.service
 ```
 
 Use **Administration → Display settings → Output** for the selected tenant
-or display. A fresh boot and the enrollment screen start at 1× with no
-rotation. After connecting, the agent receives the controller's settings.
+or display. On a cold boot Weston uses the [cached output settings](#offline-startup).
+Without a valid cache it starts at 1× with no rotation.
 
 | Setting | Default | Accepted values |
 | --- | --- | --- |

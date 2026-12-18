@@ -15,6 +15,7 @@ import (
 
 	"github.com/RealisLux/NeoDSE/internal/identity"
 	"github.com/RealisLux/NeoDSE/internal/protocol"
+	"github.com/RealisLux/NeoDSE/internal/settings"
 	"github.com/RealisLux/NeoDSE/internal/wsconn"
 	"github.com/coder/websocket"
 )
@@ -127,6 +128,8 @@ func (w *enrollmentWait) show(ctx context.Context, a *Agent) error {
 		return a.sendUICommandContext(ctx, uiStatusRequest{Command: "status", Stage: stage, Severity: "warning", Message: message})
 	}
 	switch {
+	case a.cache != nil && a.cache.agentID != "":
+		return a.sendUICommandContext(ctx, uiStatusRequest{Command: "status", AgentName: a.cache.agentID, FriendlyName: a.operational().Agent.FriendlyName, Stage: "connecting_control", Severity: "info", Message: "Connecting to the control server"})
 	case w.pending.Disabled:
 		return status("pairing_disabled", "Display enrollment disabled")
 	case w.pending.Code != "" && w.pending.ExpiresAt > time.Now().Unix():
@@ -157,9 +160,12 @@ func (w *enrollmentWait) wait(ctx context.Context, a *Agent, delay time.Duration
 		socket, err := os.Stat(a.config.Agent.UISocket)
 		if err != nil {
 			w.socket = nil
-		} else if !sameRendererSocket(w.socket, socket) {
-			if w.show(ctx, a) == nil {
-				w.socket = socket
+		} else {
+			a.refreshSettingsContext(ctx)
+			if !sameRendererSocket(w.socket, socket) {
+				if w.show(ctx, a) == nil {
+					w.socket = socket
+				}
 			}
 		}
 		select {
@@ -170,22 +176,83 @@ func (w *enrollmentWait) wait(ctx context.Context, a *Agent, delay time.Duration
 	}
 }
 
+// A controller connection attempt can take longer than GTK startup. Continue
+// restoring the display during the dial, then join before changing identity.
+func (w *enrollmentWait) request(ctx context.Context, a *Agent) (protocol.PairingReply, error) {
+	if a.cache != nil && a.cache.agentID != "" {
+		local, cancel := context.WithCancel(ctx)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			w.wait(local, a, transportDialTimeout)
+		}()
+		defer func() { cancel(); <-done }()
+	}
+	return requestEnrollment(ctx, a.client, a.config, a.version)
+}
+
+var errEnrollmentChanged = errors.New("controller no longer recognizes this display")
+
+// A rejected control connection alone does not prove revocation. Ask the
+// enrollment endpoint over the trusted device connection before clearing state.
+func (a *Agent) enrollmentChanged(ctx context.Context) bool {
+	cfg := a.config
+	cfg.Agent.FriendlyName = ""
+	reply, err := requestEnrollment(ctx, a.client, cfg, a.version)
+	return err == nil && reply.AgentID != a.config.Agent.ID
+}
+
+// Publish defaults before pruning so an in-flight download for the previous
+// assignment cannot repopulate the disk cache.
+func (a *Agent) discardSettings() bool {
+	a.publishSettings(settings.Snapshot{Values: settings.Defaults()}, false)
+	if err := a.cache.clear(); err != nil {
+		a.infof("! Cannot remove previous display settings: %v", err)
+	}
+	a.sounds.Store(nil)
+	if a.stageOutput() {
+		return true
+	}
+	a.refreshSettings()
+	a.live.Store(nil)
+	return false
+}
+
+// Only a definitive controller response can invalidate an enrollment during
+// an outage. Never carry one display's presentation into a new pairing.
+func (a *Agent) reconcileEnrollment(reply protocol.PairingReply) error {
+	if a.cache != nil && a.cache.agentID != "" && a.cache.agentID != reply.AgentID && a.discardSettings() {
+		return exitRestartWeston
+	}
+	if reply.AgentID != "" {
+		a.config.Agent.ID = reply.AgentID
+		a.config.Agent.FriendlyName = reply.FriendlyName
+		if old := a.live.Load(); old != nil {
+			// Rebuild the restored runtime config with the verified ID.
+			a.publishSettings(old.snapshot, false)
+		}
+	}
+	return nil
+}
+
 // awaitEnrollment runs before starting proxy, command, capture and hardware
 // workers. A lost response or a reboot requires only another proof of key ownership.
-func (a *Agent) awaitEnrollment(ctx context.Context) bool {
+func (a *Agent) awaitEnrollment(ctx context.Context) error {
 	var w enrollmentWait
 	for ctx.Err() == nil {
-		reply, err := requestEnrollment(ctx, a.client, a.config, a.version)
-		if err == nil && reply.AgentID != "" {
-			a.config.Agent.ID = reply.AgentID
-			a.config.Agent.FriendlyName = reply.FriendlyName
-			return true
-		}
-		if err != nil && ctx.Err() == nil {
+		reply, err := w.request(ctx, a)
+		if err == nil {
+			if err := a.reconcileEnrollment(reply); err != nil {
+				return err
+			}
+			if reply.AgentID != "" {
+				return nil
+			}
+		} else if ctx.Err() == nil {
 			a.infof("! Enrollment status unavailable, retrying")
 		}
 		delay := w.next(time.Now(), reply, err != nil)
 		w.wait(ctx, a, delay)
 	}
-	return false
+	return ctx.Err()
 }

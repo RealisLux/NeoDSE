@@ -48,7 +48,12 @@ func writeAgentConfig(path string, cfg config.Agent) error {
 	return provisioning.WriteServiceFile(path, b, 0o640, "root", "neodse-agent")
 }
 
-func removeEnrollmentFiles(configPath string, settings config.AgentSettings) error {
+// The service has stopped. Its dedicated state directory contains only
+// regenerated settings and sounds, including any interrupted atomic writes.
+func removeEnrollmentFiles(configPath, stateDir string, settings config.AgentSettings) error {
+	if err := os.RemoveAll(stateDir); err != nil {
+		return err
+	}
 	certPath, keyPath := config.AgentIdentityPaths(configPath)
 	var managed []string
 	if settings.TLSKey == keyPath {
@@ -167,10 +172,10 @@ func runProvisionCommand(ctx context.Context, args []string, version string) err
 		if err := provisioning.Run("systemctl", "stop", "neodse-agent.service"); err != nil {
 			return err
 		}
-		if err := removeEnrollmentFiles(absolute, cfg.Agent); err != nil {
+		if err := removeEnrollmentFiles(absolute, agentStateDir, cfg.Agent); err != nil {
 			return err
 		}
-		return provisioning.Run("systemctl", "try-restart", "neodse-ui.service")
+		return provisioning.Run("systemctl", "try-restart", "neodse-weston.service")
 	}
 	if name == "trust-server" {
 		if fresh {

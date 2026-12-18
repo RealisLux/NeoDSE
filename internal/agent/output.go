@@ -59,17 +59,27 @@ func (a *Agent) stageOutput() bool {
 	if err != nil || staged == target {
 		return false
 	}
+	if !a.writeOutput(target) {
+		return false
+	}
+	// Restart once to clear a quarantined request when selecting the safe mode.
+	if a.outputRecord("active") == target && a.outputRecord("failed") == "" {
+		return false
+	}
+	a.infof("| Restarting Weston to apply display output")
+	return true
+}
+
+func (a *Agent) writeOutput(target string) bool {
+	if data, err := regularfile.Read(filepath.Join(a.outputDir, "request"), 64, nil); err == nil && string(data) == target {
+		return true
+	}
 	if err := provisioning.AtomicWriteOwned(filepath.Join(a.outputDir, "request"), []byte(target), 0644, os.Geteuid(), os.Getegid()); err != nil {
 		a.outputWriteFailed.Store(true)
 		a.infof("! Unable to stage Weston output: %v", err)
 		return false
 	}
 	a.outputWriteFailed.Store(false)
-	// Restart once to clear a quarantined request when selecting the safe mode.
-	if a.outputRecord("active") == target && a.outputRecord("failed") == "" {
-		return false
-	}
-	a.infof("| Restarting Weston to apply display output")
 	return true
 }
 

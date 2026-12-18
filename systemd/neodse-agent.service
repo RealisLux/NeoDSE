@@ -4,6 +4,10 @@ After=network.target systemd-tmpfiles-setup.service
 ConditionPathExists=/etc/neodse/agent.yaml
 
 [Service]
+Type=notify
+NotifyAccess=main
+StateDirectory=neodse-agent
+StateDirectoryMode=0700
 User=neodse-agent
 Group=neodse-agent
 SupplementaryGroups=neodse-ipc

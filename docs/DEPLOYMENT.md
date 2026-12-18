@@ -378,6 +378,8 @@ locally before enrolling again.
 
 To decommission a display, run `sudo neodse-server remove-agent --tenant "$TENANT_ID" "$AGENT_ID"`
 on the controller and `sudo neodse-agent remove-config` on the display.
+The local command also clears the [settings and audio cache](CONFIGURATION.md#offline-startup)
+and restarts an active Weston session to reset the display.
 Removal clears desired state, web policy, schedules and delivery targets.
 To move a display, decommission it and enroll it in the destination tenant.
 It will receive a new ID.

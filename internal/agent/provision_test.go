@@ -113,10 +113,19 @@ func TestRemoveEnrollmentFiles(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if err := removeEnrollmentFiles(configPath, config.AgentSettings{TLSCert: cert, TLSKey: key}); err != nil {
+		state := filepath.Join(dir, "state")
+		if err := os.MkdirAll(filepath.Join(state, "sounds"), 0700); err != nil {
 			t.Fatal(err)
 		}
-		for path, removed := range map[string]bool{configPath: true, key: tc.key, cert: tc.cert} {
+		for _, name := range []string{"settings.json", "sounds/clip.wav"} {
+			if err := os.WriteFile(filepath.Join(state, name), []byte("private"), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := removeEnrollmentFiles(configPath, state, config.AgentSettings{TLSCert: cert, TLSKey: key}); err != nil {
+			t.Fatal(err)
+		}
+		for path, removed := range map[string]bool{configPath: true, state: true, key: tc.key, cert: tc.cert} {
 			_, err := os.Stat(path)
 			if removed && !errors.Is(err, os.ErrNotExist) || !removed && err != nil {
 				t.Fatalf("expected removed=%t for %s: %v", removed, path, err)
