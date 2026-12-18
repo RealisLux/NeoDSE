@@ -29,13 +29,14 @@ type Purpose string
 // Key purposes. ProxyInternal authenticates the local proxy. All transport
 // and browser keys belong to one authenticated connection.
 const (
-	TransportHandshake Purpose = "transport-handshake"
-	TransportCommand   Purpose = "transport-command"
-	TransportStatus    Purpose = "transport-status"
-	TransportReceipt   Purpose = "transport-receipt"
-	TransportDisplay   Purpose = "transport-display"
-	ProxyClient        Purpose = "proxy-client"
-	ProxyInternal      Purpose = "proxy-internal"
+	TransportHandshake   Purpose = "transport-handshake"
+	TransportCommand     Purpose = "transport-command"
+	TransportStatus      Purpose = "transport-status"
+	TransportReceipt     Purpose = "transport-receipt"
+	TransportDisplay     Purpose = "transport-display"
+	TransportDiagnostics Purpose = "transport-diagnostics"
+	ProxyClient          Purpose = "proxy-client"
+	ProxyInternal        Purpose = "proxy-internal"
 )
 
 // ParsePSK decodes the canonical 64-character hexadecimal PSK representation.
@@ -70,7 +71,7 @@ func sessionSalt(clientNonce, serverNonce string) ([]byte, error) {
 
 // sessionPurposes are the keys of one authenticated agent session. The
 // handshake key is derived separately from the TLS exporter with Derive.
-var sessionPurposes = []Purpose{TransportCommand, TransportStatus, TransportReceipt, TransportDisplay, ProxyClient}
+var sessionPurposes = []Purpose{TransportCommand, TransportStatus, TransportReceipt, TransportDisplay, TransportDiagnostics, ProxyClient}
 
 // DeriveSessionKeys derives every key of one authenticated agent session, so
 // the agent and the controller always hold the same set.

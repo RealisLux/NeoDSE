@@ -6,7 +6,7 @@
 (() => {
   const originalFetch = window.fetch;
   const requests = [];
-  let lastSettingsEdit;
+  let lastSettingsEdit, diagnosticsSignal;
   const serialBodies = [];
   const holds = new Map();
   let degraded = false;
@@ -64,7 +64,7 @@
       return json([{ id: "bell", name: "Lobby bell", bytes: 4096 }]);
     if (path === "/api/v1/tenants/demo/display-settings" || path === "/api/v1/tenants/demo/agents/alpha/settings") {
       const display = path.endsWith("/alpha/settings");
-      const inherited = { weston_scale: 1, weston_transform: "normal", clock: true, border_width: 6, zoom: 1, log_level: "info", sound_info: "info" };
+      const inherited = { diagnostics_retention_minutes: 60, weston_scale: 1, weston_transform: "normal", clock: true, border_width: 6, zoom: 1, log_level: "info", sound_info: "info" };
       if (options.method === "PUT") lastSettingsEdit = JSON.parse(options.body);
       const overrides = display && lastSettingsEdit ? lastSettingsEdit.overrides : {};
       return json({ version: "etag", revision: "current", inherited, overrides, values: { ...inherited, ...overrides },
@@ -132,6 +132,19 @@
             ]
           : [],
       );
+    if (path.endsWith("/diagnostics")) {
+      diagnosticsSignal = options.signal;
+      const messages = ["agent", "gtk", "weston"].map((service, i) => JSON.stringify({
+        time_us: Date.now() * 1000, service, level: ["info", "warning", "error"][i],
+        message: service + " message <b>test</b>",
+      })).join("\n") + "\n";
+      const bytes = new TextEncoder().encode(messages);
+      return new Response(new ReadableStream({ start(controller) {
+        controller.enqueue(bytes.slice(0, 19));
+        controller.enqueue(bytes.slice(19));
+        options.signal.addEventListener("abort", () => controller.close(), { once: true });
+      } }), { headers: { "Content-Type": "application/x-ndjson" } });
+    }
     if (path.endsWith("/display/stream"))
       return originalFetch("/browser-test/display", options);
     if (path.endsWith("/display/status"))
@@ -986,6 +999,36 @@
         await pause(100);
         assert(countBanners() === before, "oversized banner submitted");
         assert($("toast").textContent.includes("256 characters"), "missing banner length error");
+      });
+      await test("display diagnostics scope, streaming, filters and cleanup", async () => {
+        await login("viewer");
+        assert($("diagnostics-nav").classList.contains("hidden"), "viewer gained diagnostic access");
+        await login("system_operator");
+        await select("alpha");
+        $("diagnostics-nav").click();
+        assert(!$("diagnostics-nav").classList.contains("hidden") && !$("logs-toggle").disabled, "diagnostics unavailable");
+        $("logs-toggle").click();
+        await until(() => $("logs-list").children.length === 3, "initial diagnostic batch");
+        assert(!$("logs-list").querySelector("code b"), "message became HTML");
+        for (const [id, value] of [["service", "gtk"], ["level", "warning"], ["search", "gtk message"]]) {
+          const input = $("logs-" + id);
+          input.value = value;
+          input.dispatchEvent(new Event("input"));
+          assert($("logs-list").children.length === 1 && $("logs-list").textContent.includes("gtk message"), "diagnostics filter");
+          input.value = "";
+          input.dispatchEvent(new Event("input"));
+        }
+        $("logs-toggle").click();
+        assert(diagnosticsSignal.aborted, "stop retained a diagnostic stream");
+        $("logs-toggle").click();
+        await until(() => !diagnosticsSignal.aborted && $("logs-list").children.length === 3, "restart diagnostics");
+        document.querySelector('[data-view="history"]').click();
+        assert(diagnosticsSignal.aborted && !$("logs-list").textContent.includes("gtk message"), "navigation leaked diagnostics");
+        $("diagnostics-nav").click();
+        $("logs-toggle").click();
+        await until(() => !diagnosticsSignal.aborted && $("logs-list").children.length === 3, "reopen diagnostics");
+        await select("beta");
+        assert(diagnosticsSignal.aborted && !$("logs-list").textContent.includes("gtk message"), "target change leaked diagnostics");
       });
       await test("durable command outcomes", async () => {
         await login();

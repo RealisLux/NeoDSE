@@ -11,6 +11,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -32,18 +33,21 @@ type settingsCache struct {
 	dir               string
 	key               []byte
 	agentID, revision string
+	since             int64
 }
 
 type cachedDisplay struct {
 	AgentID  string            `json:"agent_id"`
 	Snapshot settings.Snapshot `json:"snapshot"`
+	Since    int64             `json:"since"`
 	MAC      []byte            `json:"mac"`
 }
 
 // Snapshot.Valid checks that Revision covers every setting and audio digest.
-func (c *settingsCache) tag(id, revision string) []byte {
+func (c *settingsCache) tag(id, revision string, since int64) []byte {
 	mac := hmac.New(sha256.New, c.key)
 	mac.Write([]byte(id + "\x00" + revision))
+	fmt.Fprintf(mac, "\x00%d", since)
 	return mac.Sum(nil)
 }
 
@@ -74,10 +78,10 @@ func (c *settingsCache) load() (settings.Snapshot, error) {
 	}
 	if strictjson.Decode(bytes.NewReader(data), &record) != nil ||
 		!identity.ValidAgentID(record.AgentID) || !record.Snapshot.Valid() ||
-		!hmac.Equal(record.MAC, c.tag(record.AgentID, record.Snapshot.Revision)) {
+		record.Since <= 0 || !hmac.Equal(record.MAC, c.tag(record.AgentID, record.Snapshot.Revision, record.Since)) {
 		return settings.Snapshot{}, errors.New("invalid settings cache or changed device/controller")
 	}
-	c.agentID, c.revision = record.AgentID, record.Snapshot.Revision
+	c.agentID, c.revision, c.since = record.AgentID, record.Snapshot.Revision, record.Since
 	return record.Snapshot, nil
 }
 
@@ -88,19 +92,24 @@ func (c *settingsCache) save(id string, s settings.Snapshot) error {
 	if c.agentID == id && c.revision == s.Revision {
 		return nil
 	}
-	data, err := json.Marshal(cachedDisplay{id, s, c.tag(id, s.Revision)})
+	// Limit diagnostics to the current verified assignment, even across restarts.
+	since := c.since
+	if c.agentID != id {
+		since = time.Now().UnixMicro()
+	}
+	data, err := json.Marshal(cachedDisplay{id, s, since, c.tag(id, s.Revision, since)})
 	if err != nil {
 		return err
 	}
 	if err = provisioning.AtomicWriteOwned(filepath.Join(c.dir, "settings.json"), data, 0600, os.Geteuid(), os.Getegid()); err != nil {
 		return err
 	}
-	c.agentID, c.revision = id, s.Revision
+	c.agentID, c.revision, c.since = id, s.Revision, since
 	return c.prune(s.Sizes)
 }
 
 func (c *settingsCache) clear() error {
-	c.agentID, c.revision = "", ""
+	c.agentID, c.revision, c.since = "", "", 0
 	if err := os.Remove(filepath.Join(c.dir, "settings.json")); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}

@@ -183,6 +183,23 @@ func TestControllerUnitProtectsDatabaseKey(t *testing.T) {
 	}
 }
 
+func TestDiagnosticsReaderContract(t *testing.T) {
+	root := repositoryRoot(t)
+	for _, unit := range []string{"neodse-diagnostics.socket", "neodse-diagnostics@.service"} {
+		requireFileText(t, root, "packaging/nfpm-client.yaml", "dst: /usr/lib/systemd/system/"+unit)
+	}
+	for _, line := range []string{"SocketUser=neodse-agent", "SocketMode=0600", "Accept=yes", "MaxConnections=2"} {
+		requireFileText(t, root, "systemd/neodse-diagnostics.socket", "\n"+line+"\n")
+	}
+	for _, line := range []string{"ExecStart=/usr/bin/neodse-agent journal-stream", "DynamicUser=yes", "SupplementaryGroups=systemd-journal", "NoNewPrivileges=true", "CapabilityBoundingSet=", "RestrictAddressFamilies=AF_UNIX", "RuntimeMaxSec=315", "LimitCORE=0"} {
+		requireFileText(t, root, "systemd/neodse-diagnostics@.service", "\n"+line+"\n")
+	}
+	unit, err := os.ReadFile(filepath.Join(root, "systemd/neodse-agent.service"))
+	if err != nil || bytes.Contains(unit, []byte("systemd-journal")) {
+		t.Fatal("agent must stay outside the journal group", err)
+	}
+}
+
 // TestConfinedServiceCoreLimits keeps SELinux-confined services from needing
 // process:setrlimit to lower the hard core limit during credential protection.
 func TestConfinedServiceCoreLimits(t *testing.T) {

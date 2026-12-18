@@ -1,0 +1,11 @@
+[Unit]
+Description=NeoDSE local display diagnostics
+PartOf=neodse-agent.service
+
+[Socket]
+ListenStream=/run/neodse-diagnostics.sock
+SocketUser=neodse-agent
+SocketMode=0600
+RemoveOnStop=true
+Accept=yes
+MaxConnections=2

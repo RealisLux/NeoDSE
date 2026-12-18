@@ -243,6 +243,25 @@ TLS 1.3 exporter material from the control connection seeds the existing purpose
 
 Connection admission begins below TLS. Enrollment and content streams have independent quotas. Control reads have time, frame-size and concurrent decoding limits. Addresses shared by devices behind NAT never grant identity.
 
+## Display diagnostics
+
+A tenant-scoped HTTP request opens a single stream on the display's authenticated
+control WebSocket. The controller rechecks the token, tenant role and session
+every five seconds. Start, stop and data frames share the session sequence
+and use a dedicated signing key and random stream ID. The agent sends at most
+20 messages every 250 ms. A full controller queue cancels the stream so a slow
+viewer cannot stall command delivery.
+
+On the client, `neodse-diagnostics.socket` accepts only local connections from
+the agent account or root. Each connection starts a short-lived reader with
+`systemd-journal` group access. The agent itself stays outside that group.
+The reader runs [journalctl](https://manpages.debian.org/trixie/systemd/journalctl.1.en.html)
+with fixed `_SYSTEMD_UNIT` matches for the agent, UI and Weston. It accepts no
+commands from the socket. It checks each unit again, removes recognizable
+secrets and caps messages at 768 bytes. The agent enforces the history window
+and the enrollment timestamp authenticated by the settings cache. The controller
+repeats redaction before sending newline-delimited JSON to the browser.
+
 ## Live display
 
 The browser opens bearer-authenticated

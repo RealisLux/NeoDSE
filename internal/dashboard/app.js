@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: MIT
 // Project: https://github.com/RealisLux/NeoDSE
 
+import { createDiagnostics } from "./diagnostics.js";
 import { showAdministration } from "./admin.js";
 import { createAPI, isCancelled } from "./api.js";
 import { displayFrames } from "./display.js";
@@ -58,6 +59,15 @@ let stateLoadRevision = 0,
 // $ resolves a dashboard element by its unique identifier.
 const $ = (id) => document.getElementById(id);
 const api = apiClient.request;
+const diagnostics = createDiagnostics(api);
+
+function syncDiagnostics() {
+  const allowed = administrator || roles.has("system_operator");
+  $("diagnostics-nav").classList.toggle("hidden", !allowed);
+  const eligible = allowed && view === "diagnostics" && tenant && !broadcast && selected && online(selected) && pendingSelection === null;
+  diagnostics(eligible ? tenantBase() + "/agents/" + encodeURIComponent(selected.agent_id) + "/diagnostics" : "",
+    broadcast ? "Select a single display to read its logs." : "Select an online display.");
+}
 
 // Navigation never changes the authenticated target or resets an editor.
 let view = "fleet";
@@ -97,6 +107,7 @@ $("close-target").addEventListener("click", () => targetDialog.close());
 function showView(next) {
   targetDialog.close();
   view = next;
+  syncDiagnostics();
   renderWorkspace();
   loadAdministration();
   document.querySelectorAll("[data-view]").forEach((button) => {
@@ -609,6 +620,7 @@ async function command(path, options = {}) {
 
 // setTargetControls applies scope, role, readiness, and connectivity constraints.
 function setTargetControls() {
+  syncDiagnostics();
   const ready = Boolean(tenant && (broadcast ? agents.length > 0 : selected && pendingSelection === null));
   $("target-broadcast").disabled = !tenant || !agents.length;
   $("broadcast-title").textContent = tenant ? broadcastLabel() : "";
@@ -767,6 +779,7 @@ function clearTenant() {
   targetDialog.close();
   tenant = null;
   roles.clear();
+  diagnostics();
   pendingSelection = null;
   agents = [];
   selected = null;
@@ -871,7 +884,8 @@ async function refresh() {
       ...tenants.map((item) => new Option(item.name, item.id)));
     picker.value = tenant?.id || "";
     picker.disabled = !tenants.length;
-    if (!administrator && isAdminView()) showView("fleet");
+    if ((!administrator && isAdminView()) || (view === "diagnostics" && !administrator && !roles.has("system_operator"))) showView("fleet");
+    syncDiagnostics();
     renderWorkspace();
     setTargetControls();
     if (!tenant) return true;

@@ -136,7 +136,7 @@ func TestAgentDiagnosticLogLevels(t *testing.T) {
 	agent.debug = true
 	agent.verbosef("verbose message")
 	agent.debugf("debug message")
-	if got := output.String(); got != "verbose message\ndebug message\n" {
+	if got := output.String(); got != "verbose message\ndebug: debug message\n" {
 		t.Fatalf("debug output = %q", got)
 	}
 }

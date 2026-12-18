@@ -92,6 +92,7 @@ type Agent struct {
 	proxyRelayFailed       bool
 	proxyRelayStatus       chan bool
 	displayWorkers         sync.WaitGroup
+	diagnostics            *diagnosticStream
 	displayMu              sync.Mutex
 	displayStreams         map[string]net.Conn
 	vncAuthMu              sync.Mutex
@@ -119,6 +120,7 @@ func (a *Agent) installSession(sessionID, clientNonce, serverNonce string) error
 
 // clearSession erases session identifiers, keys, and sequence counters after disconnect.
 func (a *Agent) clearSession() {
+	a.stopDiagnostics("")
 	a.closeDisplayStreams()
 	// Finish capture before a reconnect can install a new sending authority.
 	a.displayWorkers.Wait()
@@ -214,7 +216,7 @@ func (a *Agent) verbosef(format string, values ...any) {
 // debugf writes protocol detail only when debug diagnostics are enabled.
 func (a *Agent) debugf(format string, values ...any) {
 	if a.debug || a.operational().Agent.LogLevel == "debug" {
-		log.Printf(format, values...)
+		log.Printf("debug: "+format, values...)
 	}
 }
 

@@ -92,6 +92,7 @@ Allow a heartbeat interval (about ten seconds) for a status update.
 | Setting | Default | Accepted values |
 | --- | --- | --- |
 | `log_level` | `info` | `info`, `verbose` or `debug` |
+| `diagnostics_retention_minutes` | `60` | Remote journal history in minutes, from 1 to 1440. Set 0 to disable remote history and live logs. |
 | `cec_enabled`, `cec_adapter` | `false`, `cec0` | Linux CEC adapter name, e.g. `cec1` |
 | `serial_enabled`, `serial_port` | `false`, `ttyUSB0` | `ttyUSB`, `ttyACM`, `ttyS` or `ttyAMA` followed by one to three digits |
 | `baudrate` | 9600 | 1 through 115200, raw 8N1 |
@@ -109,6 +110,11 @@ settings, GTK appearance, output scale and rotation, and assigned alert sounds
 before contacting the controller. GTK shows the connection screen while the
 controller is unavailable. Playlists, web pages, commands, transient alerts,
 pairing codes and session credentials are never restored from this cache.
+
+Upgrade the controller and display packages together when introducing
+diagnostics. Older caches lack the authenticated enrollment timestamp.
+Each client needs one connection to the updated controller to rebuild
+its offline settings and sound cache.
 
 A first installation or invalid cache uses the built-in defaults. Changing
 the device key, controller URL, pinned certificate or configured CA bundle
@@ -524,6 +530,13 @@ The controller's `API audit` records for mutations and denied requests are
 emitted only at `verbose` or `debug`, including authentication failures. Set
 `server.log_level: verbose` or start `neodse-server` with `--verbose` to enable
 them. Requests without a valid token remain rate limited per source address.
+
+Set **Diagnostics history** in **Display settings** to limit how far back
+[Display diagnostics](OPERATIONS.md#display-diagnostics) can read. Changing the
+window closes any current stream. The setting does not change local journald
+storage or delete entries. Increasing it can expose older entries still in the
+local journal for the same enrollment. **Agent logging** separately controls
+which messages the agent writes.
 
 For HDMI-CEC diagnostics, set **Agent logging** to `verbose` in **Display settings** to log command
 results, adapter details, audio-target selection and fallback, and observed

@@ -79,7 +79,7 @@ func TestDashboardScriptRoute(t *testing.T) {
 	if got := recorder.Header().Get("Content-Type"); got != "application/javascript; charset=utf-8" {
 		t.Fatalf("Content-Type = %q", got)
 	}
-	for _, path := range []string{"/dashboard/api.js", "/dashboard/events.js"} {
+	for _, path := range []string{"/dashboard/api.js", "/dashboard/events.js", "/dashboard/diagnostics.js"} {
 		response := httptest.NewRecorder()
 		mux.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))
 		if response.Code != http.StatusOK || response.Body.Len() == 0 {

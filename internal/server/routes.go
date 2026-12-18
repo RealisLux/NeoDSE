@@ -43,6 +43,9 @@ func (s *Server) registerAPIRoutes(mux *http.ServeMux) {
 	s.registerAPIPath(agentMux, "/api/v1/tenants/{tenantId}/agents/{agentId}/display/status", map[string]apiRoute{
 		http.MethodGet: {capability: capView, handler: s.getDisplayStatusRoute},
 	})
+	s.registerAPIPath(agentMux, "/api/v1/tenants/{tenantId}/agents/{agentId}/diagnostics", map[string]apiRoute{
+		http.MethodGet: {capability: capSystem, handler: s.diagnosticStreamRoute},
+	})
 	s.registerAPIPath(agentMux, "/api/v1/tenants/{tenantId}/agents/{agentId}/display/stream", map[string]apiRoute{
 		http.MethodGet: {capability: capView, handler: s.displayStreamRoute},
 	})

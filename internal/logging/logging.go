@@ -62,4 +62,22 @@ func sanitizeLogMessage(value []byte) string {
 	return message
 }
 
+// DiagnosticMessage removes credentials and endpoints before exporting a journal
+// message. Suppress the remainder of a line after any sensitive field, since
+// quoted values and header payloads can contain spaces or embedded tokens.
+var sensitive = regexp.MustCompile(`(?i)(?:\b(?:https?|wss?|ftp|file)://|\b(?:bearer|basic)\s+|nds_[a-z0-9_]+|(?:password|passwd|pwd|authorization|cookie|token|api[-_]?key|secret|signature|psk|nonce|credential|pairing[-_ ]?code|private[-_ ]?key)["']?\s*[:= ]|-----BEGIN |[a-z0-9_+/=-]{40,})`)
+var pairingCode = regexp.MustCompile(`\b[A-HJ-NP-Z2-9]{4}-?[A-HJ-NP-Z2-9]{4}\b`)
+
+func DiagnosticMessage(text string) string {
+	message := sanitizeLogMessage([]byte(text))
+	if match := sensitive.FindStringIndex(message); match != nil {
+		message = message[:match[0]] + "[redacted]"
+	}
+	message = pairingCode.ReplaceAllString(message, "[redacted]")
+	if len(message) > 768 {
+		message = strings.ToValidUTF8(message[:765], "") + "…"
+	}
+	return message
+}
+
 var _ io.Writer = redactingWriter{}

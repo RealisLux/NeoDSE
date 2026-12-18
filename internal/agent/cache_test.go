@@ -159,7 +159,7 @@ func TestCacheOfflineStartup(t *testing.T) {
 }
 
 func TestCacheIntegrity(t *testing.T) {
-	for _, kind := range []string{"device", "controller", "trust", "tamper", "broken", "permissions", "symlink"} {
+	for _, kind := range []string{"device", "controller", "trust", "since", "tamper", "broken", "permissions", "symlink"} {
 		t.Run(kind, func(t *testing.T) {
 			original, dir, _ := cacheFixture(t, "wss://controller.example:8443")
 			a := &Agent{config: original.config, outputDir: t.TempDir()}
@@ -173,14 +173,18 @@ func TestCacheIntegrity(t *testing.T) {
 				a.config.Transport.URL = "wss://another.example:8443"
 			case "trust":
 				a.config.Agent.PinnedCertificate = "different"
-			case "tamper":
+			case "since", "tamper":
 				data, readErr := os.ReadFile(path)
 				var rec cachedDisplay
 				if readErr != nil || json.Unmarshal(data, &rec) != nil {
 					t.Fatal("read cache", readErr)
 				}
-				rec.Snapshot.Name = "Forged"
-				rec.Snapshot.Revision = rec.Snapshot.Fingerprint()
+				if kind == "since" {
+					rec.Since--
+				} else {
+					rec.Snapshot.Name = "Forged"
+					rec.Snapshot.Revision = rec.Snapshot.Fingerprint()
+				}
 				data, err = json.Marshal(rec)
 				if err == nil {
 					err = os.WriteFile(path, data, 0600)

@@ -1,6 +1,7 @@
 [Unit]
 Description=NeoDSE Control Agent
-After=network.target systemd-tmpfiles-setup.service
+Wants=neodse-diagnostics.socket
+After=network.target systemd-tmpfiles-setup.service neodse-diagnostics.socket
 ConditionPathExists=/etc/neodse/agent.yaml
 
 [Service]

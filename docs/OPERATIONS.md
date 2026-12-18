@@ -89,7 +89,7 @@ rotated; they are shown only once. Set expiry dates appropriate to their use.
 | `content_manager` | Playlists, reload, synchronization and proxy revocation |
 | `alert_operator` | Banners, screen borders, sound and serial actions |
 | `cec_manager` | Display power and audio |
-| `system_operator` | Restart, reboot and shutdown |
+| `system_operator` | Display diagnostics, restart, reboot and shutdown |
 
 Each role includes read access in its tenant. Combine roles as needed. The
 same global account can operate content in one tenant and only view another.
@@ -388,6 +388,42 @@ Content and schedules survive disconnections. Banners, CEC, sound, serial and ho
 actions need an authenticated online agent and are never replayed after an outage.
 A single offline target returns `409 agent_offline`; broadcasts record a rejection
 for each offline target.
+
+### Display diagnostics
+
+As a global administrator or a `system_operator` in the selected tenant, choose
+one online display, open **Display diagnostics** and select **View logs**.
+Only one person can stream a display at a time. The session ends after five
+minutes. Select **View logs** again to reconnect.
+
+The view starts with up to 500 recent messages across the agent, GTK UI and
+Weston, then follows new messages. Use **Service**, **Severity** and **Search**
+to filter the latest 500 entries in the browser. Severity uses journal priority
+and message text, so some application messages may be misclassified.
+Uncheck **Follow latest** to read earlier lines while messages arrive.
+**Stop** leaves the current entries visible. **Clear view** removes them from
+the browser. Leaving the view or switching displays clears it and stops the stream.
+
+The [history window](CONFIGURATION.md#logging-and-applying-changes) defaults to
+60 minutes and starts no earlier than the first verified settings for this
+enrollment. Without a saved enrollment time, only messages generated after the
+request are eligible. The controller relays entries on demand and keeps no log
+archive. The reader masks recognizable credentials, pairing codes and URLs.
+Treat the remaining text as sensitive, especially when sharing debug output.
+
+To follow the same stream using the API, set `AGENT_ID` to the display's ID.
+
+```bash
+neodse_api --no-buffer \
+  "https://127.0.0.1:9000/api/v1/tenants/$TENANT_ID/agents/$AGENT_ID/diagnostics"
+```
+
+Each nonempty line is JSON with `time_us` (Unix microseconds), `service`,
+`level` and `message`. Blank lines keep the stream open. Press Ctrl+C to stop.
+If the journal is unavailable, check `systemctl status neodse-diagnostics.socket`
+on the client and verify that its package includes `neodse-diagnostics@.service`.
+
+### Local service logs
 
 Inspect the service journals on the controller.
 

@@ -42,23 +42,24 @@ type Appearance struct {
 // Values deliberately has no filesystem, executable or network settings.
 type Values struct {
 	Appearance
-	WestonScale     float64 `json:"weston_scale"`
-	WestonTransform string  `json:"weston_transform"`
-	LogLevel        string  `json:"log_level"`
-	CEC             bool    `json:"cec_enabled"`
-	Adapter         string  `json:"cec_adapter"`
-	Serial          bool    `json:"serial_enabled"`
-	Port            string  `json:"serial_port"`
-	Baud            int     `json:"baudrate"`
-	Timeout         int     `json:"response_timeout_ms"`
-	Info            string  `json:"sound_info"`
-	Warning         string  `json:"sound_warning"`
-	Critical        string  `json:"sound_critical"`
+	WestonScale        float64 `json:"weston_scale"`
+	WestonTransform    string  `json:"weston_transform"`
+	LogLevel           string  `json:"log_level"`
+	DiagnosticsMinutes int     `json:"diagnostics_retention_minutes"`
+	CEC                bool    `json:"cec_enabled"`
+	Adapter            string  `json:"cec_adapter"`
+	Serial             bool    `json:"serial_enabled"`
+	Port               string  `json:"serial_port"`
+	Baud               int     `json:"baudrate"`
+	Timeout            int     `json:"response_timeout_ms"`
+	Info               string  `json:"sound_info"`
+	Warning            string  `json:"sound_warning"`
+	Critical           string  `json:"sound_critical"`
 }
 
 func Defaults() Values {
 	return Values{
-		WestonScale: 1, WestonTransform: "normal",
+		WestonScale: 1, WestonTransform: "normal", DiagnosticsMinutes: 60,
 		Appearance: Appearance{Grace: 5, Artwork: 1, LogoScale: 1, NameScale: 1, ClockScale: 1, BannerScale: 1, Zoom: 1, Width: 6, Animation: true, Logo: true, Symbol: true, Name: true, Clock: true},
 		LogLevel:   "info", Adapter: "cec0", Port: "ttyUSB0", Baud: 9600, Timeout: 5000,
 		Info: "info", Warning: "warning", Critical: "critical",
@@ -102,7 +103,7 @@ func (v Values) Valid() bool {
 			return false
 		}
 	}
-	return v.Width >= 1 && v.Width <= 64 && v.Grace >= 0 && v.Grace <= 3600 &&
+	return v.DiagnosticsMinutes >= 0 && v.DiagnosticsMinutes <= 1440 && v.Width >= 1 && v.Width <= 64 && v.Grace >= 0 && v.Grace <= 3600 &&
 		(v.LogLevel == "info" || v.LogLevel == "verbose" || v.LogLevel == "debug") &&
 		adapter.MatchString(v.Adapter) && port.MatchString(v.Port) && v.Baud >= 1 && v.Baud <= 115200 && v.Timeout >= 100 && v.Timeout <= 60000
 }

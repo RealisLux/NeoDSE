@@ -54,6 +54,9 @@ func Run(ctx context.Context, args []string, buildVersion string) error {
 	if buildVersion == "" {
 		buildVersion = "dev"
 	}
+	if len(args) == 1 && args[0] == "journal-stream" {
+		return streamJournal(ctx)
+	}
 	if len(args) > 0 && isProvisionCommand(args[0]) {
 		return runProvisionCommand(ctx, args, buildVersion)
 	}
@@ -362,6 +365,12 @@ func (a *Agent) handleTransportFrame(frame protocol.Frame, hello protocol.Hello,
 			return fmt.Errorf("decode command: %w", err)
 		}
 		return a.handleCommand(command)
+	case "diagnostics":
+		var message protocol.Diagnostics
+		if err := protocol.Decode(frame.Payload, &message); err != nil {
+			return err
+		}
+		return a.handleDiagnostics(message)
 	case "display":
 		var display protocol.Display
 		if err := protocol.Decode(frame.Payload, &display); err != nil {

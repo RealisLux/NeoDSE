@@ -6,6 +6,7 @@
 const groups = {
   General: [
     ["log_level", "Agent logging", ["info", "verbose", "debug"]],
+    ["diagnostics_retention_minutes", "Diagnostics history (minutes, 0 disables access)", [0, 1440]],
     ["disconnect_grace_seconds", "Disconnect delay (seconds)", [0, 3600]],
   ],
   Output: [

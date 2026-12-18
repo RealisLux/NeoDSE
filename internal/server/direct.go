@@ -237,6 +237,8 @@ func (s *Server) receiveDirect(id string, raw []byte) error {
 			return fmt.Errorf("invalid authenticated receipt: %w", err)
 		}
 		return nil
+	case "diagnostics":
+		return s.handleDiagnosticFrame(id, f.Payload)
 	case "display":
 		if err := s.handleDisplayFrame(id, f.Payload); err != nil {
 			return fmt.Errorf("invalid authenticated display relay frame: %w", err)

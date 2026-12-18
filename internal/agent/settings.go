@@ -66,6 +66,9 @@ func (a *Agent) handleSettings(m protocol.Settings) error {
 
 // applySettings publishes a previously authenticated and validated snapshot.
 func (a *Agent) applySettings(s settings.Snapshot) {
+	if old := a.live.Load(); old != nil && old.snapshot.Values.DiagnosticsMinutes != s.Values.DiagnosticsMinutes {
+		a.stopDiagnostics("")
+	}
 	a.publishSettings(s, true)
 	a.refreshSettings()
 }

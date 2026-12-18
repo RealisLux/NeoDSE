@@ -34,6 +34,9 @@
         <button data-view="history" data-purpose="track commands in this session">
           <svg aria-hidden="true"><use href="#activity-icon"/></svg>Activity log
         </button>
+        <button id="diagnostics-nav" class="hidden" data-view="diagnostics" data-purpose="inspect recent and live display logs">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3m6 0h4"/></svg>Display diagnostics
+        </button>
         <h2>Controls</h2>
         <button data-view="playlists" data-purpose="publish and synchronize playlists">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h17M3 11h9M3 17h6m6-6 7 5-7 5Z"/></svg>Playlists
@@ -374,6 +377,35 @@
                   </div>
                   <p class="caption">Only administrators can change schedules. Times use the controller’s local time.</p>
                 </div>
+              </div>
+            </section>
+            <section class="panel hidden" data-panel="diagnostics">
+              <div class="panel-head">
+                <div>
+                  <h2>Display logs</h2>
+                  <p class="panel-sub" id="logs-status" role="status">Select an online display.</p>
+                </div>
+                <button class="button primary" id="logs-toggle" disabled>View logs</button>
+              </div>
+              <div class="stack-body">
+                <div class="log-tools">
+                  <label>Service<select id="logs-service">
+                    <option value="">All services</option><option value="agent">Agent</option>
+                    <option value="gtk">GTK</option><option value="weston">Weston</option>
+                  </select></label>
+                  <label>Severity<select id="logs-level">
+                    <option value="">All levels</option><option value="error">Error</option>
+                    <option value="warning">Warning</option><option value="info">Info</option><option value="debug">Debug</option>
+                  </select></label>
+                  <label>Search<input type="search" id="logs-search" placeholder="Filter messages" maxlength="128" /></label>
+                </div>
+                <div class="log-meta">
+                  <span id="logs-count"></span>
+                  <label class="switch-line"><input id="logs-follow" type="checkbox" checked /> Follow latest</label>
+                  <button class="button" id="logs-clear">Clear view</button>
+                </div>
+                <div id="logs-list" tabindex="0" aria-label="Display log entries"></div>
+                <p class="caption">Up to 500 recent journal entries, then live updates for five minutes. Times are local. Filters apply to the entries in this view.</p>
               </div>
             </section>
             <section class="panel hidden" data-panel="history">

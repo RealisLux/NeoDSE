@@ -97,3 +97,21 @@ func TestRedactingWriterNeutralizesTerminalControls(t *testing.T) {
 		t.Fatalf("terminal-safe log output = %q, want %q", got, want)
 	}
 }
+
+func TestDiagnosticMessage(t *testing.T) {
+	for _, sample := range []string{
+		"connect to wss://user:private@example.org",
+		"Authorization: Bearer private", "Cookie: sid=private",
+		"token=private", "nds_private", "API_KEY='private key'",
+		`{"password": "private"}`, "ABCD-EFGH", "ABCDEFGH",
+	} {
+		got := DiagnosticMessage("problem: " + sample)
+		if !strings.Contains(got, "[redacted]") || strings.Contains(got, "private") || strings.Contains(got, "ABCD") {
+			t.Errorf("unsafe output for %q: %q", sample, got)
+		}
+	}
+	msg := DiagnosticMessage("line\n\u202e" + strings.Repeat("ü", 500))
+	if !utf8.ValidString(msg) || len(msg) > 768 || !strings.HasPrefix(msg, "line  ") || !strings.HasSuffix(msg, "…") {
+		t.Fatalf("unsafe message: %q", msg)
+	}
+}

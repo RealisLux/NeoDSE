@@ -32,6 +32,12 @@ contents:
   - src: build/neodse-vnc-auth
     dst: /usr/lib/neodse/neodse-vnc-auth
     file_info: { mode: 0755, owner: root, group: root }
+  - src: systemd/neodse-diagnostics.socket
+    dst: /usr/lib/systemd/system/neodse-diagnostics.socket
+    file_info: { mode: 0644, owner: root, group: root }
+  - src: systemd/neodse-diagnostics@.service
+    dst: /usr/lib/systemd/system/neodse-diagnostics@.service
+    file_info: { mode: 0644, owner: root, group: root }
   - src: systemd/neodse-agent.service
     dst: /usr/lib/systemd/system/neodse-agent.service
     file_info: { mode: 0644, owner: root, group: root }

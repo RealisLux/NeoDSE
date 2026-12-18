@@ -116,7 +116,7 @@ func TestDeriveSessionKeysCoversSessionPurposes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	purposes := []Purpose{TransportCommand, TransportStatus, TransportReceipt, TransportDisplay, ProxyClient}
+	purposes := []Purpose{TransportCommand, TransportStatus, TransportReceipt, TransportDisplay, TransportDiagnostics, ProxyClient}
 	if len(keys) != len(purposes) {
 		t.Fatalf("derived %d session keys, want %d", len(keys), len(purposes))
 	}

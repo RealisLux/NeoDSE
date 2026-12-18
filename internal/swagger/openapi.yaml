@@ -593,6 +593,36 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /api/v1/tenants/{tenantId}/agents/{agentId}/diagnostics:
+    parameters: [ { $ref: '#/components/parameters/TenantID' } ]
+    get:
+      tags: [Agent]
+      summary: Read recent and live display diagnostics
+      description: |
+        Requires the system_operator role in this tenant or global administrator access.
+        Opens one viewer per connected display for up to five minutes. No query
+        parameters or body. The agent filters the most recent 500 journal lines by
+        assignment and configured history window, then streams new entries.
+        Close the response to stop. Access is rechecked every five seconds.
+        Each nonempty line is a JSON object. Empty lines are keepalives.
+        HTTP chunks can split a line. The controller does not store these records.
+      parameters: [ { $ref: '#/components/parameters/AgentID' } ]
+      responses:
+        '200':
+          description: Newline-delimited diagnostic entries in chronological order
+          content:
+            application/x-ndjson:
+              schema: { type: string }
+              example: |
+                {"time_us":1797710400000000,"service":"agent","level":"info","message":"Transport connected"}
+        '400': { description: Unexpected request parameters or body }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { description: Display offline, session changed or viewer already active }
+        '500': { description: Streaming is unavailable }
+        '503': { description: Display journal unavailable }
+        '504': { description: Display did not start diagnostics in time }
   /api/v1/tenants/{tenantId}/agents/{agentId}/display/stream:
     parameters: [ { $ref: '#/components/parameters/TenantID' } ]
     get:
@@ -1110,6 +1140,7 @@ components:
         disconnect_grace_seconds: { type: integer, minimum: 0, maximum: 3600 }
         border_width: { type: integer, minimum: 1, maximum: 64 }
         log_level: { type: string, enum: [info, verbose, debug] }
+        diagnostics_retention_minutes: { type: integer, minimum: 0, maximum: 1440, default: 60, description: "Remote history window in minutes. Zero disables remote logs. Local journal retention is independent." }
         cec_adapter: { type: string, pattern: '^cec[0-9]{1,3}$' }
         serial_port: { type: string, pattern: '^tty(USB|ACM|S|AMA)[0-9]{1,3}$' }
         baudrate: { type: integer, minimum: 1, maximum: 115200 }
@@ -1232,7 +1263,7 @@ components:
       description: >-
         All roles include viewing. content_manager manages playlists and proxy access,
         alert_operator handles alerts and serial actions, cec_manager controls display
-        power and audio, and system_operator controls process and host lifecycle.
+        power and audio, and system_operator reads display diagnostics and controls process and host lifecycle.
       type: string
       enum: [viewer, content_manager, alert_operator, cec_manager, system_operator]
     TenantInput:

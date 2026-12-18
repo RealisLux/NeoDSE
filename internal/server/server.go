@@ -79,6 +79,7 @@ func boundedStoreContext() (context.Context, context.CancelFunc) {
 
 // agentSession tracks one authenticated agent transport session.
 type agentSession struct {
+	diagnostics   atomic.Pointer[diagnosticRelay]
 	settingsDirty atomic.Bool
 	settingsSent  string // protected by sendMu
 	report        atomic.Pointer[settings.Report]
