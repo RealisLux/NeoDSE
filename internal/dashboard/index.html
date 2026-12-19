@@ -259,14 +259,54 @@
                 <div id="playlist-summary"></div>
               </div>
               <div class="stack-body">
-                <label class="form-label" for="urls">Playlist URLs</label>
-                <textarea class="field" id="urls" rows="5" placeholder="One HTTP(S) URL per line, up to six"></textarea>
-                <label class="form-label" for="interval">Seconds per page for multiple URLs</label>
-                <div class="form-row">
-                  <input class="field" id="interval" type="number" min="10" max="86400" value="15" />
-                  <button class="button primary" id="publish" disabled>Publish</button>
-                </div>
-                <p class="caption">The controller restores published content when a display reconnects.</p>
+                <fieldset id="playlist-editor" disabled>
+                  <div id="playlist-library">
+                    <label class="form-label" for="playlist-source">Playlist library</label>
+                    <div class="form-row">
+                      <select id="playlist-source" class="field"></select>
+                      <button class="button" id="playlist-refresh">Refresh library</button>
+                      <button class="button danger hidden" id="playlist-delete">Delete playlist</button>
+                    </div>
+                    <label class="form-label" for="playlist-name">Playlist name</label>
+                    <input class="field" id="playlist-name" maxlength="128" placeholder="Leave blank for independent copies" />
+                  </div>
+                  <div class="playlist-line">
+                    <h2>Page order</h2>
+                    <label id="playlist-default">Default seconds <input class="field" id="interval" type="number" min="10" max="86400" value="15" required /></label>
+                  </div>
+                  <div id="playlist-rows"></div>
+                  <template id="playlist-page">
+                    <div class="playlist-page">
+                      <span class="playlist-grip" draggable="true" title="Drag to reorder"></span>
+                      <input class="field page-url" type="url" required placeholder="https://example.com/page" />
+                      <label class="page-time"><input class="field" type="number" min="10" max="86400" /> s</label>
+                      <div class="page-buttons">
+                        <button class="icon-button" data-move="-1" title="Move up">↑</button>
+                        <button class="icon-button" data-move="1" title="Move down">↓</button>
+                        <button class="icon-button danger" data-remove title="Remove page">×</button>
+                      </div>
+                    </div>
+                  </template>
+                  <div class="playlist-line">
+                    <button class="button" id="playlist-add">+ Add page</button>
+                    <span id="playlist-total" aria-live="polite"></span>
+                  </div>
+                  <div id="playlist-bar" aria-hidden="true"></div>
+                  <p class="caption" id="playlist-hint">Faded times use the default. Clear a duration to restore it. Each page can run for 10 to 86,400 seconds.</p>
+                  <details id="playlist-proxy">
+                    <summary>Supporting web origins</summary>
+                    <textarea class="field" rows="3" id="playlist-allow" aria-label="Supporting origins" placeholder="One additional HTTP(S) origin per line"></textarea>
+                  </details>
+                  <details id="playlist-targets">
+                    <summary>Publish to screens · <span id="playlist-count"></span></summary>
+                    <p class="caption">Link screens for future updates or copy just this version. Unlinked screens keep their last playlist.</p>
+                    <div id="playlist-displays"></div>
+                  </details>
+                  <p class="caption" id="playlist-note"></p>
+                  <div class="form-row">
+                    <button class="button primary" id="publish" disabled>Publish</button>
+                  </div>
+                </fieldset>
                 <hr/>
                 <label class="form-label" for="sync-playback-at">Synchronization time (controller time)</label>
                 <div class="form-row">

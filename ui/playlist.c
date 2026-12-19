@@ -101,7 +101,19 @@ static gboolean update_from_clock(gpointer data)
     if (playlist->interval > 0)
     {
         gint64 elapsed = (gint64)now - (gint64)playlist->start_time;
-        index = (int)((elapsed / playlist->interval) % playlist->count);
+        /* Derive position from the clock so delayed ticks cannot accumulate drift. */
+        int ends[MAX_VIEWS];
+        int cycle = 0;
+        for (int i = 0; i < playlist->count; i++)
+        {
+            cycle += playlist->durations[i] ? playlist->durations[i] : playlist->interval;
+            ends[i] = cycle;
+        }
+        gint64 position = elapsed % cycle;
+        while (index + 1 < playlist->count && position >= ends[index])
+        {
+            index++;
+        }
     }
     GtkWidget* view = GTK_WIDGET(state->views[index]);
     gtk_stack_set_visible_child(GTK_STACK(state->stack), view);
@@ -153,7 +165,8 @@ void playlist_sync(int interval, time_t start_time)
     state->rotation_timer = g_timeout_add_seconds(1, update_from_clock, NULL);
 }
 
-void playlist_apply(const char* const* urls, int count, int interval, time_t start_time)
+void playlist_apply(
+    const char* const* urls, int count, int interval, const int* durations, time_t start_time)
 {
     RendererState* state = renderer_state();
     playlist_clear();
@@ -166,6 +179,7 @@ void playlist_apply(const char* const* urls, int count, int interval, time_t sta
 
     for (int i = 0; i < state->playlist.count; i++)
     {
+        state->playlist.durations[i] = durations ? durations[i] : 0;
         WebKitWebView* view = create_web_view(i);
         state->views[i] = view;
         webkit_web_view_load_uri(view, urls[i]);

@@ -57,6 +57,17 @@ func (store *Store) UpdateDesiredStates(ctx context.Context, tenant, eventID, so
 		return nil, err
 	}
 	defer tx.Rollback()
+	records, err := updateDesired(ctx, tx, tenant, eventID, source, targets, change, now)
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return records, nil
+}
+
+func updateDesired(ctx context.Context, tx *sql.Tx, tenant, eventID, source string, targets []string, change DesiredChange, now time.Time) ([]DesiredRecord, error) {
 	if err := insertEvent(ctx, tx, tenant, eventID, source, storeTimestamp(now)); err != nil {
 		return nil, err
 	}
@@ -67,6 +78,11 @@ func (store *Store) UpdateDesiredStates(ctx context.Context, tenant, eventID, so
 			return nil, loadErr
 		}
 		if change.Content != nil {
+			// Replacing a snapshot removes any prior association. A library
+			// publication installs its new links before this transaction commits.
+			if err := detachPlaylist(ctx, tx, tenant, agentID); err != nil {
+				return nil, err
+			}
 			record.State.Content = *change.Content
 		}
 		if change.StartAt != nil {
@@ -82,7 +98,7 @@ func (store *Store) UpdateDesiredStates(ctx context.Context, tenant, eventID, so
 		record.UpdatedAt = now.UTC()
 		// The target records the revision it delivers so a later acceptance of
 		// this or a newer revision can resolve it after reconnection.
-		if _, err = tx.ExecContext(ctx, `INSERT INTO event_targets(tenant_id,event_id,agent_id,desired_generation,desired_revision) VALUES(?,?,?,?,?)`,
+		if _, err := tx.ExecContext(ctx, `INSERT INTO event_targets(tenant_id,event_id,agent_id,desired_generation,desired_revision) VALUES(?,?,?,?,?)`,
 			tenant, eventID, agentID, record.Generation, record.Revision); err != nil {
 			return nil, err
 		}
@@ -90,9 +106,6 @@ func (store *Store) UpdateDesiredStates(ctx context.Context, tenant, eventID, so
 			return nil, err
 		}
 		records = append(records, record)
-	}
-	if err = tx.Commit(); err != nil {
-		return nil, err
 	}
 	return records, nil
 }
@@ -112,9 +125,28 @@ func loadDesired(ctx context.Context, tx *sql.Tx, tenant, agentID string) (Desir
 	if err != nil {
 		return record, fmt.Errorf("decode desired-state timestamp: %w", err)
 	}
-	record.State.Content.URLs, err = collectStrings(tx.QueryContext(ctx, `SELECT url FROM desired_playlist_items WHERE agent_id=? ORDER BY position`, agentID))
+	rows, err := tx.QueryContext(ctx, `SELECT url,duration_seconds FROM desired_playlist_items WHERE agent_id=? ORDER BY position`, agentID)
 	if err != nil {
 		return record, err
+	}
+	defer rows.Close()
+	var durations []int
+	custom := false
+	for rows.Next() {
+		var url string
+		var duration int
+		if err := rows.Scan(&url, &duration); err != nil {
+			return record, err
+		}
+		record.State.Content.URLs = append(record.State.Content.URLs, url)
+		durations = append(durations, duration)
+		custom = custom || duration != 0
+	}
+	if err := rows.Err(); err != nil {
+		return record, err
+	}
+	if custom {
+		record.State.Content.Durations = durations
 	}
 	record.State.Content.ProxyAllow, err = collectStrings(tx.QueryContext(ctx, `SELECT url FROM desired_proxy_items WHERE agent_id=? ORDER BY position`, agentID))
 	if err != nil {
@@ -149,7 +181,11 @@ func replaceDesired(ctx context.Context, tx *sql.Tx, record DesiredRecord, repla
 		return err
 	}
 	for position, value := range record.State.Content.URLs {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO desired_playlist_items(agent_id,position,url) VALUES(?,?,?)`, record.AgentID, position, value); err != nil {
+		duration := 0
+		if len(record.State.Content.Durations) > 0 {
+			duration = record.State.Content.Durations[position]
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO desired_playlist_items(agent_id,position,url,duration_seconds) VALUES(?,?,?,?)`, record.AgentID, position, value, duration); err != nil {
 			return err
 		}
 	}

@@ -144,8 +144,11 @@ func TestAgentStateSurvivesDatabaseReopen(t *testing.T) {
 // Refuse prior controller formats and unrelated files before enabling WAL
 // or attempting to apply the first controller migration.
 func TestOpenRefusesUnrecognizedDatabase(t *testing.T) {
-	const previousControllerID = 0x4e445350 // NDSP
-	for _, marker := range []int{0, 1234, previousControllerID} {
+	const (
+		pairingControllerID     = 0x4e445350 // NDSP
+		scopedRolesControllerID = 0x4e445352 // NDSR
+	)
+	for _, marker := range []int{0, 1234, pairingControllerID, scopedRolesControllerID} {
 		t.Run(fmt.Sprint(marker), func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "unrelated.db")
 			db, err := sql.Open("sqlite3", path)

@@ -106,6 +106,7 @@ func (s *Server) verbosef(format string, values ...any) {
 // playlistRequest is the strict HTTP payload for replacing playlist content.
 type playlistRequest struct {
 	URLs       []string `json:"urls"`
+	Durations  []int    `json:"durations,omitempty"`
 	ProxyAllow []string `json:"proxy_allow,omitempty"`
 	Interval   int      `json:"interval,omitempty"`
 	StartAt    int64    `json:"start_at,omitempty"`

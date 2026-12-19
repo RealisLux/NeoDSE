@@ -44,6 +44,8 @@ tags:
     description: Controller admin account, global identity and token management.
   - name: Scheduler
     description: Weekly screen-power schedules; changes require schedule_manager.
+  - name: Playlists
+    description: Tenant library and selective publication. Requires content_manager.
   - name: Agent
     description: Status, desired content and actions for an individual display agent. Access is limited by tenant roles.
   - name: Agent broadcast
@@ -526,13 +528,82 @@ paths:
           required: true
           schema: { type: string, enum: [restart, reboot, shutdown] }
       responses: { '202': { $ref: '#/components/responses/QueuedEvent' }, '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '404': { $ref: '#/components/responses/NotFound' }, '409': { $ref: '#/components/responses/AgentOffline' }, '503': { $ref: '#/components/responses/ServiceUnavailable' } }
+  /api/v1/tenants/{tenantId}/playlists:
+    parameters: [ { $ref: '#/components/parameters/TenantID' } ]
+    get:
+      tags: [Playlists]
+      summary: List saved playlists and linked displays
+      responses:
+        '200':
+          description: Tenant playlists ordered by name
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: '#/components/schemas/LibraryPlaylist' } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+    post:
+      tags: [Playlists]
+      summary: Save a playlist and publish to linked displays and one-time destinations
+      description: >-
+        Omit id and revision to create a playlist. Send both to replace the playlist and
+        its complete links list. Omitted members retain their last content independently.
+        Each target receives a saved snapshot and fresh web grants, replacing previous links.
+        Omit the name for an independent copy operation with no links.
+        A multi-page publication with no start time uses one controller timestamp.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [playlist]
+              additionalProperties: false
+              properties:
+                playlist: { $ref: '#/components/schemas/LibraryPlaylist' }
+                copies: { $ref: '#/components/schemas/PlaylistTargets' }
+      responses:
+        '200':
+          description: Saved without publishing
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PlaylistResult' }
+        '202':
+          description: Saved and queued for delivery
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PlaylistResult' }
+        '400': { description: Invalid playlist or duplicate target }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { description: Duplicate name or revision conflict }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /api/v1/tenants/{tenantId}/playlists/{playlistId}:
+    parameters:
+      - { $ref: '#/components/parameters/TenantID' }
+      - { name: playlistId, in: path, required: true, schema: { type: string, pattern: '^[a-f0-9]{32}$' } }
+    delete:
+      tags: [Playlists]
+      summary: Delete a playlist and keep the current content on each display
+      parameters:
+        - { name: revision, in: query, required: true, schema: { type: integer, minimum: 1 } }
+      responses:
+        '204': { description: Deleted }
+        '400': { description: Invalid revision }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { description: Playlist changed or removed }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
   /api/v1/tenants/{tenantId}/agents/{agentId}/playlist:
     parameters: [ { $ref: '#/components/parameters/TenantID' } ]
     put:
       tags: [Agent]
       summary: Replace the active playlist
       description: >-
-        Replaces the selected agent's playlist and content-origin permissions. Requires
+        Unlinks the selected agent and replaces its playlist and content-origin permissions. Requires
         `content_manager` within the selected tenant. The controller saves the desired
         content even when the agent is offline and applies it after reconnect or restart.
       parameters: [ { $ref: '#/components/parameters/AgentID' } ]
@@ -554,7 +625,7 @@ paths:
       tags: [Agent]
       summary: Clear the playlist and restore the waiting screen
       description: >-
-        Clears the selected agent's playlist and restores the waiting screen. Requires
+        Unlinks the selected agent, clears its playlist and restores the waiting screen. Requires
         `content_manager` within the selected tenant. The controller saves this state even
         when the agent is offline and applies it after reconnect.
       parameters: [ { $ref: '#/components/parameters/AgentID' } ]
@@ -820,7 +891,7 @@ paths:
       tags: [Agent broadcast]
       summary: Replace the playlist on all agents in the tenant
       description: >-
-        Replaces playlists and content-origin permissions across agents in the selected tenant.
+        Unlinks displays and replaces playlists and content-origin permissions across agents in the selected tenant.
         Requires `content_manager`. Changes are saved for offline agents and applied after
         reconnect.
       requestBody:
@@ -833,7 +904,7 @@ paths:
       tags: [Agent broadcast]
       summary: Stop the playlist on all agents in the tenant
       description: >-
-        Clears playlists and restores the waiting screen across agents in the selected tenant.
+        Unlinks displays, clears playlists and restores the waiting screen across agents in the selected tenant.
         Requires `content_manager`. The default state is saved for offline agents and applied
         after reconnect.
       responses: { '202': { $ref: '#/components/responses/QueuedEvent' }, '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '404': { $ref: '#/components/responses/NotFound' }, '503': { $ref: '#/components/responses/ServiceUnavailable' } }
@@ -1455,6 +1526,36 @@ components:
       required: [mode]
       properties:
         mode: { type: string, enum: [default] }
+    PlaylistTargets:
+      type: array
+      uniqueItems: true
+      items: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$', not: { enum: [broadcast] } }
+    LibraryPlaylist:
+      type: object
+      additionalProperties: false
+      required: [links, content]
+      properties:
+        id: { type: string, pattern: '^[a-f0-9]{32}$' }
+        name: { type: string, maxLength: 128 }
+        revision: { type: integer, minimum: 1 }
+        links: { $ref: '#/components/schemas/PlaylistTargets' }
+        content: { $ref: '#/components/schemas/PlaylistContentState' }
+    PlaylistResult:
+      type: object
+      required: [playlist]
+      properties:
+        playlist: { $ref: '#/components/schemas/LibraryPlaylist' }
+        event_id: { type: string, description: Present only for a publication with targets }
+    PageDurations:
+      description: One value per URL in playback order. Zero inherits interval. Omit for a single page.
+      type: array
+      minItems: 2
+      maxItems: 6
+      items:
+        oneOf:
+          - { type: integer, enum: [0] }
+          - { type: integer, minimum: 10, maximum: 86400 }
+      example: [0, 45]
     PlaylistContentState:
       type: object
       additionalProperties: false
@@ -1471,7 +1572,8 @@ components:
           maxItems: 128
           description: Additional resource origins; playlist URL origins are always authorized automatically
           items: { type: string, format: uri, pattern: '^https?://' }
-        interval: { type: integer, minimum: 0, maximum: 86400, example: 30, description: 'Seconds each page stays visible, 10-86400; absent for a single page' }
+        durations: { $ref: '#/components/schemas/PageDurations' }
+        interval: { type: integer, minimum: 0, maximum: 86400, example: 30, description: 'Default seconds per page, 10-86400; absent for a single page' }
         start_at: { type: integer, format: int64, minimum: 0, maximum: 4102444800, example: 0 }
     PlaylistRequest:
       type: object
@@ -1489,7 +1591,8 @@ components:
           maxItems: 128
           description: Additional resource origins; playlist URL origins are always authorized automatically
           items: { type: string, format: uri, pattern: '^https?://' }
-        interval: { type: integer, minimum: 0, maximum: 86400, example: 30, description: 'Seconds each page stays visible. Required, 10-86400, when the playlist has several URLs; omit it for a single URL, which stays displayed' }
+        durations: { $ref: '#/components/schemas/PageDurations' }
+        interval: { type: integer, minimum: 0, maximum: 86400, example: 30, description: 'Default seconds per page. Required, 10-86400, when the playlist has several URLs; omit it for a single URL, which stays displayed' }
         start_at: { type: integer, format: int64, minimum: 0, maximum: 4102444800, example: 0, description: Omit or use 0 to start immediately; otherwise use a Unix timestamp through 2100 }
     SyncRequest:
       type: object

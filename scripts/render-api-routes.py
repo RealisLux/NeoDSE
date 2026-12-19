@@ -84,8 +84,8 @@ def render():
     routes = registered_routes()
     seen = set()
     out = [
-        '<svg xmlns="http://www.w3.org/2000/svg" width="2400" height="2220" '
-        'viewBox="0 0 2400 2220" role="img" aria-labelledby="api-title api-desc">',
+        '<svg xmlns="http://www.w3.org/2000/svg" width="2400" height="2358" '
+        'viewBox="0 0 2400 2358" role="img" aria-labelledby="api-title api-desc">',
         '<title id="api-title">NeoDSE API routes and request flow</title>',
         '<desc id="api-desc">All control API methods grouped by capability, including '
         'screen borders, serial peripherals and supported broadcasts. The request flow '
@@ -93,7 +93,7 @@ def render():
         'Public process liveness is separate from authenticated readiness.</desc>',
         '<defs>' + ''.join(f'<g id="icon-{name}">{markup}</g>'
                           for name, markup in ICONS.items()) + '</defs>',
-        rect(0, 0, 2400, 2220, "#ffffff", radius=0),
+        rect(0, 0, 2400, 2358, "#ffffff", radius=0),
         text(24, 65, "NeoDSE API routes and request flow", 52, weight=700),
         text(26, 103, "Methods and role capabilities from internal/server/routes.go · Endpoint contracts: internal/swagger/openapi.yaml", 19, "#475569"),
     ]
@@ -143,7 +143,10 @@ def render():
         ("GET", tenant + "/system/status", "Controller database readiness"),
         ("GET", tenant + "/events/{eventId}", "Durable delivery outcomes and receipts for one tenant"),
     ])
-    y = card(24, y, "CONTENT CONTROL", "content_manager · One display within the tenant", "Content", [
+    y = card(24, y, "CONTENT CONTROL", "content_manager · Tenant library and individual displays", "Content", [
+        ("GET", tenant + "/playlists", "List named playlists and linked displays"),
+        ("POST", tenant + "/playlists", "Save a playlist, link displays and publish independent copies"),
+        ("DELETE", tenant + "/playlists/{playlistId}", "Remove a playlist while keeping published content"),
         ("PUT", agent + "/playlist", "Replace the saved playlist and authorize its web destinations"),
         ("DELETE", agent + "/playlist", "Clear the saved playlist and restore the waiting screen"),
         ("POST", agent + "/playlist/sync", "Update saved playlist timing"),
@@ -269,13 +272,13 @@ def render():
                 text(952, 1844, "They can also manage their own tenant roles.", 17),
                 text(952, 1878, "Tenant admins assign functional roles to others.", 17),
                 text(952, 1912, "Display operations require explicit functional roles.", 17)))
-    out.append(rect(24, 2010, 2352, 166, "#eff6ff"))
+    out.append(rect(24, 2148, 2352, 166, "#eff6ff"))
     legend = [("Identity", "authenticated account"), ("View", "any functional role"),
               ("Content", "content_manager"), ("CEC", "cec_manager"), ("Alert", "alert_operator"),
               ("System", "system_operator"), ("Schedules", "schedule_manager"), ("Controller", "controller_admin"),
               ("Tenant", "tenant_admin"), ("Members", "membership management")]
     for index, (capability, label) in enumerate(legend):
-        x, y = 66 + (index % 5) * 460, 2060 + (index // 5) * 66
+        x, y = 66 + (index % 5) * 460, 2198 + (index // 5) * 66
         out.extend((f'<circle cx="{x}" cy="{y}" r="12" fill="{COLORS[capability]}"/>',
                     text(x + 24, y + 6, label, 19)))
     out.append('</svg>')

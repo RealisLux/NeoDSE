@@ -132,7 +132,15 @@ A timing-only update requires the previous revision of the same generation to be
 applied on the same renderer; otherwise the agent restores the full playlist.
 Newer commits clear obsolete timing-only hints.
 
-Every second, the renderer checks playback against wall-clock time. A clock
+A tenant playlist has its own revision and membership. Publication commits
+the definition, links, per-display snapshots, origin permissions and event
+targets together. A one-time copy has no membership. Direct replacement or
+clearing removes membership and advances the former playlist's revision.
+Unlinking alone leaves the display snapshot and proxy policy intact.
+
+Every second, the renderer checks playback against wall-clock time. It takes
+elapsed seconds modulo the sum of page durations and selects the first page
+whose cumulative end time exceeds that offset. A clock
 correction selects the current playlist position, or restores the waiting screen
 if the start time is now in the future, without unloading documents. Keep
 controller and display clocks [synchronized](DEPLOYMENT.md#time-synchronization).

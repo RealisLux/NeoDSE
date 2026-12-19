@@ -60,6 +60,7 @@ const (
 type ContentState struct {
 	Mode       ContentMode `json:"mode"`
 	URLs       []string    `json:"urls,omitempty"`
+	Durations  []int       `json:"durations,omitempty"` // Overrides in URL order, zero inherits Interval.
 	ProxyAllow []string    `json:"proxy_allow,omitempty"`
 	Interval   int         `json:"interval,omitempty"`
 	StartAt    int64       `json:"start_at,omitempty"`
@@ -117,7 +118,7 @@ func (content ContentState) ProxyTargets() ([]string, error) {
 func (content ContentState) validate(targets map[string]struct{}) error {
 	switch content.Mode {
 	case ContentDefault:
-		if len(content.URLs) != 0 || len(content.ProxyAllow) != 0 || content.Interval != 0 || content.StartAt != 0 {
+		if len(content.URLs) != 0 || len(content.Durations) != 0 || len(content.ProxyAllow) != 0 || content.Interval != 0 || content.StartAt != 0 {
 			return errors.New("default content contains playlist fields")
 		}
 		return nil
@@ -137,6 +138,16 @@ func (content ContentState) validate(targets map[string]struct{}) error {
 	}
 	if len(content.URLs) > 1 && (content.Interval < MinPlaylistInterval || content.Interval > MaxPlaylistInterval) {
 		return ErrPlaylistInterval
+	}
+	if content.Durations != nil {
+		if len(content.URLs) < 2 || len(content.Durations) != len(content.URLs) {
+			return errors.New("durations must match a multi-page playlist")
+		}
+		for _, seconds := range content.Durations {
+			if seconds != 0 && (seconds < MinPlaylistInterval || seconds > MaxPlaylistInterval) {
+				return ErrPlaylistInterval
+			}
+		}
 	}
 	if content.StartAt < 0 || content.StartAt > MaxPlaylistStartAt {
 		return errors.New("playlist start time is outside supported bounds")

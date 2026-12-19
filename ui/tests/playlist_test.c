@@ -211,7 +211,7 @@ static void apply_playlist(int count, int interval, time_t start)
 {
     const char* urls[]
         = { "https://example.test/one", "https://example.test/two", "https://example.test/three" };
-    playlist_apply(urls, count, interval, start);
+    playlist_apply(urls, count, interval, NULL, start);
     for (int i = 0; i < count; i++)
     {
         g_assert_cmpstr(((TestView*)state.views[i])->url, ==, urls[i]);
@@ -424,6 +424,28 @@ static void test_single_page_without_interval(void)
     finish_fixture();
 }
 
+static void test_per_page_durations(void)
+{
+    reset_fixture();
+    const char* urls[]
+        = { "https://example.test/one", "https://example.test/two", "https://example.test/three" };
+    int durations[] = { 10, 0, 30 };
+    playlist_apply(urls, 3, 20, durations, 1000);
+    tick_at(1009);
+    assert_visible(0);
+    tick_at(1010);
+    assert_visible(1);
+    tick_at(1030);
+    assert_visible(2);
+    tick_at(1060);
+    assert_visible(0);
+    tick_at(1135);
+    assert_visible(1);
+    playlist_sync(20, 1100);
+    assert_visible(2);
+    finish_fixture();
+}
+
 /* Timing updates preserve loaded documents and pending failed-document recovery. */
 static void test_sync_preserves_views_and_retry(void)
 {
@@ -517,7 +539,7 @@ static void test_replacement_and_cancellation(void)
     advance_timers(100);
     assert_visible(-1);
     apply_playlist(3, 10, 2000);
-    playlist_apply(NULL, 0, 10, 2000);
+    playlist_apply(NULL, 0, 10, NULL, 2000);
     g_assert_cmpuint(state.rotation_timer, ==, 0);
     advance_timers(100);
     assert_visible(-1);
@@ -596,6 +618,7 @@ int main(int argc, char** argv)
     g_test_add_func("/playlist/backward-step-deadline", test_backward_step_past_original_deadline);
     g_test_add_func("/playlist/active-clock-rollback", test_active_clock_rollback);
     g_test_add_func("/playlist/initial-clock-position", test_initial_clock_position);
+    g_test_add_func("/playlist/per-page", test_per_page_durations);
     g_test_add_func("/playlist/single-page-without-interval", test_single_page_without_interval);
     g_test_add_func("/playlist/sync-preserves-views-retry", test_sync_preserves_views_and_retry);
     g_test_add_func("/playlist/reload-all-views", test_reload_all_views);

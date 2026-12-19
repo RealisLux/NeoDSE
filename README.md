@@ -53,8 +53,9 @@ The [API reference](docs/README.md#api-reference) includes the route map and Ope
 
 ## Features
 
-- **Existing web content.** Rotate up to six HTTP(S) pages per playlist and
-  synchronize playback across screens. Saved content returns when a display
+- **Existing web content.** Arrange up to six HTTP(S) pages per playlist,
+  choose how long each stays visible and synchronize playback. Link screens
+  to a shared playlist or publish independent copies. Saved content returns when a display
   reconnects.
 - **Fleet management.** Manage one display or broadcast within a tenant, check live
   output and track command results through the dashboard or API.

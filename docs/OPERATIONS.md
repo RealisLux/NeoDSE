@@ -212,7 +212,37 @@ Upload JSON containing `name` and a base64-encoded `wav`. Use the returned
 ## Content and schedules
 
 First [authorize destination networks](DEPLOYMENT.md#authorize-content-networks),
-then publish one to six HTTP(S) pages to a display:
+then open **Playlists** with the `content_manager` role. Select a display to
+load its current playlist or choose **New playlist**. Add up to six HTTP(S)
+pages. Drag a handle or use the arrow buttons to change the order. Each page
+keeps its duration when moved. Leave seconds blank to use **Default seconds**.
+Check the loop time and add any **Supporting web origins** before publishing.
+
+### Share or copy a playlist
+
+Enter a unique name to save the playlist in the tenant library. Expand
+**Publish to screens** and review each destination before saving.
+
+- **Link playlist** sends this version and future publications to that screen.
+  Editing a linked display opens the shared playlist. Review the affected screens
+  before publishing.
+- **Copy once** replaces the screen's content with an independent snapshot.
+  To copy a local playlist to another screen without changing the source,
+  choose **No change** on the source and **Copy once** on the destination.
+- **Unlink, keep current** leaves the last published version on that display.
+  Deleting a library playlist also leaves its displays playing independently.
+- To edit a linked screen independently, select **Current display · independent
+  edit** and publish only to that screen. Publishing directly, broadcasting
+  or restoring the waiting screen removes existing links on the targets.
+  Reloading pages and synchronizing playback preserve links.
+
+Each screen belongs to at most one playlist. Offline screens receive their
+latest saved content on reconnect. A new publication replaces content-origin
+permissions on every destination. Display settings and power schedules stay local.
+
+### Publish through the API
+
+Send a direct playlist to one display with this request.
 
 ```bash
 neodse_api --request PUT -H 'Content-Type: application/json' \
@@ -224,8 +254,10 @@ Page origins are authorized automatically. Add API, redirect, font, script and
 CDN origins with `proxy_allow`; grants cover whole origins, not individual paths.
 Pages must work without sign-in because NeoDSE does not retain website sessions.
 
-With several pages, `interval` is required: the time each page stays visible,
-from 10 to 86400 seconds. A single page stays displayed and takes no `interval`.
+With several pages, `interval` sets the required default of 10 to 86400 seconds.
+Optional `durations` must contain one integer per URL in order. Use zero to
+inherit the default or 10 to 86400 seconds for an override. A single page stays
+displayed continuously and takes neither timing field.
 `start_at` is the Unix time when rotation starts, and the waiting screen remains
 until then; omit it or use `0` to start immediately. Displays rotate by
 wall-clock time, so playlists with the same timing stay in step. During a
@@ -233,6 +265,22 @@ sustained connection loss the display shows a disconnection screen and keeps
 the playlist views loaded. Offline displays receive saved changes when they
 reconnect. See [UI settings](CONFIGURATION.md#ui-appearance-settings) for the
 disconnect grace period.
+
+To link two displays and send a one-time copy to a third, replace the
+sample agent IDs in this request. All three use the same start time.
+
+```bash
+neodse_api --request POST -H 'Content-Type: application/json' \
+  --data '{"playlist":{"name":"Operations","links":["lobby","desk"],"content":{"mode":"playlist","urls":["https://signage.example/a","https://signage.example/b"],"interval":15,"durations":[0,45]}},"copies":["hall"]}' \
+  "https://127.0.0.1:9000/api/v1/tenants/${TENANT_ID}/playlists"
+```
+
+Use GET on the same endpoint for the library. To edit, send the playlist's
+`id`, current `revision` and complete `links` with the updated name and content.
+Omitted members keep their previous content independently. Omit `copies` unless
+you want to send another copy. An empty `links` array saves a named playlist
+without linked screens. On a 409 conflict, check the name and reload the
+library before editing. Delete with `DELETE /api/v1/tenants/{tenantId}/playlists/{playlistId}?revision=N`.
 
 <details>
 <summary>Reload pages, restore the waiting screen or revoke web access</summary>

@@ -97,10 +97,11 @@ type uiPlaybackRequest struct {
 
 // uiPlaylistRequest supplies one validated playlist to the local UI.
 type uiPlaylistRequest struct {
-	Command  string   `json:"cmd"`
-	URLs     []string `json:"urls"`
-	Interval int      `json:"interval,omitempty"`
-	StartAt  int64    `json:"start_at,omitempty"`
+	Command   string   `json:"cmd"`
+	URLs      []string `json:"urls"`
+	Durations []int    `json:"durations,omitempty"`
+	Interval  int      `json:"interval,omitempty"`
+	StartAt   int64    `json:"start_at,omitempty"`
 }
 
 // uiBannerRequest supplies one validated transient overlay to the local UI.

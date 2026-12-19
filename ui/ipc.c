@@ -45,7 +45,7 @@ static const struct
     const char* members[8];
 } commands[] = {
     [UPDATE_DEFAULT] = { .name = "default" },
-    [UPDATE_PLAYLIST] = { "playlist", { "urls", "interval", "start_at" } },
+    [UPDATE_PLAYLIST] = { "playlist", { "urls", "interval", "durations", "start_at" } },
     [UPDATE_PROXY_CONFIG] = { "proxy_config", { "url" } },
     [UPDATE_PROXY_AUTH] = { "proxy_auth", { "agent_id", "token" } },
     [UPDATE_SETTINGS] = { .name = "settings" },
@@ -68,6 +68,7 @@ typedef struct
     const char* urls[MAX_VIEWS];
     int count;
     int interval;
+    int durations[MAX_VIEWS];
     time_t start_time;
     const char* proxy_url;
     const char* agent_id;
@@ -179,7 +180,7 @@ static void apply_message_now(Message* m)
         g_print("[IPC] Default display applied\n");
         break;
     case UPDATE_PLAYLIST:
-        playlist_apply(m->urls, m->count, m->interval, m->start_time);
+        playlist_apply(m->urls, m->count, m->interval, m->durations, m->start_time);
         g_print("[IPC] Playlist applied count=%d interval=%d start_at=%" G_GINT64_FORMAT "\n",
             m->count, m->interval, (gint64)m->start_time);
         break;
@@ -361,6 +362,25 @@ static gboolean read_playback(JsonObject* obj, Message* m)
     if (count == 0 || count > MAX_VIEWS || !neodse_valid_playlist_interval(interval, count))
     {
         return FALSE;
+    }
+    JsonNode* durations = json_object_get_member(obj, "durations");
+    if (durations)
+    {
+        if (count < 2 || !JSON_NODE_HOLDS_ARRAY(durations)
+            || json_array_get_length(json_node_get_array(durations)) != count)
+        {
+            return FALSE;
+        }
+        for (guint i = 0; i < count; i++)
+        {
+            JsonNode* node = json_array_get_element(json_node_get_array(durations), i);
+            if (!JSON_NODE_HOLDS_VALUE(node) || json_node_get_value_type(node) != G_TYPE_INT64
+                || !neodse_valid_playlist_timing(json_node_get_int(node), 0))
+            {
+                return FALSE;
+            }
+            m->durations[i] = (int)json_node_get_int(node);
+        }
     }
     m->count = (int)count;
     for (guint i = 0; i < count; i++)

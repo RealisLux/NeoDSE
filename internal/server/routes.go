@@ -30,6 +30,13 @@ func (s *Server) registerAPIRoutes(mux *http.ServeMux) {
 	s.registerAPIPath(mux, "/api/v1/tenants/{tenantId}/inventory", map[string]apiRoute{
 		http.MethodGet: {capability: capTenant, handler: s.displayInventory},
 	})
+	s.registerAPIPath(mux, "/api/v1/tenants/{tenantId}/playlists", map[string]apiRoute{
+		http.MethodGet:  {capability: capContent, handler: s.listPlaylists},
+		http.MethodPost: {capability: capContent, handler: s.publishPlaylist},
+	})
+	s.registerAPIPath(mux, "/api/v1/tenants/{tenantId}/playlists/{playlistId}", map[string]apiRoute{
+		http.MethodDelete: {capability: capContent, handler: s.deletePlaylist},
+	})
 	agentMux := http.NewServeMux()
 	broadcastMux := http.NewServeMux()
 	mux.Handle("/api/v1/tenants/{tenantId}/agents/broadcast/", broadcastMux)

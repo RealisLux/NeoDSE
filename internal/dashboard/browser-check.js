@@ -6,7 +6,7 @@
 (() => {
   const originalFetch = window.fetch;
   const requests = [];
-  let lastSettingsEdit, diagnosticsSignal;
+  let lastSettingsEdit, diagnosticsSignal, playlistRequest;
   const serialBodies = [];
   const holds = new Map();
   let degraded = false;
@@ -58,6 +58,13 @@
     if (path === "/api/v1/service-accounts")
       return options.method === "POST" ? json({ token: "secret-once" }, 201) :
         json([{ id: "operator", name: "Operator" }, { id: "account-" + login, name: "Admin", global_roles }]);
+    if (path.endsWith("/playlists")) {
+      if (options.method === "POST") {
+        playlistRequest = JSON.parse(options.body);
+        return json({ playlist: { ...playlistRequest.playlist, id: "saved", revision: 1 } });
+      }
+      return json(playlistRequest ? [{ ...playlistRequest.playlist, id: "saved", revision: 1 }] : []);
+    }
     if (path === "/api/v1/tenants/demo/sounds")
       return json([{ id: "bell", name: "Lobby bell", bytes: 4096 }]);
     if (path === "/api/v1/tenants/demo/display-settings" || path === "/api/v1/tenants/demo/agents/alpha/settings") {
@@ -597,6 +604,42 @@
             && $("beacon-period").value === $("beacon-period").defaultValue,
           "previous account draft retained",
         );
+      });
+      await test("playlist order, durations, selection and shared editing", async () => {
+        await login("content_manager");
+        await select("alpha");
+        document.querySelector('[data-view="playlists"]').click();
+        const rows = $("playlist-rows");
+        const input = (field, value) => {
+          field.value = value;
+          field.dispatchEvent(new Event("input", { bubbles: true }));
+        };
+        assert($("urls").value.includes("alpha-private"), "current playlist missing");
+        $("playlist-add").click();
+        const second = rows.lastElementChild;
+        input(second.querySelector(".page-url"), "https://ops.example/");
+        input(second.querySelector(".page-time input"), "42");
+        second.querySelector('[data-move="-1"]').click();
+        assert($("urls").value === "https://ops.example/", "page did not move");
+        assert($("playlist-total").textContent.includes("57s"), "incorrect loop duration");
+        input($("playlist-name"), "Operations");
+        $("playlist-targets").open = true;
+        const [a, b] = $("playlist-displays").querySelectorAll("select");
+        a.value = "link";
+        a.dispatchEvent(new Event("change"));
+        b.value = "copy";
+        b.dispatchEvent(new Event("change"));
+        $("publish").click();
+        await until(() => $("playlist-source").value === "saved" && !$("publish").disabled, "library publication");
+        const { playlist, copies } = playlistRequest;
+        assert(playlist.content.durations.join() === "42,0" && playlist.content.urls[0] === "https://ops.example/",
+          "duration separated from page");
+        assert(playlist.links.join() === "alpha" && copies.join() === "beta", "display assignments");
+        assert($("playlist-displays").querySelectorAll("select")[1].value === "skip", "copy retained as target");
+        rows.firstElementChild.querySelector("[data-remove]").click();
+        assert($("playlist-total").textContent.includes("continuously"), "single-page timer retained");
+        playlistRequest = null;
+        document.querySelector('[data-view="fleet"]').click();
       });
       await test("playlist details render controller values as text", async () => {
         await login();

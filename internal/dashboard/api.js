@@ -25,7 +25,7 @@ export function createAPI(fetcher = fetch, onUnauthorized = () => {}) {
 
   // signalFor selects the cancellation lifetime that owns an API path.
   function signalFor(path) {
-    const targetScoped = /^\/api\/v1\/tenants\/[^/]+\/(agents\/|events\/)/.test(path);
+    const targetScoped = /^\/api\/v1\/tenants\/[^/]+\/(agents\/|events\/|playlists(?:\/|$))/.test(path);
     return targetScoped ? target.signal : session.signal;
   }
 

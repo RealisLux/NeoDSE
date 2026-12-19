@@ -1,5 +1,5 @@
--- Controller database with independent global and tenant roles (NDSR).
-PRAGMA application_id = 0x4e445352;
+-- Controller database with scoped roles and a tenant playlist library (NDSL).
+PRAGMA application_id = 0x4e44534c;
 
 CREATE TABLE tenants(
     id TEXT PRIMARY KEY CHECK(length(id)=32),
@@ -19,6 +19,25 @@ CREATE TABLE agent_credentials(
     UNIQUE(tenant_id,agent_id)
 ) STRICT;
 
+CREATE TABLE playlists(
+    tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+    id TEXT NOT NULL CHECK(length(id)=32),
+    name TEXT NOT NULL COLLATE NOCASE CHECK(length(name) BETWEEN 1 AND 128),
+    revision INTEGER NOT NULL CHECK(revision>0),
+    content TEXT NOT NULL,
+    PRIMARY KEY(tenant_id,id),
+    UNIQUE(tenant_id,name)
+) STRICT;
+
+CREATE TABLE playlist_links(
+    tenant_id TEXT NOT NULL,
+    playlist_id TEXT NOT NULL,
+    agent_id TEXT PRIMARY KEY,
+    FOREIGN KEY(tenant_id,playlist_id) REFERENCES playlists(tenant_id,id) ON DELETE CASCADE,
+    FOREIGN KEY(tenant_id,agent_id) REFERENCES agent_credentials(tenant_id,agent_id) ON DELETE CASCADE
+) STRICT;
+CREATE INDEX playlist_members ON playlist_links(tenant_id,playlist_id);
+
 CREATE TABLE desired_states(
     agent_id TEXT PRIMARY KEY,
     generation TEXT NOT NULL CHECK(length(generation) = 32),
@@ -34,6 +53,8 @@ CREATE TABLE desired_playlist_items(
     agent_id TEXT NOT NULL,
     position INTEGER NOT NULL CHECK(position >= 0 AND position < 6),
     url TEXT NOT NULL CHECK(length(url) BETWEEN 1 AND 8192),
+    -- Zero inherits the playlist interval.
+    duration_seconds INTEGER NOT NULL CHECK(duration_seconds = 0 OR duration_seconds BETWEEN 10 AND 86400),
     PRIMARY KEY(agent_id, position),
     FOREIGN KEY(agent_id) REFERENCES desired_states(agent_id) ON DELETE CASCADE
 ) STRICT;

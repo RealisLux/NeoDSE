@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: MIT
 // Project: https://github.com/RealisLux/NeoDSE
 
+import { createPlaylistEditor, playlistSummary } from "./playlists.js";
 import { createDiagnostics } from "./diagnostics.js";
 import { operatorRoles, showAdministration } from "./admin.js";
 import { createAPI, isCancelled } from "./api.js";
@@ -18,16 +19,6 @@ const apiClient = createAPI(undefined, () => {
   notify("Authentication failed. Connect again.", true);
 });
 const visibleRefreshInterval = 30000;
-// Playlists with several pages mirror the controller's page-time bounds; a
-// single page has no interval.
-const minPlaylistInterval = 10;
-const maxPlaylistInterval = 86400;
-// playlistSummary describes rotation only when there is more than one page.
-function playlistSummary(content) {
-  const count = (content.urls || []).length;
-  if (count === 1) return "1 page, shown continuously";
-  return `${count} pages · each shown ${content.interval}s`;
-}
 let tenants = [], tenant = null, controllerAdmin = false;
 let adminController;
 const tenantBase = () => `/api/v1/tenants/${encodeURIComponent(tenant.id)}`;
@@ -60,6 +51,10 @@ let stateLoadRevision = 0,
 const $ = (id) => document.getElementById(id);
 const api = apiClient.request;
 const diagnostics = createDiagnostics(api);
+const playlists = createPlaylistEditor({
+  api, command, notify, displayName, trackEvent, isCancelled,
+  refreshState: () => !broadcast && selected && loadState(),
+});
 
 function syncDiagnostics() {
   const allowed = roles.has("system_operator");
@@ -537,13 +532,15 @@ async function loadState(options = {}) {
     ).json();
     if (revision !== stateLoadRevision) return;
     const c = state.content || {};
+    if (!broadcast) playlists.loadDisplay(selected.agent_id, state);
     $("content-title").textContent =
       c.mode === "playlist"
         ? `Playlist · revision ${state.revision}`
         : `Status page · revision ${state.revision}`;
     $("content-detail").textContent =
       c.mode === "playlist"
-        ? [playlistSummary(c), ...(c.urls || [])].join("\n")
+        ? [playlistSummary(c), ...c.urls.map((url, i) =>
+          c.urls.length === 1 ? url : (c.durations?.[i] || c.interval) + "s · " + url)].join("\n")
         : "The built-in local status page is active.";
   } catch (e) {
     if (isCancelled(e) || revision !== stateLoadRevision) return;
@@ -626,7 +623,7 @@ function setTargetControls() {
   $("broadcast-title").textContent = tenant ? broadcastLabel() : "";
   document
     .querySelectorAll(
-      "[data-action], [data-alert], [data-operation], [data-serial-command], #publish, #reload-content, #sync-playback, #send-banner",
+      "[data-action], [data-alert], [data-operation], [data-serial-command], #reload-content, #sync-playback, #send-banner",
     )
     .forEach((el) => {
       const action =
@@ -634,7 +631,7 @@ function setTargetControls() {
         el.dataset.alert ||
         el.dataset.operation ||
         (el.dataset.serialCommand ? "serial" : undefined) ||
-        (el.id === "publish" || el.id === "reload-content" || el.id === "sync-playback"
+        (el.id === "reload-content" || el.id === "sync-playback"
           ? "playlist"
           : "banner");
       const requiresOnline =
@@ -646,6 +643,11 @@ function setTargetControls() {
         !canOperate(roles, action) ||
         (requiresOnline && !broadcast && !online(selected));
     });
+  playlists.scope({
+    base: tenant && roles.has("content_manager") ? tenantBase() : null,
+    target: broadcast ? "*" : selected?.agent_id,
+    agents, pending: pendingSelection !== null,
+  });
   const scheduleDisabled =
     !ready || broadcast || !scheduleReady || Boolean(scheduleMutation) || !roles.has("schedule_manager");
   $("save-schedule").disabled = scheduleDisabled;
@@ -778,6 +780,7 @@ function clearTenant() {
   apiClient.resetTarget();
   targetDialog.close();
   tenant = null;
+  playlists.scope({ base: null, agents: [] });
   roles.clear();
   diagnostics();
   pendingSelection = null;
@@ -1063,35 +1066,6 @@ $("target-broadcast").addEventListener("click", async () => {
   targetDialog.close();
   await stopDisplay();
 });
-// maxPlaylistURLs mirrors the controller's playlist page limit.
-const maxPlaylistURLs = 6;
-$("publish").addEventListener("click", () => {
-  const urls = $("urls")
-    .value.split("\n")
-    .map((s) => s.trim())
-    .filter(Boolean);
-  if (!urls.length) return notify("Add at least one HTTP(S) playlist URL.", true);
-  if (urls.length > maxPlaylistURLs)
-    return notify(`A playlist can contain at most ${maxPlaylistURLs} URLs.`, true);
-  // A single page does not rotate, so only several pages send an interval.
-  const playlist = { urls };
-  if (urls.length > 1) {
-    playlist.interval = Number($("interval").value);
-    if (
-      !Number.isInteger(playlist.interval) ||
-      playlist.interval < minPlaylistInterval ||
-      playlist.interval > maxPlaylistInterval
-    )
-      return notify(
-        `Interval must be between ${minPlaylistInterval} and ${maxPlaylistInterval} seconds.`,
-        true,
-      );
-  }
-  command("playlist", {
-    method: "PUT",
-    body: JSON.stringify(playlist),
-  }).then((data) => data && !broadcast && loadState());
-});
 $("reload-content").addEventListener("click", () =>
   command("playlist/reload", { method: "POST" }),
 );
@@ -1107,6 +1081,7 @@ $("sync-playback").addEventListener("click", () => {
 document.querySelectorAll("[data-action]").forEach((el) =>
   el.addEventListener("click", () => {
     const action = el.dataset.action;
+    if (action === "playlist" && !confirm("Restore the waiting screen and unlink " + confirmationTarget() + "?")) return;
     if (
       action === "display/off" &&
       !confirm(
@@ -1115,7 +1090,11 @@ document.querySelectorAll("[data-action]").forEach((el) =>
     )
       return;
     command(action, { method: el.dataset.method || "POST" }).then(
-      (data) => data && action === "playlist" && !broadcast && loadState(),
+      (data) => {
+        if (!data || action !== "playlist") return;
+        playlists.reload();
+        if (!broadcast) loadState();
+      },
     );
   }),
 );

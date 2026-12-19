@@ -28,7 +28,14 @@ func (s *Server) handlePlaylist(w http.ResponseWriter, r *http.Request, target s
 		if !decodeJSONBody(w, r, &request) {
 			return
 		}
-		content = instruction.ContentState{Mode: instruction.ContentPlaylist, URLs: request.URLs, ProxyAllow: request.ProxyAllow, Interval: request.Interval, StartAt: request.StartAt}
+		content = instruction.ContentState{
+			Mode: instruction.ContentPlaylist, URLs: request.URLs, Durations: request.Durations,
+			ProxyAllow: request.ProxyAllow, Interval: request.Interval, StartAt: request.StartAt,
+		}
+		// Use one clock origin for broadcasts and reconnects, even for an immediate start.
+		if content.StartAt == 0 && len(content.URLs) > 1 {
+			content.StartAt = time.Now().Unix()
+		}
 		if err := content.Validate(); err != nil {
 			message := "invalid playlist"
 			if errors.Is(err, instruction.ErrSinglePageInterval) || errors.Is(err, instruction.ErrPlaylistInterval) {

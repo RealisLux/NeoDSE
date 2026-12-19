@@ -737,3 +737,45 @@ input[type="checkbox"] { accent-color: var(--accent); width: 16px; height: 16px;
   .log-tools label:last-child, .log-entry code { grid-column:1/-1; }
   .log-entry { grid-template-columns: 1fr 1fr 1fr; gap:5px; }
 }
+
+/* Ordered playlist editor */
+#playlist-editor { border: 0; margin: 0; padding: 0; min-width: 0; container-type: inline-size; }
+#playlist-editor .form-row + label { margin-top: 14px; }
+.playlist-line, #playlist-default, .page-time, .page-buttons, #playlist-displays label {
+  display: flex; align-items: center; gap: 8px;
+}
+.playlist-line, #playlist-displays label { justify-content: space-between; flex-wrap: wrap; }
+.playlist-line { margin: 18px 0 10px; }
+#playlist-total, #playlist-default, .page-time { font-size: 13px; color: var(--text); }
+#playlist-default .field, .page-time .field { width: 96px; }
+.page-time .field:placeholder-shown { background: var(--canvas); }
+.playlist-page {
+  display: grid; grid-template-columns: auto minmax(0,1fr) auto auto;
+  align-items: center; gap: 10px; border-bottom: 1px solid var(--line); padding: 10px 0;
+}
+.playlist-page.drag-over { background: var(--tint); }
+.playlist-grip {
+  color: var(--text); cursor: grab; font-weight: 600; user-select: none;
+  border-left: 4px solid var(--page-color); padding: 6px; white-space: nowrap;
+}
+.page-buttons { gap: 1px; }
+.page-buttons button { font-size: 19px; }
+#playlist-bar { display: flex; height: 7px; gap: 3px; border-radius: 5px; overflow: hidden; }
+#playlist-editor details { border-top: 1px solid var(--line); margin-top: 14px; padding-top: 14px; }
+#playlist-editor summary { font-weight: 600; cursor: pointer; }
+#playlist-allow { margin-top: 10px; }
+#playlist-displays label { margin-top: 10px; }
+#playlist-displays select { width: 195px; max-width: 100%; }
+#playlist-displays { max-height: 330px; overflow-y: auto; }
+@container (max-width: 570px) {
+  .playlist-page { grid-template-columns: minmax(0,1fr) auto; }
+  .page-url { grid-row: 1; grid-column: 1/-1; }
+  .playlist-grip { grid-row: 2; grid-column: 1; justify-self: start; }
+  .page-time { grid-row: 2; grid-column: 1; margin-left: 48px; }
+  .page-time .field { width: 80px; padding-inline: 6px; }
+  .page-buttons { grid-row: 2; grid-column: 2; }
+}
+@container (max-width: 280px) {
+  .page-time { grid-column: 1/-1; }
+  .page-buttons { grid-row: 3; grid-column: 1/-1; justify-content: end; }
+}

@@ -115,10 +115,12 @@ void webview_set_proxy_auth(const char* agent_id, const char* token)
 }
 
 static int last_playlist_interval;
+static int first_page_duration;
 static int last_sync_interval;
 
 /* playlist_apply records validated playlist dispatches. */
-void playlist_apply(const char* const* urls, int count, int interval, time_t start_time)
+void playlist_apply(
+    const char* const* urls, int count, int interval, const int* durations, time_t start_time)
 {
     for (int i = 0; i < count; i++)
     {
@@ -126,6 +128,8 @@ void playlist_apply(const char* const* urls, int count, int interval, time_t sta
     }
     (void)start_time;
     playlist_calls++;
+    g_assert_nonnull(durations);
+    first_page_duration = durations[0];
     last_playlist_interval = interval;
     g_assert_cmpint(count, ==, expected_playlist_count);
 }
@@ -214,6 +218,14 @@ static void test_malformed_messages(void)
         "{\"cmd\":\"proxy_config\",\"enabled\":true,\"url\":\"http://127.0.0.1:3129\"}",
         "{\"cmd\":\"proxy_auth\",\"agent_id\":\"display-01\",\"token\":\"bad\"}",
         "{\"cmd\":\"playlist\",\"urls\":[]}",
+        "{\"cmd\":\"playlist\",\"urls\":[\"https://example.test/a\",\"https://example.test/"
+        "b\"],\"interval\":20,\"durations\":[10]}",
+        "{\"cmd\":\"playlist\",\"urls\":[\"https://example.test/a\",\"https://example.test/"
+        "b\"],\"interval\":20,\"durations\":[10,9]}",
+        "{\"cmd\":\"playlist\",\"urls\":[\"https://example.test/a\",\"https://example.test/"
+        "b\"],\"interval\":20,\"durations\":[10,86401]}",
+        "{\"cmd\":\"playlist\",\"urls\":[\"https://example.test/a\",\"https://example.test/"
+        "b\"],\"interval\":20,\"durations\":[10,false]}",
         "{\"cmd\":\"playlist\",\"urls\":[\"file:///etc/passwd\"]}",
         ("{\"cmd\":\"playlist\",\"urls\":[\"https://example.test\"],\"proxy_allow\":[\"https://"
          "example.test\"]}"),
@@ -536,7 +548,7 @@ static void test_maximum_encoded_playlist(void)
         }
         g_string_append_c(message, '"');
     }
-    g_string_append(message, "],\"interval\":86400}");
+    g_string_append(message, "],\"interval\":86400,\"durations\":[42,0,11,10,86400,0]}");
     g_assert_cmpuint(message->len, >, 65536);
     g_assert_cmpuint(message->len, <, NEODSE_IPC_MAX_BYTES);
     remote_content_ready = TRUE;
@@ -545,6 +557,7 @@ static void test_maximum_encoded_playlist(void)
     g_assert_true(process(message->str));
     g_string_free(message, TRUE); /* The queued playlist must own its parsed URLs. */
     assert_playlist_applied(before);
+    g_assert_cmpint(first_page_duration, ==, 42);
     expected_playlist_count = 1;
     remote_content_ready = FALSE;
 }

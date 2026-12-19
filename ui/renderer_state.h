@@ -44,6 +44,7 @@ typedef struct
 {
     int count;
     int interval;
+    int durations[MAX_VIEWS];
     time_t start_time;
     gboolean started;
 } Playlist;

@@ -22,6 +22,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -47,6 +48,7 @@ type agentUIFixture struct {
 	mu               sync.Mutex
 	mode             string
 	urls             []string
+	durations        []int
 	pairingCode      string
 	borderWidth      int
 	proxyToken       string
@@ -96,13 +98,14 @@ func newAgentUIFixtureAt(t *testing.T, path string) *agentUIFixture {
 					return
 				}
 				var request struct {
-					Command string   `json:"cmd"`
-					URL     string   `json:"url"`
-					Token   string   `json:"token"`
-					URLs    []string `json:"urls"`
-					Code    string   `json:"code"`
-					Width   int      `json:"border_width"`
-					Stage   string   `json:"stage"`
+					Command   string   `json:"cmd"`
+					URL       string   `json:"url"`
+					Token     string   `json:"token"`
+					URLs      []string `json:"urls"`
+					Durations []int    `json:"durations"`
+					Code      string   `json:"code"`
+					Width     int      `json:"border_width"`
+					Stage     string   `json:"stage"`
 				}
 				if err := json.Unmarshal(data, &request); err != nil {
 					t.Error("agent sent invalid IPC JSON")
@@ -139,7 +142,7 @@ func newAgentUIFixtureAt(t *testing.T, path string) *agentUIFixture {
 						break
 					}
 					ui.mu.Lock()
-					ui.mode, ui.urls = request.Command, request.URLs
+					ui.mode, ui.urls, ui.durations = request.Command, request.URLs, request.Durations
 					ui.updates++
 					ui.mu.Unlock()
 				case "reload":
@@ -406,8 +409,17 @@ func TestRealAgentIntegration(t *testing.T) {
 		}
 	}
 	route := testBase + "/agents/" + cfg.Agent.ID
+	shared := `{"playlist":{"name":"Shared","links":["` + cfg.Agent.ID + `"],"content":{"mode":"playlist","urls":["https://display.example/b","https://display.example/a"],"interval":15,"durations":[42,0]}}}`
+	event := fleetRequest(t, client, api.URL, token, "POST", testBase+"/playlists", shared)
+	fleetWaitEvent(t, controller, failures, event, 1, "accepted")
+	ui.mu.Lock()
+	matched := slices.Equal(ui.urls, []string{"https://display.example/b", "https://display.example/a"}) && slices.Equal(ui.durations, []int{42, 0})
+	ui.mu.Unlock()
+	if !matched {
+		t.Fatal("shared playlist order or timing lost before renderer IPC")
+	}
 	const firstURL = "https://display.example/first"
-	event := fleetRequest(t, client, api.URL, token, "PUT", route+"/playlist", `{"urls":["`+firstURL+`"]}`)
+	event = fleetRequest(t, client, api.URL, token, "PUT", route+"/playlist", `{"urls":["`+firstURL+`"]}`)
 	fleetWaitEvent(t, controller, failures, event, 1, "accepted")
 	if !ui.displaying(firstURL) {
 		t.Fatal("accepted desired state did not reach renderer IPC")

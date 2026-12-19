@@ -275,7 +275,7 @@ func (a *Agent) applyContentState(content instruction.ContentState) error {
 		return err
 	}
 	return a.sendUICommand(uiPlaylistRequest{
-		Command: "playlist", URLs: content.URLs,
+		Command: "playlist", URLs: content.URLs, Durations: content.Durations,
 		Interval: content.Interval, StartAt: content.StartAt,
 	})
 }

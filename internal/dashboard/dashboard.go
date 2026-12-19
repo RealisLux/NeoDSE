@@ -24,7 +24,7 @@ var stylesheet []byte
 //go:embed fleet.svg
 var fleetSVG []byte
 
-//go:embed app.js admin.js settings.js api.js events.js diagnostics.js display.js
+//go:embed app.js playlists.js admin.js settings.js api.js events.js diagnostics.js display.js
 var scripts embed.FS
 
 // RegisterRoutes installs the dashboard at the server root. Authentication is
@@ -35,7 +35,7 @@ func RegisterRoutes(mux *http.ServeMux) {
 	mux.Handle("/dashboard/dashboard.css", webasset.Handler(stylesheet, "text/css; charset=utf-8", webasset.NoStore, ""))
 	mux.Handle("/dashboard/fleet.svg", webasset.Handler(fleetSVG, "image/svg+xml", webasset.CacheDay, ""))
 	mux.Handle("/dashboard/logo.png", webasset.Handler(webasset.LogoPNG, "image/png", webasset.CacheDay, ""))
-	for _, name := range []string{"app.js", "admin.js", "settings.js", "api.js", "events.js", "diagnostics.js", "display.js"} {
+	for _, name := range []string{"app.js", "playlists.js", "admin.js", "settings.js", "api.js", "events.js", "diagnostics.js", "display.js"} {
 		source, err := scripts.ReadFile(name)
 		if err != nil {
 			panic(err) // All modules are required at build time.
