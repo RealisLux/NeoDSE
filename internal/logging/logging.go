@@ -29,7 +29,7 @@ type redactingWriter struct {
 	destination io.Writer
 }
 
-var secretField = regexp.MustCompile(`(?i)\b(token|psk|signature|nonce|authorization|password|setup_code|csrf|__Host-neodse)(=|:[[:space:]]*)("[^"]*"|'[^']*'|(?:Bearer|Basic)[[:space:]]+\S+|\S+)`)
+var secretField = regexp.MustCompile(`(?i)\b(token|psk|signature|nonce|authorization|password|setup_code|totp_key|totp_secret|recovery_code|challenge|qr|code|csrf|__Host-neodse)(=|:[[:space:]]*)("[^"]*"|'[^']*'|(?:Bearer|Basic)[[:space:]]+\S+|\S+)`)
 
 // Write emits one bounded redacted line without wrapping it in a JSON envelope.
 func (writer redactingWriter) Write(value []byte) (int, error) {
@@ -65,7 +65,7 @@ func sanitizeLogMessage(value []byte) string {
 // DiagnosticMessage removes credentials and endpoints before exporting a journal
 // message. Suppress the remainder of a line after any sensitive field, since
 // quoted values and header payloads can contain spaces or embedded tokens.
-var sensitive = regexp.MustCompile(`(?i)(?:\b(?:https?|wss?|ftp|file)://|\b(?:bearer|basic)\s+|nds_[a-z0-9_]+|(?:password|passwd|pwd|authorization|cookie|token|setup_code|csrf|__Host-neodse|api[-_]?key|secret|signature|psk|nonce|credential|pairing[-_ ]?code|private[-_ ]?key)["']?\s*[:= ]|-----BEGIN |[a-z0-9_+/=-]{40,})`)
+var sensitive = regexp.MustCompile(`(?i)(?:\b(?:https?|wss?|ftp|file)://|\b(?:bearer|basic)\s+|nds_[a-z0-9_]+|(?:password|passwd|pwd|authorization|cookie|token|setup_code|totp_key|totp_secret|recovery_code|challenge|\bqr|\bcode|csrf|__Host-neodse|api[-_]?key|secret|signature|psk|nonce|credential|pairing[-_ ]?code|private[-_ ]?key)["']?\s*[:= ]|-----BEGIN |[a-z0-9_+/=-]{40,})`)
 var pairingCode = regexp.MustCompile(`\b[A-HJ-NP-Z2-9]{4}-?[A-HJ-NP-Z2-9]{4}\b`)
 
 func DiagnosticMessage(text string) string {

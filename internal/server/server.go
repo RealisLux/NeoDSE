@@ -30,10 +30,11 @@ type Config = config.Server
 // Server owns all dependencies and mutable state for one control-server instance.
 type Server struct {
 	providers                        []auth.Provider
-	loginAttempts                    pairingLimiter
+	loginAttempts, totpAttempts      pairingLimiter
 	loginSlots                       chan struct{}
 	browserMu                        sync.Mutex
 	browsers                         map[sessionKey]*browserSession
+	pendingLogins                    map[sessionKey]*pendingLogin
 	settingsChanged                  chan struct{}
 	pairingRequests, pairingAttempts pairingLimiter
 
@@ -74,6 +75,7 @@ func newServer(serverConfig Config, version string) *Server {
 	return &Server{
 		loginSlots:      make(chan struct{}, 4),
 		browsers:        make(map[sessionKey]*browserSession),
+		pendingLogins:   make(map[sessionKey]*pendingLogin),
 		settingsChanged: make(chan struct{}, 1),
 		config:          serverConfig,
 		version:         version,

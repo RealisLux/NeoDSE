@@ -87,17 +87,19 @@ type CECSettings struct {
 
 // Server is the complete control-server configuration.
 type Server struct {
-	Authentication Authentication `yaml:"authentication,omitempty"`
+	Authentication Authentication `yaml:"authentication"`
 	Server         ServerSettings `yaml:"server"`
 }
 
-// Authentication configures optional directory access and browser session lifetimes.
+// Authentication configures dashboard providers, second factors and session lifetimes.
 type Authentication struct {
-	DisableLocal      bool `yaml:"disable_local,omitempty"`
-	DisableTokenLogin bool `yaml:"disable_token_login,omitempty"`
-	LDAP              LDAP `yaml:"ldap,omitempty"`
-	IdleMinutes       int  `yaml:"idle_minutes,omitempty"`
-	MaxMinutes        int  `yaml:"max_minutes,omitempty"`
+	TOTPKey           string `yaml:"totp_key"`
+	RequireTOTP       bool   `yaml:"require_totp,omitempty"`
+	DisableLocal      bool   `yaml:"disable_local,omitempty"`
+	DisableTokenLogin bool   `yaml:"disable_token_login,omitempty"`
+	LDAP              LDAP   `yaml:"ldap,omitempty"`
+	IdleMinutes       int    `yaml:"idle_minutes,omitempty"`
+	MaxMinutes        int    `yaml:"max_minutes,omitempty"`
 }
 
 type LDAP struct {
@@ -247,6 +249,9 @@ func LoadServer(path string) (Server, error) {
 		return cfg, err
 	}
 	a := &cfg.Authentication
+	if _, err := keyderivation.ParsePSK(a.TOTPKey); err != nil || a.TOTPKey == strings.Repeat("0", 64) || strings.EqualFold(a.TOTPKey, cfg.Server.ProxyInternalPSK) {
+		return Server{}, errors.New("authentication.totp_key must be an independent 32-byte random key encoded as 64 hex characters")
+	}
 	if a.IdleMinutes == 0 {
 		a.IdleMinutes = 30
 	}

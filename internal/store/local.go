@@ -1,4 +1,4 @@
-// File purpose: Enrolls password-only accounts and rechecks their session authority.
+// File purpose: Enrolls local password accounts and rechecks their session authority.
 // Copyright (c) 2026 RealisLux
 // SPDX-License-Identifier: MIT
 // Project: https://github.com/RealisLux/NeoDSE

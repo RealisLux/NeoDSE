@@ -32,9 +32,9 @@ func TestRedactingWriterProducesPlainText(t *testing.T) {
 func TestSanitizeLogMessageRedactsSecrets(t *testing.T) {
 	t.Parallel()
 
-	input := []byte(`token=abc psk: "def ghi" signature='jkl' nonce: mno Authorization: Bearer-secret safe=value`)
+	input := []byte(`token=abc psk: "def ghi" signature='jkl' nonce: mno Authorization: Bearer-secret totp_key=k123 totp_secret=otp456 recovery_code=backup123 challenge=c789 code=042361 qr=q123 safe=value`)
 	got := sanitizeLogMessage(input)
-	for _, secret := range []string{"abc", "def ghi", "jkl", "mno", "Bearer-secret"} {
+	for _, secret := range []string{"abc", "def ghi", "jkl", "mno", "Bearer-secret", "k123", "otp456", "backup123", "c789", "042361", "q123"} {
 		if strings.Contains(got, secret) {
 			t.Fatalf("secret %q remained in sanitized message %q", secret, got)
 		}

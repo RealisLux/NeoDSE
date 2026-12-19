@@ -111,7 +111,7 @@ export function createAPI(fetcher = fetch, onUnauthorized = () => {}) {
     });
     if (method === "DELETE" && [204, 401].includes(response.status)) return;
     const result = await response.json();
-    if (!response.ok) throw new Error(result.message || "Sign-in failed");
+    if (!response.ok) throw Object.assign(new Error(result.message || "Sign-in failed"), { status: response.status });
     return result;
   }
 

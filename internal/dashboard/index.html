@@ -106,36 +106,67 @@
       <section id="setup">
         <img class="compact-logo" src="/dashboard/logo.png" alt="NeoDSE" />
         <div class="login panel">
-          <img src="/dashboard/fleet.svg" alt="" width="400" height="170" />
-          <h2>Connect to controller</h2>
-          <p>Sign in to <span id="purpose">manage your display fleet</span>.</p>
-          <label class="form-label" for="provider">Sign-in method</label>
-          <select class="field" id="provider"></select>
-          <div id="username-line">
-            <label class="form-label" for="username">Username</label>
-            <input class="field" id="username" autocomplete="username" spellcheck="false" autocapitalize="none" />
-          </div>
-          <div id="setup-line" class="hidden">
-            <label class="form-label" for="setup-code">One-time setup code</label>
-            <input class="field" id="setup-code" type="password" autocomplete="off" spellcheck="false" />
-          </div>
-          <label class="form-label" id="credential-label" for="token">Password</label>
-          <div class="token-line">
-            <svg aria-hidden="true"><use href="#key"/></svg>
-            <input class="field" id="token" type="password" autocomplete="current-password" spellcheck="false"
-              autocapitalize="none" placeholder="Password" />
-            <button id="reveal" class="icon-button" aria-label="Show credential" aria-pressed="false">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#eye"/><path d="m3 3 18 18"/></svg>
+          <div id="login-primary">
+            <img src="/dashboard/fleet.svg" alt="" width="400" height="170" />
+            <h2>Connect to controller</h2>
+            <p>Sign in to <span id="purpose">manage your display fleet</span>.</p>
+            <label class="form-label" for="provider">Sign-in method</label>
+            <select class="field" id="provider"></select>
+            <div id="username-line">
+              <label class="form-label" for="username">Username</label>
+              <input class="field" id="username" autocomplete="username" spellcheck="false" autocapitalize="none" />
+            </div>
+            <div id="setup-line" class="hidden">
+              <label class="form-label" for="setup-code">One-time setup code</label>
+              <input class="field" id="setup-code" type="password" autocomplete="off" spellcheck="false" />
+            </div>
+            <label class="form-label" id="credential-label" for="token">Password</label>
+            <div class="token-line">
+              <svg aria-hidden="true"><use href="#key"/></svg>
+              <input class="field" id="token" type="password" autocomplete="current-password" spellcheck="false"
+                autocapitalize="none" placeholder="Password" />
+              <button id="reveal" class="icon-button" aria-label="Show credential" aria-pressed="false">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#eye"/><path d="m3 3 18 18"/></svg>
+              </button>
+            </div>
+            <div class="hidden" id="totp-options">
+              <label class="form-label" for="totp-action">Two-step verification</label>
+              <select class="field" id="totp-action">
+                <option value="">Sign in</option>
+                <option value="enroll">Set up or replace authenticator</option>
+                <option value="disable">Turn off two-step verification</option>
+              </select>
+            </div>
+            <button class="button primary" id="connect">
+              <span>Connect</span><svg aria-hidden="true"><use href="#arrow"/></svg>
             </button>
+            <small>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>
+              <span id="login-note">Sign out when you finish using this browser.</span>
+              <span class="hidden" id="token-note">Your token is used once to start a browser session.</span>
+            </small>
           </div>
-          <button class="button primary" id="connect">
-            <span>Connect</span><svg aria-hidden="true"><use href="#arrow"/></svg>
-          </button>
-          <small>
-            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>
-            <span id="login-note">Sign out when you finish using this browser.</span>
-            <span class="hidden" id="token-note">Your token is used once to start a browser session.</span>
-          </small>
+          <div class="hidden" id="totp-step">
+            <h2 id="totp-heading"></h2>
+            <p id="totp-hint"></p>
+            <div class="hidden" id="totp-enrollment">
+              <img id="totp-qr" alt="Scan with your authenticator app" />
+              <label class="form-label" for="totp-secret">Manual setup key</label>
+              <input class="field" id="totp-secret" readonly autocomplete="off" />
+            </div>
+            <label class="form-label" for="totp-code">Verification code</label>
+            <input class="field" id="totp-code" autocomplete="one-time-code" maxlength="32"
+              autocapitalize="none" spellcheck="false" aria-describedby="totp-hint" />
+            <button class="button primary" id="totp-verify">Verify</button>
+            <button class="button" id="totp-cancel">Back to sign in</button>
+          </div>
+          <div class="hidden" id="totp-backup">
+            <h2>Save your recovery code</h2>
+            <p>Keep this code somewhere safe, separate from your phone. You’ll need it to replace a lost authenticator. It’s shown only once.</p>
+            <label class="form-label" for="recovery-code">Recovery code</label>
+            <input class="field" id="recovery-code" readonly autocomplete="off" />
+            <button class="button primary" id="totp-saved">I’ve saved my code</button>
+          </div>
         </div>
       </section>
       <div id="dashboard" class="hidden">

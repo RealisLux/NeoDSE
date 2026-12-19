@@ -11,6 +11,15 @@ advisory scope changes.
 
 ## Active exceptions
 
+### EXC-TOTP-RANDOM-NONCE
+
+In `internal/auth/totp.go`, gosec `G407` flags the empty nonce passed to
+`Seal`. Go's `cipher.NewGCMWithRandomNonce` requires a zero-length nonce
+argument. It generates a fresh 96-bit nonce internally and prepends it to
+the ciphertext. `TestTOTPEnrollment` checks that successive enrollments
+use distinct nonces and that decryption rejects tampering and a changed
+account ID. Revisit this exception if the AEAD constructor changes.
+
 ### EXC-SHARED-CONFIG-DIRECTORY
 
 Controller bootstrap creates a missing configuration directory with mode `0711` so the controller and proxy service accounts can traverse it. Each service reads its own root-owned `0640` configuration. Both controller listener certificates are public. Their separate private keys are readable only by root and the controller group. This exception covers gosec `G301` in `internal/server/bootstrap.go`. The certificate replacement tests check key and certificate modes.

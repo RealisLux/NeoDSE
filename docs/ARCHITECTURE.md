@@ -354,12 +354,22 @@ when its only grant is controller administration.
 To add a password, setup or token method, implement `auth.Provider`, register it
 in `Providers` and add any configuration to `config.Authentication`. The
 dashboard discovers the available methods through `GET /api/v1/auth/session`.
-Removing a registration removes its login path. Methods needing a redirect or
-challenge exchange will also need a new interaction flow. The controller owns
-cookies, timeouts, CSRF checks, rate limits, tenant authorization and streaming
-rechecks. A failed login never falls through to another method.
+Removing a registration removes its login path. Password and setup providers
+share the controller's TOTP flow. Token providers are excluded when TOTP is
+required. Redirects would need a separate interaction flow. The controller
+owns cookies, timeouts, CSRF checks, rate limits, tenant authorization and
+streaming rechecks. A failed login never falls through to another method.
 
-`POST /api/v1/auth/session` verifies credentials and returns a CSRF nonce with
+`POST /api/v1/auth/session` may return HTTP 202 after primary authentication.
+The client submits the opaque challenge and code to the same endpoint.
+Challenges expire after five minutes. The controller rechecks provider
+authority and limits attempts by source and account. Accepted 30-second
+TOTP counters advance atomically in SQLite with one interval of clock drift
+allowed. The AES-GCM ciphertext binds the seed and recovery code digest to
+the provider's stable account ID. Enrollment changes invalidate sessions on
+their next authority check. Directory group mappings still determine access.
+
+Completed sign-in returns a CSRF nonce with
 a Secure, HttpOnly, SameSite=Strict cookie. Sessions live in controller memory
 and are indexed by the cookie digest. Send `X-NeoDSE-Browser: 1` on discovery,
 login and logout. All session-authenticated operations require the matching

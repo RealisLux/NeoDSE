@@ -993,10 +993,14 @@ function showSession(connected) {
   }
 }
 
+let challenge = "", challengeTimer, enrolledSession = "";
+
 function loginFields() {
   const form = $("provider").selectedOptions[0]?.dataset.form;
   const bearer = form === "token";
   const setup = form === "setup";
+  $("totp-options").classList.toggle("hidden", bearer);
+  $("totp-action").value = "";
   $("username-line").classList.toggle("hidden", bearer);
   $("setup-line").classList.toggle("hidden", !setup);
   $("login-note").classList.toggle("hidden", bearer);
@@ -1015,7 +1019,7 @@ for (const event of ["pointerdown", "keydown", "wheel"]) {
 
 function connecting(busy) {
   $("connect").querySelector("span").textContent = busy ? "Connecting…" : "Connect";
-  for (const id of ["connect", "provider", "username", "setup-code", "token", "reveal"]) $(id).disabled = busy;
+  for (const id of ["connect", "provider", "username", "setup-code", "token", "reveal", "totp-action", "totp-verify", "totp-cancel", "totp-saved"]) $(id).disabled = busy;
 }
 
 async function connect(csrf) {
@@ -1034,12 +1038,95 @@ async function connect(csrf) {
   }
 }
 
+function clearVerification() {
+  clearTimeout(challengeTimer);
+  challenge = enrolledSession = "";
+  $("totp-secret").value = $("totp-code").value = $("recovery-code").value = "";
+  $("totp-qr").removeAttribute("src");
+  $("totp-step").classList.add("hidden");
+  $("totp-backup").classList.add("hidden");
+  $("login-primary").classList.remove("hidden");
+}
+
+async function signInStep(result, action) {
+  if (result.challenge) {
+    if (!challenge) {
+      challengeTimer = setTimeout(() => {
+        clearVerification();
+        notify("Verification expired. Sign in again.", true);
+      }, 300000);
+    }
+    challenge = result.challenge;
+    const enroll = Boolean(result.totp_secret);
+    const disable = action === "disable";
+    $("login-primary").classList.add("hidden");
+    $("totp-step").classList.remove("hidden");
+    $("totp-heading").textContent = enroll ? "Set up your authenticator" :
+      disable ? "Turn off two-step verification" : "Two-step verification";
+    $("totp-hint").textContent = enroll ?
+      "Scan the QR code or enter the setup key in your authenticator app. Then enter its six-digit code." :
+      disable ? "Enter the six-digit code from your current authenticator to turn off two-step verification." :
+      "Enter the six-digit code from your current authenticator. If you lost it, enter your recovery code to set up a replacement.";
+    $("totp-enrollment").classList.toggle("hidden", !enroll);
+    if (enroll) {
+      $("totp-secret").value = result.totp_secret;
+      $("totp-qr").src = result.qr;
+    }
+    $("totp-code").inputMode = enroll || disable ? "numeric" : "text";
+    $("totp-code").focus();
+    return;
+  }
+  clearVerification();
+  if (result.recovery_code) {
+    enrolledSession = result.csrf;
+    $("login-primary").classList.add("hidden");
+    $("totp-backup").classList.remove("hidden");
+    $("recovery-code").value = result.recovery_code;
+    $("recovery-code").focus();
+    return;
+  }
+  await connect(result.csrf);
+}
+
+$("totp-cancel").addEventListener("click", () => {
+  clearVerification();
+  $("token").focus();
+});
+$("totp-code").addEventListener("keydown", (event) => {
+  if (event.key === "Enter") $("totp-verify").click();
+});
+$("totp-verify").addEventListener("click", async () => {
+  const code = $("totp-code").value.trim();
+  if (!challenge || !code) return notify("Enter a verification code.", true);
+  $("totp-code").value = "";
+  connecting(true);
+  try {
+    await signInStep(await apiClient.browserSession("POST", { challenge, code }));
+  } catch (error) {
+    if (error.status !== 400) clearVerification();
+    notify(error.message, true);
+  } finally {
+    connecting(false);
+  }
+});
+$("totp-saved").addEventListener("click", async () => {
+  const csrf = enrolledSession;
+  clearVerification();
+  connecting(true);
+  try {
+    await connect(csrf);
+  } finally {
+    connecting(false);
+  }
+});
+
 $("connect").addEventListener("click", async () => {
   const provider = $("provider").value;
   const form = $("provider").selectedOptions[0]?.dataset.form;
   const password = $("token").value;
   const username = $("username").value.trim();
   const code = $("setup-code").value.trim();
+  const action = $("totp-action").value;
   if (!provider || !password || (form !== "token" && !username) || (form === "setup" && !code))
     return notify("Complete the sign-in fields.", true);
   connecting(true);
@@ -1048,13 +1135,14 @@ $("connect").addEventListener("click", async () => {
     const result = await apiClient.browserSession("POST", {
       provider, username: form === "token" ? "" : username,
       password: form === "token" ? password.trim() : password,
+      totp_action: action || undefined,
       setup_code: form === "setup" ? code : undefined,
     });
     if (form === "setup") {
       $("provider").selectedIndex = 0;
       loginFields();
     }
-    await connect(result.csrf);
+    await signInStep(result, action);
   } catch (error) {
     notify(error.message, true);
   } finally {
@@ -1072,6 +1160,7 @@ $("refresh").addEventListener("click", async () => {
 
 // logout invalidates authenticated work and clears account-owned UI state.
 function logout() {
+  clearVerification();
   refreshController?.abort();
   refreshController = undefined;
   apiClient.setSession("");
@@ -1242,6 +1331,10 @@ document.querySelectorAll("#schedule-panel .schedule-config input").forEach((inp
 
 connecting(true);
 apiClient.browserSession("GET").then(async (state) => {
+  if (state.require_totp) {
+    $("totp-action").options[0].textContent = "Sign in with authenticator";
+    $("totp-action").querySelector('[value="disable"]').remove();
+  }
   for (const { id, label, form } of state.methods) {
     const option = new Option(label, id);
     option.dataset.form = form;

@@ -24,6 +24,7 @@ const browserCookie = "__Host-neodse"
 type sessionKey [32]byte
 
 type browserSession struct {
+	accountID     string
 	csrf          string
 	authority     auth.Session
 	expires, idle time.Time // idle is protected by browserMu
@@ -82,7 +83,7 @@ func (s *Server) browserRoute(w http.ResponseWriter, r *http.Request) {
 		for _, p := range s.providers {
 			methods = append(methods, p.Method())
 		}
-		writeJSON(w, 200, map[string]any{"methods": methods, "csrf": csrf})
+		writeJSON(w, 200, map[string]any{"methods": methods, "csrf": csrf, "require_totp": s.config.Authentication.RequireTOTP})
 	case http.MethodPost:
 		s.login(w, r)
 	case http.MethodDelete:
@@ -105,9 +106,29 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, 429, "too many login attempts")
 		return
 	}
-	var input auth.Credentials
+	var input struct {
+		auth.Credentials
+		Action    string `json:"totp_action"`
+		Challenge string `json:"challenge"`
+		Code      string `json:"code"`
+	}
 	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
 	if !decodeJSONBody(w, r, &input) {
+		return
+	}
+	select {
+	case s.loginSlots <- struct{}{}:
+		defer func() { <-s.loginSlots }()
+	default:
+		writeAPIError(w, 429, "login busy")
+		return
+	}
+	if input.Challenge != "" || input.Code != "" {
+		if input.Credentials != (auth.Credentials{}) || input.Action != "" || !validHexBytes(input.Challenge, 32) || input.Code == "" || len(input.Code) > 32 {
+			writeAPIError(w, 400, "invalid challenge fields")
+			return
+		}
+		s.completeTOTP(w, r, input.Challenge, input.Code)
 		return
 	}
 	input.Username = strings.TrimSpace(input.Username)
@@ -118,11 +139,16 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 	}
-	if provider == nil {
+	if provider == nil || (s.config.Authentication.RequireTOTP && provider.Method().Form == "token") {
 		writeAPIError(w, 401, "sign-in method unavailable")
 		return
 	}
 	form := provider.Method().Form
+	validAction := input.Action == "enroll" || (input.Action == "disable" && !s.config.Authentication.RequireTOTP)
+	if input.Action != "" && (form == "token" || !validAction) {
+		writeAPIError(w, 400, "invalid authenticator action")
+		return
+	}
 	if (form != "token" && input.Username == "") || len(input.Username) > 128 || input.Password == "" || len(input.Password) > 1024 || strings.ContainsAny(input.Username, "\r\n\x00") || strings.ContainsRune(input.Password, 0) || (input.Setup != "") != (form == "setup") {
 		writeAPIError(w, 400, "invalid login fields")
 		return
@@ -131,15 +157,8 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, 400, "account setup requires a password of at least 15 characters")
 		return
 	}
-	select {
-	case s.loginSlots <- struct{}{}:
-		defer func() { <-s.loginSlots }()
-	default:
-		writeAPIError(w, 429, "login busy")
-		return
-	}
 	now := s.now()
-	session, err := provider.Login(r.Context(), input, now)
+	session, err := provider.Login(r.Context(), input.Credentials, now)
 	var user auth.Identity
 	if err == nil {
 		user, err = session(r.Context(), now)
@@ -153,7 +172,19 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, 401, "invalid credentials or no access")
 		return
 	}
-	b := &browserSession{csrf: identity.RandomHex(32), authority: session}
+	if form == "token" {
+		s.issueBrowserSession(w, r, session, user.AccountID, input.Provider, "")
+		return
+	}
+	s.startTOTP(w, r, &pendingLogin{
+		authority: session, id: user.AccountID, provider: input.Provider,
+		username: input.Username, action: input.Action, expires: s.now().Add(5 * time.Minute),
+	})
+}
+
+func (s *Server) issueBrowserSession(w http.ResponseWriter, r *http.Request, session auth.Session, id, provider, recovery string) {
+	now := s.now()
+	b := &browserSession{accountID: id, csrf: identity.RandomHex(32), authority: session}
 	secret := identity.RandomHex(32)
 	b.expires = now.Add(time.Duration(s.config.Authentication.MaxMinutes) * time.Minute)
 	b.idle = now.Add(s.idleTimeout())
@@ -172,8 +203,12 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	s.browsers[sha256.Sum256([]byte(secret))] = b
 	s.browserMu.Unlock()
 	setBrowserCookie(w, secret, 0)
-	s.logAPIOutcome(r, user.AccountID, 200, "provider", provider.Method().ID)
-	writeJSON(w, 200, map[string]string{"csrf": b.csrf})
+	s.logAPIOutcome(r, id, 200, "provider", provider)
+	result := map[string]string{"csrf": b.csrf}
+	if recovery != "" {
+		result["recovery_code"] = recovery
+	}
+	writeJSON(w, 200, result)
 }
 
 func (s *Server) idleTimeout() time.Duration {

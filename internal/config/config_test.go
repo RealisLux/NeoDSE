@@ -204,7 +204,9 @@ transport:
 
 // TestLoadServerDefaults verifies default logging and the plaintext storage opt-in.
 func TestLoadServerDefaults(t *testing.T) {
-	base := `
+	key := strings.Repeat("cd", 32)
+	authSettings := "authentication:\n  totp_key: " + key + "\n"
+	base := authSettings + `
 server:
   listen: "127.0.0.1:9000"
   tls_cert: /tmp/server.crt
@@ -226,8 +228,29 @@ server:
 	if cfg.Authentication.IdleMinutes != 30 || cfg.Authentication.MaxMinutes != 480 || cfg.Authentication.LDAP.Enabled {
 		t.Fatal("unexpected authentication defaults")
 	}
+	if cfg.Authentication.RequireTOTP || cfg.Authentication.TOTPKey != key {
+		t.Fatal("TOTP should default to optional enrollment")
+	}
+	withAuth := func(settings string) string {
+		return strings.Replace(base, authSettings, "authentication:\n  "+settings+"\n", 1)
+	}
+	if enrolled, err := LoadServer(writeConfig(t, withAuth("totp_key: "+key+"\n  require_totp: true"))); err != nil || !enrolled.Authentication.RequireTOTP {
+		t.Fatal("valid TOTP policy rejected", err)
+	}
+	for _, invalid := range []string{
+		strings.TrimPrefix(base, authSettings),
+		withAuth("require_totp: false"),
+		withAuth("require_totp: true"),
+		withAuth("totp_key: invalid"),
+		withAuth("totp_key: " + strings.Repeat("ab", 32)),
+		withAuth("totp_key: " + strings.Repeat("0", 64)),
+	} {
+		if _, err := LoadServer(writeConfig(t, invalid)); err == nil || !strings.Contains(err.Error(), "authentication.totp_key") {
+			t.Fatal("missing or invalid TOTP key was not rejected", err)
+		}
+	}
 	for _, settings := range []string{"idle_minutes: -1", "max_minutes: 1", "max_minutes: 1441", "ldap: {unknown: true}"} {
-		if _, err := LoadServer(writeConfig(t, base+"authentication:\n  "+settings+"\n")); err == nil {
+		if _, err := LoadServer(writeConfig(t, withAuth("totp_key: "+key+"\n  "+settings))); err == nil {
 			t.Fatal("accepted invalid authentication settings", settings)
 		}
 	}
@@ -451,6 +474,8 @@ func TestLoadProxyCapacity(t *testing.T) {
 // TestLoadServerRejectsInvalidRetentionPathsAndCredentials verifies load server rejects invalid retention paths and credentials.
 func TestLoadServerRejectsInvalidRetentionPathsAndCredentials(t *testing.T) {
 	base := `
+authentication:
+  totp_key: "` + strings.Repeat("cd", 32) + `"
 server:
   listen: "127.0.0.1:9000"
   tls_cert: %q

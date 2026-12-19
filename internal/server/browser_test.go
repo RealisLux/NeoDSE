@@ -44,6 +44,9 @@ func (b *testBrowser) call(method, path, body string, want int, headers ...strin
 	if w.Code != want {
 		b.t.Fatalf("%s %s got %d want %d", method, path, w.Code, want)
 	}
+	if w.Code == 202 && path == authPath && (w.Header().Get("Set-Cookie") != "" || strings.Contains(w.Body.String(), `"csrf"`)) {
+		b.t.Fatal("challenge issued a session before verification")
+	}
 	if method == "POST" && path == authPath && w.Code == 200 {
 		cookies := w.Result().Cookies()
 		if len(cookies) != 1 {

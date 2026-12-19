@@ -1,5 +1,5 @@
--- Controller database with scoped roles and a tenant playlist library (NDSL).
-PRAGMA application_id = 0x4e445341;
+-- Controller database with scoped roles, tenant playlists and TOTP enrollments (NDST).
+PRAGMA application_id = 0x4e445354;
 
 CREATE TABLE tenants(
     id TEXT PRIMARY KEY CHECK(length(id)=32),
@@ -98,6 +98,24 @@ CREATE TABLE service_accounts(
                 OR (password_hash IS NOT NULL AND setup_hash IS NULL AND setup_until IS NULL)))),
     CHECK (last_used_at IS (strftime('%FT%T', substr(last_used_at,1,19), '+0 seconds') || printf('.%09uZ', substr(last_used_at,21,9))))
 ) STRICT;
+
+-- Directory identities have no service_accounts row. Both kinds use immutable IDs.
+CREATE TABLE totp (
+    account_id TEXT PRIMARY KEY,
+    sealed BLOB NOT NULL CHECK(length(sealed) > 0),
+    last_step INTEGER NOT NULL
+) STRICT;
+
+CREATE TRIGGER delete_local_totp AFTER DELETE ON service_accounts
+BEGIN
+    DELETE FROM totp WHERE account_id = OLD.id;
+END;
+
+CREATE TRIGGER retire_local_totp AFTER UPDATE OF local ON service_accounts
+WHEN OLD.local = 1 AND NEW.local = 0
+BEGIN
+    DELETE FROM totp WHERE account_id = OLD.id;
+END;
 
 CREATE TABLE service_account_tenant_roles(
     service_account_id TEXT NOT NULL REFERENCES service_accounts(id) ON DELETE CASCADE,

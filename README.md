@@ -61,7 +61,8 @@ The [API reference](docs/README.md#api-reference) includes the route map and Ope
   output and track command results through the dashboard or API.
 - **Displays and alerts.** Schedule screen power, control HDMI-CEC and audio,
   show banners, play sounds and operate supported serial devices.
-- **Access control.** Sign in with a local password or [OpenLDAP and Active Directory group memberships](docs/CONFIGURATION.md#dashboard-authentication). Use API tokens for automation. Combine controller administration with independent admin and operator roles in each
+- **Access control.** Sign in with a local password or [OpenLDAP and Active Directory group memberships](docs/CONFIGURATION.md#dashboard-authentication).
+  Enable [TOTP verification](docs/CONFIGURATION.md#two-step-verification-totp) for either method. Use API tokens for automation. Combine controller administration with independent admin and operator roles in each
   tenant. The browser uses the agent's loopback relay and an authenticated proxy
   that checks per-display permissions and permitted content networks.
   [HTTPS tunnel limits](SECURITY.md#residual-risks) apply.

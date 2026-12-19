@@ -26,6 +26,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/RealisLux/NeoDSE/internal/config"
+	"github.com/RealisLux/NeoDSE/internal/identity"
 	"github.com/RealisLux/NeoDSE/internal/provisioning"
 	"github.com/RealisLux/NeoDSE/internal/store"
 	"github.com/RealisLux/NeoDSE/internal/storekey"
@@ -284,6 +285,7 @@ func buildBootstrapPlan(options bootstrapOptions) (bootstrapPlan, error) {
 		return bootstrapPlan{}, err
 	}
 	var serverConfig config.Server
+	serverConfig.Authentication.TOTPKey = identity.RandomHex(32)
 	serverConfig.Server.AgentURL = options.endpoint
 	serverConfig.Server.AgentListen = options.agentListen
 	serverConfig.Server.Listen = "127.0.0.1:9000"

@@ -46,10 +46,15 @@
     if (path === "/api/v1/auth/session") {
       if (options.method === "POST") {
         const data = JSON.parse(options.body);
+        if (data.totp_action === "enroll")
+          return json({ challenge: "pending", totp_secret: "setup-key", qr: "data:image/png;base64," }, 202);
+        if (data.challenge === "pending")
+          return data.code === "012345" && !data.password ?
+            json({ csrf: "session-viewer", recovery_code: "backup" }) : json({ message: "invalid code" }, 400);
         return json({ csrf: "session-" + (data.provider === "token" ? data.password : data.username) });
       }
       if (options.method === "DELETE") return new Response(null, { status: 204 });
-      return json({ methods: [
+      return json({ require_totp: false, methods: [
         { id: "example", label: "Directory", form: "password" },
         { id: "setup", label: "Setup", form: "setup" },
         { id: "token", label: "API token", form: "token" },
@@ -261,6 +266,25 @@
         assert($("token").value === "", "password retained");
         $("logout").click();
         await until(() => requests.includes("DELETE /api/v1/auth/session"), "session revocation");
+      });
+      await test("authenticator setup waits for confirmation and clears secrets", async () => {
+        await until(() => !$("connect").disabled, "ready");
+        $("totp-action").value = "enroll";
+        $("token").value = "test-password";
+        $("username").value = "viewer";
+        $("connect").click();
+        await until(() => $("totp-secret").value === "setup-key", "enrollment");
+        assert(!$("token").value && $("dashboard").classList.contains("hidden"), "premature session");
+        $("totp-code").value = "wrong";
+        $("totp-verify").click();
+        await until(() => !$("totp-verify").disabled && !$("totp-code").value, "retry");
+        $("totp-code").value = "012345";
+        $("totp-verify").click();
+        await until(() => $("recovery-code").value === "backup", "recovery");
+        assert(!$("totp-secret").value && !$("totp-qr").hasAttribute("src"), "setup key retained");
+        $("totp-saved").click();
+        await until(() => !$("dashboard").classList.contains("hidden"), "verified");
+        assert(!$("recovery-code").value, "backup retained");
       });
       await test("tenant switching clears private state and cancels old requests", async () => {
         const start = requests.length;

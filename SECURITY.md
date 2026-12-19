@@ -15,7 +15,7 @@ identity. Browser state is temporary, under `/run/neodse-ui`.
 
 | Boundary | Controls |
 | --- | --- |
-| Dashboard | Revocable in-memory sessions, secure HttpOnly cookies, CSRF headers and idle and absolute timeouts. Local passwords use salted Argon2id. Optional LDAP uses verified TLS, direct membership by default, opt-in nested AD groups and one-minute rechecks. |
+| Dashboard | Revocable in-memory sessions, secure HttpOnly cookies, CSRF headers and idle and absolute timeouts. Local passwords use salted Argon2id. [TOTP](docs/CONFIGURATION.md#two-step-verification-totp) supports optional or required enrollment for local and directory users. Direct API bearer credentials remain single-factor. Optional LDAP uses verified TLS, direct membership by default, opt-in nested AD groups and one-minute rechecks. |
 | Operator API | HTTPS, scoped bearer tokens, optional expiry, hashed token storage and redacted mutation/denial auditing at `verbose` or `debug` |
 | Controller administration | `controller_admin` manages global identities, credentials, tenants and tenant admin grants. It can assign itself explicit tenant roles. Protect this token as a privileged credential. Root can restore access with `neodse-server recover-admin`. |
 | Tenant administration | `tenant_admin` manages display enrollment, settings, sounds and other accounts’ functional roles in one tenant. Neither administrative role grants live screen access or operator commands. |

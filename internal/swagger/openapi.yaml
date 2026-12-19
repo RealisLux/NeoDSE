@@ -421,8 +421,9 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [methods, csrf]
+                required: [methods, csrf, require_totp]
                 properties:
+                  require_totp: { type: boolean, description: Require authenticator enrollment for dashboard access }
                   csrf: { type: string }
                   methods:
                     type: array
@@ -438,27 +439,56 @@ paths:
       security: []
       tags: [Server states]
       summary: Start a dashboard session using a discovered method
-      description: Supply the credential in password. Setup also requires setup_code and a new password of at least 15 characters. Only the token form omits username.
+      description: >-
+        Setup requires setup_code and a password of at least 15 characters. Only token
+        sign-in omits username. For password or setup, enroll adds or replaces an
+        authenticator. Disable requires optional policy and a current authenticator code.
+        After 202, submit only challenge and code. A recovery code initiates replacement
+        and requires confirmation of the new authenticator before session creation.
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              type: object
-              additionalProperties: false
-              required: [provider, password]
-              properties:
-                provider: { type: string }
-                username: { type: string }
-                password: { type: string, format: password, writeOnly: true }
-                setup_code: { type: string, writeOnly: true }
+              oneOf:
+                - type: object
+                  additionalProperties: false
+                  required: [provider, password]
+                  properties:
+                    provider: { type: string }
+                    username: { type: string }
+                    password: { type: string, format: password, writeOnly: true }
+                    setup_code: { type: string, writeOnly: true }
+                    totp_action: { type: string, enum: [enroll, disable] }
+                - type: object
+                  additionalProperties: false
+                  required: [challenge, code]
+                  properties:
+                    challenge: { type: string }
+                    code: { type: string, writeOnly: true, description: Six digits or a recovery code }
       responses:
         '200':
           description: Sets the secure session cookie and returns the matching X-NeoDSE-CSRF value
           content:
             application/json:
-              schema: { type: object, required: [csrf], properties: { csrf: { type: string } } }
-        '400': { description: Invalid login fields }
+              schema:
+                type: object
+                required: [csrf]
+                properties:
+                  csrf: { type: string }
+                  recovery_code: { type: string, description: Shown once after confirming a new authenticator }
+        '202':
+          description: Verification pending for up to five minutes. No session issued.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [challenge]
+                properties:
+                  challenge: { type: string }
+                  totp_secret: { type: string, description: Base32 manual key for new enrollment only }
+                  qr: { type: string, description: PNG data URL for new enrollment only }
+        '400': { description: Invalid login fields or incorrect verification code }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '413': { description: Login body exceeds 16 KiB }

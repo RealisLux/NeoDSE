@@ -31,6 +31,23 @@ Open `https://127.0.0.1:9000/` on the controller, through an SSH tunnel or with
   provision automation, clear **Local user** when creating the account and
   save the returned bearer token securely. Use one account per integration.
 
+For [two-step verification](CONFIGURATION.md#two-step-verification-totp),
+choose **Set up or replace authenticator** before you sign in with a password.
+If required, setup opens automatically. Scan the QR code with a TOTP app or
+enter the manual key. Enter the six-digit code, then save the recovery code
+somewhere secure and separate from the device. Never share the QR code or key.
+If you leave after setting a local password, return using **Local account**.
+
+On later sign-ins, enter a fresh code. Each code works once. If you lose the
+device, sign in with your password and enter the recovery code in place of
+the six digits. Confirm the new authenticator to invalidate the previous
+authenticator and recovery code. Save the new recovery code. To switch devices
+while you still have the old one, choose **Set up or replace authenticator**
+and verify the old code first. Where policy permits, **Turn off two-step
+verification** requires the current authenticator. A password reset preserves
+the enrollment. If both the device and recovery code are lost, contact the
+controller administrator to provision a replacement identity.
+
 Choose a tenant in the sidebar. A single accessible tenant is selected
 automatically. Reloading resumes a valid session. Browser tabs on the same
 origin share the cookie. **Log out** revokes that session, and signing in
@@ -690,11 +707,11 @@ For a CA-issued certificate, obtain the renewed chain and matching key from your
 
 ## Upgrades
 
-The authentication schema requires a fresh controller database, including for installations with the previous playlist library. Back up the previous
-installation and keep it available for rollback. Moving from an earlier
-release or development build requires a [fresh bootstrap](DEPLOYMENT.md#bootstrap).
-Recreate tenants, accounts, role assignments and display settings, then
-re-enroll each display. The controller rejects the previous database format.
+This build requires a [fresh bootstrap](DEPLOYMENT.md#bootstrap) to create
+the controller database and TOTP encryption key. The controller rejects
+databases from earlier builds, including builds with local and LDAP sign-in.
+Back up the previous installation for rollback. Recreate tenants, accounts,
+role assignments and display settings, then re-enroll each display.
 
 For subsequent releases, rehearse a supported upgrade
 on an isolated copy, then use a maintenance window. Release notes must

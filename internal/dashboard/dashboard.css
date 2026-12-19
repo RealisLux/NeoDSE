@@ -242,7 +242,9 @@ textarea { resize: vertical; }
 button.danger, .tool-grid button.danger { color: var(--danger); }
 #refresh { padding: 7px 11px; min-height: 36px; }
 #refresh svg { width: 16px; }
-#connect {
+#totp-qr { width: min(100%, 288px); padding: 16px; background: white; }
+#recovery-code, #totp-secret { font-family: monospace; font-size: 13px; }
+#connect, #totp-verify, #totp-saved {
   width: 100%;
   height: 48px;
   font-size: 15px;

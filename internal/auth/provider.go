@@ -63,7 +63,7 @@ func Providers(cfg config.Authentication, db *store.Store, validRole func(string
 	if !cfg.DisableLocal {
 		providers = append(providers, Local{Store: db, Setup: true})
 	}
-	if !cfg.DisableTokenLogin {
+	if !cfg.DisableTokenLogin && !cfg.RequireTOTP {
 		providers = append(providers, Token{Store: db})
 	}
 	if len(providers) == 0 {
