@@ -388,8 +388,9 @@ Protect the directory ACLs governing group membership, group names and user IDs.
 
 The reader must find exactly one user in the configured subtree and be able to
 search the membership attribute at each mapped group DN. Configure 1–64 groups
-in one directory. Only direct membership counts. Nested groups, AD primary
-groups and referral chasing are unsupported. The controller checks group
+in one directory. By default, only direct membership counts. Active Directory
+also supports [nested membership per mapping](#active-directory-nested-groups-agdlp).
+AD primary groups and referral chasing are unsupported. The controller checks group
 membership at login and again on first use after one minute. It uses the reader
 for refreshes and compares the immutable user identifier. A failed lookup,
 replaced identity or loss of all mapped groups ends access. Password changes
@@ -417,6 +418,38 @@ Sessions expire after 30 idle minutes or eight hours by default. Configure
 both limits in whole minutes from 1 to 1440, with the idle limit no greater
 than the absolute limit. Dashboard polling and live streams do not extend idle
 time. Controller restarts end all dashboard sessions.
+
+### Active Directory nested groups (AGDLP)
+
+For **Accounts → Global groups → Domain Local groups → Permissions**, map
+the domain local group to NeoDSE roles. For example, add Alice to
+`GG_Operations`, then add `GG_Operations` to `DL_NeoDSE_Editors`. Under
+`authentication.ldap`, keep the connection and bind settings from the example
+above and use the following AD settings and mappings.
+
+```yaml
+type: ad
+member_attribute: member
+groups:
+  - dn: CN=DL_NeoDSE_Editors,OU=Groups,DC=example,DC=org
+    nested: true
+    tenants:
+      "0123456789abcdef0123456789abcdef": [content_manager]
+  - dn: CN=NeoDSE_Admins,OU=Groups,DC=example,DC=org
+    controller_admin: true
+```
+
+Alice receives `content_manager` in the specified tenant. The global group
+needs no mapping. The second mapping requires direct membership, so nesting
+`GG_Operations` inside `NeoDSE_Admins` would grant no controller privileges.
+
+With `nested: true`, AD evaluates direct and indirect membership using
+[LDAP_MATCHING_RULE_IN_CHAIN](https://learn.microsoft.com/en-us/windows/win32/adsi/search-filter-syntax)
+on the mapped group's `member` links. The queried domain controller must be
+able to resolve the full chain. Protect membership changes on **every** group
+in that chain. Removing a link removes the inherited grant at the next
+membership refresh once AD reflects the change, unless another path still
+grants it. OpenLDAP mappings reject `nested: true`.
 
 ## Server and transport
 

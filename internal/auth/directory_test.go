@@ -27,11 +27,12 @@ const (
 )
 
 type testDirectory struct {
-	testing *testing.T
-	entries []*ldap.Entry
-	groups  map[string]bool
-	binds   []string
-	filters []string
+	testing  *testing.T
+	entries  []*ldap.Entry
+	groups   map[string]bool
+	indirect map[string]bool
+	binds    []string
+	filters  []string
 }
 
 func (c *testDirectory) Bind(dn, password string) error {
@@ -50,7 +51,8 @@ func (c *testDirectory) Search(q *ldap.SearchRequest) (*ldap.SearchResult, error
 	if q.Scope != ldap.ScopeBaseObject || q.DerefAliases != ldap.NeverDerefAliases {
 		c.testing.Fatal("group search not restricted to exact DN")
 	}
-	if c.groups[q.BaseDN] {
+	inChain := q.Filter == "(member:1.2.840.113556.1.4.1941:="+ldap.EscapeFilter(c.entries[0].DN)+")"
+	if c.groups[q.BaseDN] || (inChain && c.indirect[q.BaseDN]) {
 		return &ldap.SearchResult{Entries: []*ldap.Entry{ldap.NewEntry(q.BaseDN, nil)}}, nil
 	}
 	return &ldap.SearchResult{}, nil
@@ -140,6 +142,53 @@ func TestDirectoryIdentityAndFilters(t *testing.T) {
 	}
 }
 
+func TestADNestedGroupGrants(t *testing.T) {
+	d, c := fixture(t)
+	cfg := d.cfg
+	cfg.Type = "ad"
+	cfg.Groups[0].Nested = true
+	p, err := NewDirectory(cfg, func(string) bool { return true })
+	if err != nil {
+		t.Fatal(err)
+	}
+	d = p.(*directory)
+	c.entries = []*ldap.Entry{ldap.NewEntry(userDN, map[string][]string{
+		"objectGUID": {string(make([]byte, 16))}, "accountExpires": {"0"},
+	})}
+	// AD resolves Alice -> global group -> domain local groups. Both team and
+	// admins contain the global group, but only team opts into nesting.
+	c.indirect = map[string]bool{"cn=team,dc=test": true, "cn=admins,dc=test": true}
+	delete(c.groups, "cn=team,dc=test")
+	a, err := d.resolve(c, "alice", "pass", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.admin || !slices.Equal(a.tenants[first], []string{"viewer", "content_manager"}) || !slices.Equal(a.tenants[second], []string{"tenant_admin"}) {
+		t.Fatalf("unexpected combined grants: %+v", a)
+	}
+	if c.filters[3] != "(member="+userDN+")" {
+		t.Fatal("administrator mapping inherited nested matching")
+	}
+	packet, err := ldap.CompileFilter(c.filters[1])
+	if err != nil || packet.Tag != ldap.FilterExtensibleMatch {
+		t.Fatalf("invalid AD matching rule: %v", err)
+	}
+
+	now := time.Now()
+	refresh := directorySession(func(_ context.Context, name, password, id string) (*directoryAccess, error) {
+		return d.resolve(c, name, password, id)
+	}, "alice", a, now)
+	delete(c.indirect, "cn=team,dc=test")
+	current, err := refresh(t.Context(), now.Add(time.Minute))
+	if err != nil || current.ControllerAdmin || len(current.Grants) != 1 || !slices.Equal(current.Grants[first], []string{"viewer", "content_manager"}) {
+		t.Fatalf("nested revocation changed direct grants: %+v %v", current, err)
+	}
+	clear(c.groups)
+	if _, err := refresh(t.Context(), now.Add(2*time.Minute)); !errors.Is(err, store.ErrNotFound) {
+		t.Fatal("indirect membership of a direct-only group retained access")
+	}
+}
+
 func TestDirectoryConfiguration(t *testing.T) {
 	d, _ := fixture(t)
 	validate := func(role string) bool { return role != "controller_admin" }
@@ -152,6 +201,9 @@ func TestDirectoryConfiguration(t *testing.T) {
 		func(c *config.LDAP) { c.Type = "other" },
 		func(c *config.LDAP) { c.MemberAttribute = "uid" },
 		func(c *config.LDAP) { c.Groups = nil },
+		func(c *config.LDAP) {
+			c.Groups = []config.LDAPGroup{{DN: "cn=team,dc=test", Nested: true, ControllerAdmin: true}}
+		},
 		func(c *config.LDAP) {
 			c.Groups = []config.LDAPGroup{{DN: "cn=team,dc=test", Tenants: map[string][]string{first: {"controller_admin"}}}}
 		},

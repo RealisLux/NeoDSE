@@ -114,6 +114,7 @@ type LDAP struct {
 
 type LDAPGroup struct {
 	DN              string              `yaml:"dn"`
+	Nested          bool                `yaml:"nested,omitempty"`
 	ControllerAdmin bool                `yaml:"controller_admin,omitempty"`
 	Tenants         map[string][]string `yaml:"tenants,omitempty"`
 }

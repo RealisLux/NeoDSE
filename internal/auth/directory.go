@@ -77,6 +77,9 @@ func NewDirectory(cfg config.LDAP, validRole func(string) bool) (Provider, error
 		return nil, errors.New("LDAP requires a bind DN, user base DN and 1–64 group mappings")
 	}
 	for _, g := range cfg.Groups {
+		if g.Nested && cfg.Type != "ad" {
+			return nil, errors.New("nested LDAP group membership requires type ad")
+		}
 		if !validDN(g.DN) || (!g.ControllerAdmin && len(g.Tenants) == 0) {
 			return nil, errors.New("LDAP groups require a DN and explicit grants")
 		}
@@ -202,8 +205,15 @@ func (d *directory) resolve(c directoryConn, name, password, existing string) (*
 	}
 	// Ask the directory to apply its own matching rules at each exact group DN.
 	// This also works without memberOf overlays and with large AD groups.
-	groupFilter := "(" + d.cfg.MemberAttribute + "=" + ldap.EscapeFilter(member) + ")"
+	escapedMember := ldap.EscapeFilter(member)
+	directFilter := "(" + d.cfg.MemberAttribute + "=" + escapedMember + ")"
 	for _, g := range d.cfg.Groups {
+		groupFilter := directFilter
+		if g.Nested {
+			// AD's LDAP_MATCHING_RULE_IN_CHAIN follows member links from
+			// this mapped group down to the user, including direct members.
+			groupFilter = "(member:1.2.840.113556.1.4.1941:=" + escapedMember + ")"
+		}
 		found, err := c.Search(ldap.NewSearchRequest(g.DN, ldap.ScopeBaseObject, ldap.NeverDerefAliases, 1, 5, false, groupFilter, []string{"1.1"}, nil))
 		if ldap.IsErrorWithCode(err, ldap.LDAPResultNoSuchObject) {
 			continue

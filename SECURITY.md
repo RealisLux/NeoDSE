@@ -15,7 +15,7 @@ identity. Browser state is temporary, under `/run/neodse-ui`.
 
 | Boundary | Controls |
 | --- | --- |
-| Dashboard | Revocable in-memory sessions, secure HttpOnly cookies, CSRF headers and idle and absolute timeouts. Local passwords use salted Argon2id. Optional LDAP uses verified TLS, direct group mappings and one-minute rechecks. |
+| Dashboard | Revocable in-memory sessions, secure HttpOnly cookies, CSRF headers and idle and absolute timeouts. Local passwords use salted Argon2id. Optional LDAP uses verified TLS, direct membership by default, opt-in nested AD groups and one-minute rechecks. |
 | Operator API | HTTPS, scoped bearer tokens, optional expiry, hashed token storage and redacted mutation/denial auditing at `verbose` or `debug` |
 | Controller administration | `controller_admin` manages global identities, credentials, tenants and tenant admin grants. It can assign itself explicit tenant roles. Protect this token as a privileged credential. Root can restore access with `neodse-server recover-admin`. |
 | Tenant administration | `tenant_admin` manages display enrollment, settings, sounds and other accounts’ functional roles in one tenant. Neither administrative role grants live screen access or operator commands. |
@@ -73,7 +73,7 @@ necessary for maintenance commands, as described under
 [residual risks](#residual-risks).
 
 - Rotate service-account tokens through the API. Dashboard logout revokes only the browser session.
-- Protect LDAP group administration as a source of controller privileges. A membership change may take a minute to reach an active session, plus the next stream check. See [authentication settings](docs/CONFIGURATION.md#dashboard-authentication). Restart the controller to invalidate all dashboard sessions immediately.
+- Protect LDAP group administration as a source of controller privileges. When enabling [nested AD groups](docs/CONFIGURATION.md#active-directory-nested-groups-agdlp), review who can modify each group in the chain. Once the directory reflects a membership change, it may take a minute to reach an active session, plus the next stream check. Restart the controller to invalidate all dashboard sessions immediately.
 - A local password reset ends access until the user redeems a fresh setup code. Root recovery converts the named account to a token administrator and removes its previous credentials.
 - Replace a compromised key through **Enroll display** in the original tenant. Verify the display and choose the existing ID before approving the new key.
 - Pairing codes expire in five minutes. Check the device in person or via a trusted installer. Hostnames, versions and suggested labels are self-reported. Limit access to the device listener and set `server.disable_pairing` when provisioning is complete. The controller caps pending requests at 256 and limits both requests and administrator attempts by source address and across the controller.
