@@ -446,6 +446,19 @@ static void test_per_page_durations(void)
     finish_fixture();
 }
 
+/* Exercise the scheduler directly with a zero-length cycle that IPC would reject. */
+static void test_zero_length_cycle(void)
+{
+    reset_fixture();
+    const char* urls[] = { "https://example.test/one", "https://example.test/two" };
+    int durations[] = { 0, -10 };
+    playlist_apply(urls, 2, 10, durations, 1000);
+    assert_visible(0);
+    tick_at(1010);
+    assert_visible(0);
+    finish_fixture();
+}
+
 /* Timing updates preserve loaded documents and pending failed-document recovery. */
 static void test_sync_preserves_views_and_retry(void)
 {
@@ -619,6 +632,7 @@ int main(int argc, char** argv)
     g_test_add_func("/playlist/active-clock-rollback", test_active_clock_rollback);
     g_test_add_func("/playlist/initial-clock-position", test_initial_clock_position);
     g_test_add_func("/playlist/per-page", test_per_page_durations);
+    g_test_add_func("/playlist/zero-length-cycle", test_zero_length_cycle);
     g_test_add_func("/playlist/single-page-without-interval", test_single_page_without_interval);
     g_test_add_func("/playlist/sync-preserves-views-retry", test_sync_preserves_views_and_retry);
     g_test_add_func("/playlist/reload-all-views", test_reload_all_views);

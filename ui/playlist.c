@@ -80,7 +80,7 @@ static gboolean update_from_clock(gpointer data)
     (void)data;
     RendererState* state = renderer_state();
     Playlist* playlist = &state->playlist;
-    if (playlist->count == 0)
+    if (playlist->count <= 0)
     {
         return G_SOURCE_REMOVE;
     }
@@ -102,17 +102,21 @@ static gboolean update_from_clock(gpointer data)
     {
         gint64 elapsed = (gint64)now - (gint64)playlist->start_time;
         /* Derive position from the clock so delayed ticks cannot accumulate drift. */
-        int ends[MAX_VIEWS];
-        int cycle = 0;
+        gint64 ends[MAX_VIEWS];
+        gint64 cycle = 0;
         for (int i = 0; i < playlist->count; i++)
         {
             cycle += playlist->durations[i] ? playlist->durations[i] : playlist->interval;
             ends[i] = cycle;
         }
-        gint64 position = elapsed % cycle;
-        while (index + 1 < playlist->count && position >= ends[index])
+        /* Keep the first view visible if the schedule has no positive cycle. */
+        if (cycle > 0)
         {
-            index++;
+            gint64 position = elapsed % cycle;
+            while (index + 1 < playlist->count && position >= ends[index])
+            {
+                index++;
+            }
         }
     }
     GtkWidget* view = GTK_WIDGET(state->views[index]);

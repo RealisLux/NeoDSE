@@ -143,6 +143,59 @@ func TestControllerTrustAndIdentity(t *testing.T) {
 	}
 }
 
+func TestSettingsCacheKeyBinding(t *testing.T) {
+	dir := t.TempDir()
+	var cfg config.Agent
+	cfg.Transport.URL = "wss://controller.example.test"
+	cfg.Agent.TLSKey = filepath.Join(dir, "agent.key")
+	if _, err := SettingsCacheKey(cfg); err == nil {
+		t.Fatal("derived a cache key without the device key")
+	}
+	writeKey := func() {
+		t.Helper()
+		key, err := NewPrivateKey()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(cfg.Agent.TLSKey, key, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	derive := func(c config.Agent) []byte {
+		t.Helper()
+		key, err := SettingsCacheKey(c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return key
+	}
+	writeKey()
+	original := derive(cfg)
+	if len(original) != 32 || !bytes.Equal(original, derive(cfg)) {
+		t.Fatal("unchanged configuration must reproduce the same 32-byte cache key")
+	}
+	other := cfg
+	other.Transport.URL = "wss://other.example.test"
+	if bytes.Equal(original, derive(other)) {
+		t.Fatal("cache key unchanged after switching controllers")
+	}
+	other = cfg
+	other.Agent.CAFile = filepath.Join(dir, "controller.pem")
+	if _, err := SettingsCacheKey(other); err == nil {
+		t.Fatal("derived a cache key with a missing CA file")
+	}
+	if err := os.WriteFile(other.Agent.CAFile, []byte("controller trust"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Equal(original, derive(other)) {
+		t.Fatal("cache key unchanged after changing trust")
+	}
+	writeKey()
+	if bytes.Equal(original, derive(cfg)) {
+		t.Fatal("cache key unchanged after replacing the device key")
+	}
+}
+
 func TestInvalidTrustAndIdentity(t *testing.T) {
 	directory := t.TempDir()
 	invalid := filepath.Join(directory, "invalid")

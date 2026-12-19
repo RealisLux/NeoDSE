@@ -85,6 +85,31 @@ func TestSignReportsUnsupportedValues(t *testing.T) {
 	}
 }
 
+func TestLogEntryValid(t *testing.T) {
+	maxMessage := strings.Repeat("é", MaxDiagnosticMessage/2)
+	for _, test := range []struct {
+		name  string
+		entry LogEntry
+		want  bool
+	}{
+		{"max bytes", LogEntry{1, "agent", "info", maxMessage}, true},
+		{"gtk warning", LogEntry{1, "gtk", "warning", "slow load"}, true},
+		{"weston error", LogEntry{1, "weston", "error", "output lost"}, true},
+		{"debug", LogEntry{1, "agent", "debug", "connected"}, true},
+		{"missing time", LogEntry{0, "agent", "info", "connected"}, false},
+		{"unknown service", LogEntry{1, "other", "info", "connected"}, false},
+		{"unknown level", LogEntry{1, "agent", "trace", "connected"}, false},
+		{"empty message", LogEntry{1, "agent", "info", ""}, false},
+		{"over byte limit", LogEntry{1, "agent", "info", maxMessage + "!"}, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := test.entry.Valid(); got != test.want {
+				t.Fatalf("Valid() = %t, want %t", got, test.want)
+			}
+		})
+	}
+}
+
 // TestDesiredStateSignatureBindsSessionAndState verifies desired state signature binds session and state.
 func TestDesiredStateSignatureBindsSessionAndState(t *testing.T) {
 	key := []byte("01234567890123456789012345678901")
@@ -199,6 +224,9 @@ func TestSignatureDomainsPreventCrossTypeSubstitution(t *testing.T) {
 		}},
 		{"display", Display{Protocol: Version}, func() (string, error) {
 			return SignDisplay(Display{Protocol: Version, Signature: "discard-me"}, key)
+		}},
+		{"diagnostics", Diagnostics{Protocol: Version}, func() (string, error) {
+			return SignDiagnostics(Diagnostics{Protocol: Version, Signature: "discard-me"}, key)
 		}},
 	} {
 		t.Run(test.domain, func(t *testing.T) {
