@@ -104,7 +104,7 @@ test("role controls follow controller capabilities", () => {
     "unknown",
   ])
     assert.equal(canOperate(roles, operation), false);
-  assert.equal(canOperate(new Set(["administrator"]), "reboot"), true);
+  assert.equal(canOperate(new Set(["controller_admin", "tenant_admin"]), "reboot"), false);
   assert.equal(canOperate(new Set(["system_operator"]), "restart"), true);
   const alerts = new Set(["alert_operator"]);
   for (const operation of ["banner", "border", "sound/info", "sound/warning", "sound/critical", "serial"])

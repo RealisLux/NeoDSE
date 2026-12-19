@@ -24,6 +24,7 @@ import (
 
 	"github.com/RealisLux/NeoDSE/internal/keyderivation"
 	"github.com/RealisLux/NeoDSE/internal/protocol"
+	"github.com/RealisLux/NeoDSE/internal/store"
 )
 
 // TestDisplayFrameRejectionReasons checks actionable logs without exposing authenticated message contents.
@@ -294,11 +295,11 @@ func TestDisplayStreamRejectsRequestBody(t *testing.T) {
 
 // TestDisplayAuthorizationTracksAccountChanges rejects stale streaming authority.
 func TestDisplayAuthorizationTracksAccountChanges(t *testing.T) {
-	for _, change := range []string{"rotate", "delete", "disable", "scope", "expire", "unavailable"} {
+	for _, change := range []string{"rotate", "delete", "disable", "scope", "admin only", "expire", "unavailable"} {
 		t.Run(change, func(t *testing.T) {
 			server := testServerWithAgents(t, Config{}, "agent")
 			ctx := context.Background()
-			input := serviceAccountInput{Name: "viewer", Administrator: false}
+			input := serviceAccountInput{Name: "viewer"}
 			account, token, err := testOperator(t, server, "viewer", RoleViewer)
 			if err != nil {
 				t.Fatal(err)
@@ -308,6 +309,8 @@ func TestDisplayAuthorizationTracksAccountChanges(t *testing.T) {
 				t.Fatal("fresh viewer rejected")
 			}
 			switch change {
+			case "admin only":
+				err = server.store.ReplaceMembership(ctx, testTenant, account.ID, []string{"tenant_admin"}, store.MembershipAccess{Admin: true, Operators: true})
 			case "rotate":
 				_, err = server.store.RotateAccountToken(ctx, account.ID, time.Now())
 			case "delete":
@@ -319,7 +322,7 @@ func TestDisplayAuthorizationTracksAccountChanges(t *testing.T) {
 				case "disable":
 					input.Disabled = true
 				case "scope":
-					if err := server.store.ReplaceMembership(ctx, testTenant, account.ID, nil); err != nil {
+					if err := server.store.ReplaceMembership(ctx, testTenant, account.ID, nil, store.MembershipAccess{Admin: true, Operators: true}); err != nil {
 						t.Fatal(err)
 					}
 				case "expire":
@@ -378,7 +381,7 @@ func testOpenDisplayRevocation(t *testing.T, mode string) {
 	case "token":
 		_, err = server.store.RotateAccountToken(context.Background(), account.ID, time.Now())
 	case "membership":
-		err = server.store.ReplaceMembership(t.Context(), testTenant, account.ID, nil)
+		err = server.store.ReplaceMembership(t.Context(), testTenant, account.ID, nil, store.MembershipAccess{Admin: true, Operators: true})
 	case "agent rotation":
 		err = enrollTestKey(context.Background(), server.store, "agent", strings.Repeat("cd", 32), true, time.Now())
 	case "agent removal":
@@ -519,7 +522,7 @@ func TestDisplayStreamIdleDeadlineAndReplacement(t *testing.T) {
 // TestDisplayStreamAccessPolicy verifies the route uses ordinary bearer and tenant checks.
 func TestDisplayStreamAccessPolicy(t *testing.T) {
 	server := testServerWithAgents(t, Config{}, "agent", "other")
-	_, token, err := server.createServiceAccount(context.Background(), serviceAccountInput{Name: "viewer", Administrator: false}, false)
+	_, token, err := server.createServiceAccount(context.Background(), serviceAccountInput{Name: "viewer"}, false)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -97,7 +97,7 @@ func TestTenantOwnership(t *testing.T) {
 	}
 }
 
-func TestGlobalAdministratorHasNoMemberships(t *testing.T) {
+func TestControllerAdminRetainsMemberships(t *testing.T) {
 	db := openTestStore(t)
 	ctx, now := t.Context(), time.Now()
 	if err := db.CreateTenant(ctx, testTenant, "Test", "", now); err != nil {
@@ -108,30 +108,33 @@ func TestGlobalAdministratorHasNoMemberships(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := db.ReplaceMembership(ctx, testTenant, account.ID, []string{"viewer"}); err != nil {
+	if err := db.ReplaceMembership(ctx, testTenant, account.ID, []string{"viewer"}, MembershipAccess{Admin: true, Operators: true}); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.ReplaceMembership(ctx, testTenant, account.ID, []string{"viewer", "administrator"}); err == nil {
+	if err := db.ReplaceMembership(ctx, testTenant, account.ID, []string{"viewer", "administrator"}, MembershipAccess{Admin: true, Operators: true}); err == nil {
 		t.Fatal("tenant administrator granted")
 	}
 	if grants, err := db.Memberships(ctx, testTenant); err != nil || len(grants) != 1 || len(grants[0].Roles) != 1 {
 		t.Fatal(grants, err)
 	}
-	input.Administrator = true
+	input.ControllerAdmin = true
 	if _, err := db.ReplaceAccount(ctx, account.ID, input, now); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.ReplaceMembership(ctx, testTenant, account.ID, []string{"viewer"}); !errors.Is(err, ErrConflict) {
+	if tenants, err := db.Tenants(ctx, account.ID); err != nil || len(tenants) != 1 || len(tenants[0].Roles) != 1 || tenants[0].Roles[0] != "viewer" {
+		t.Fatal("promotion lost explicit grants", tenants, err)
+	}
+	if err := db.ReplaceMembership(ctx, testTenant, account.ID, []string{"viewer", "tenant_admin"}, MembershipAccess{Admin: true, Operators: true}); err != nil {
 		t.Fatal(err)
 	}
-	if tenants, err := db.Tenants(ctx, account.ID); err != nil || len(tenants) != 1 || len(tenants[0].Roles) != 0 {
+	if tenants, err := db.Tenants(ctx, account.ID); err != nil || len(tenants) != 1 || len(tenants[0].Roles) != 2 {
 		t.Fatal(tenants, err)
 	}
-	input.Administrator = false
+	input.ControllerAdmin = false
 	if _, err := db.ReplaceAccount(ctx, account.ID, input, now); err != nil {
 		t.Fatal(err)
 	}
-	if tenants, err := db.Tenants(ctx, account.ID); err != nil || len(tenants) != 0 {
+	if tenants, err := db.Tenants(ctx, account.ID); err != nil || len(tenants) != 1 || len(tenants[0].Roles) != 2 {
 		t.Fatal(tenants, err)
 	}
 }

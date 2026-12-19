@@ -4,7 +4,7 @@
 // Project: https://github.com/RealisLux/NeoDSE
 
 import { createDiagnostics } from "./diagnostics.js";
-import { showAdministration } from "./admin.js";
+import { operatorRoles, showAdministration } from "./admin.js";
 import { createAPI, isCancelled } from "./api.js";
 import { displayFrames } from "./display.js";
 import {
@@ -28,7 +28,7 @@ function playlistSummary(content) {
   if (count === 1) return "1 page, shown continuously";
   return `${count} pages · each shown ${content.interval}s`;
 }
-let tenants = [], tenant = null, administrator = false;
+let tenants = [], tenant = null, controllerAdmin = false;
 let adminController;
 const tenantBase = () => `/api/v1/tenants/${encodeURIComponent(tenant.id)}`;
 const broadcastLabel = () => `${tenant.name} · ${agents.length} ${agents.length === 1 ? "display" : "displays"}`;
@@ -62,7 +62,7 @@ const api = apiClient.request;
 const diagnostics = createDiagnostics(api);
 
 function syncDiagnostics() {
-  const allowed = administrator || roles.has("system_operator");
+  const allowed = roles.has("system_operator");
   $("diagnostics-nav").classList.toggle("hidden", !allowed);
   const eligible = allowed && view === "diagnostics" && tenant && !broadcast && selected && online(selected) && pendingSelection === null;
   diagnostics(eligible ? tenantBase() + "/agents/" + encodeURIComponent(selected.agent_id) + "/diagnostics" : "",
@@ -647,7 +647,7 @@ function setTargetControls() {
         (requiresOnline && !broadcast && !online(selected));
     });
   const scheduleDisabled =
-    !ready || broadcast || !scheduleReady || Boolean(scheduleMutation) || !roles.has("administrator");
+    !ready || broadcast || !scheduleReady || Boolean(scheduleMutation) || !roles.has("schedule_manager");
   $("save-schedule").disabled = scheduleDisabled;
   $("delete-schedule").disabled = scheduleDisabled || !schedule;
   document
@@ -803,8 +803,37 @@ function clearTenant() {
     '<div class="empty">Commands will appear here.</div>';
 }
 
+const controllerViews = ["tenants", "accounts"];
+const tenantViews = ["inventory", "enrollment", "settings", "sounds"];
+
 function isAdminView() {
-  return ["accounts", "tenants", "permissions", "enrollment", "settings", "sounds"].includes(view);
+  return controllerViews.includes(view) || tenantViews.includes(view) || view === "permissions";
+}
+
+function canView(next) {
+  if (controllerViews.includes(next)) return controllerAdmin;
+  if (next === "permissions") return controllerAdmin || roles.has("tenant_admin");
+  if (tenantViews.includes(next)) return roles.has("tenant_admin");
+  if (next === "diagnostics") return roles.has("system_operator");
+  return operatorRoles.some((role) => roles.has(role));
+}
+
+function syncNavigation() {
+  const tenantAdmin = roles.has("tenant_admin");
+  $("admin-nav").classList.toggle("hidden", !controllerAdmin && !tenantAdmin);
+  $("controller-title").classList.toggle("hidden", !controllerAdmin);
+  $("tenant-title").classList.toggle("hidden", !tenantAdmin);
+  $("workspace-title").classList.toggle("hidden", !canView("fleet"));
+  $("controls-title").classList.toggle("hidden", !canView("fleet"));
+  for (const button of document.querySelectorAll("[data-view]"))
+    button.classList.toggle("hidden", !canView(button.dataset.view));
+}
+
+function landingView() {
+  if (canView("fleet")) return "fleet";
+  if (roles.has("tenant_admin")) return "inventory";
+  if (controllerAdmin) return tenant ? "permissions" : "tenants";
+  return "fleet";
 }
 
 function renderWorkspace() {
@@ -815,9 +844,9 @@ function renderWorkspace() {
   $("tenant-empty").classList.toggle("hidden", Boolean(tenant) || isAdminView());
   $("tenant-prompt").textContent = tenants.length
     ? "Choose a tenant to view its displays."
-    : administrator ? "Create your first tenant to start enrolling displays."
-    : "No tenant assignments. Contact a global administrator for access.";
-  $("tenant-start").classList.toggle("hidden", !tenants.length && !administrator);
+    : controllerAdmin ? "Create your first tenant to start enrolling displays."
+    : "No tenant assignments. Contact a controller admin for access.";
+  $("tenant-start").classList.toggle("hidden", !tenants.length && !controllerAdmin);
   $("tenant-start").textContent = tenants.length ? "Choose tenant" : "Manage tenants";
   $("current-target").classList.toggle("hidden", !tenant || view === "fleet" || isAdminView());
 }
@@ -825,15 +854,15 @@ function renderWorkspace() {
 function loadAdministration() {
   adminController?.abort();
   $("administration").replaceChildren();
-  if (!administrator || !isAdminView()) return;
+  if (!isAdminView() || !canView(view)) return;
   adminController = new AbortController();
-  showAdministration($("administration"), view, tenant, accountID, api, adminController.signal, async () => {
+  showAdministration($("administration"), view, tenant, accountID, controllerAdmin, api, adminController.signal, async () => {
     if (await refresh()) loadAdministration();
   }, notify, refresh);
 }
 
 $("tenant-start").addEventListener("click", () => {
-  if (!tenants.length && administrator) return showView("tenants");
+  if (!tenants.length && controllerAdmin) return showView("tenants");
   setMenu(true);
   $("tenant-picker").focus();
 });
@@ -842,7 +871,9 @@ $("tenant-picker").addEventListener("change", () => {
   refreshController?.abort();
   clearTenant();
   tenant = tenants.find((item) => item.id === $("tenant-picker").value) || null;
-  showView(["permissions", "enrollment", "settings", "sounds"].includes(view) ? view : "fleet");
+  roles = new Set(tenant?.roles || []);
+  syncNavigation();
+  showView(isAdminView() && canView(view) && !controllerViews.includes(view) ? view : landingView());
   refresh();
 });
 
@@ -864,31 +895,34 @@ async function refresh() {
     const initial = accountID === null;
     accountID = session.service_account_id;
     $("account-id").textContent = accountID;
-    administrator = session.is_administrator;
+    const previousAdmin = controllerAdmin;
+    const previousRoles = roles;
+    controllerAdmin = session.global_roles.includes("controller_admin");
     tenants = session.tenants;
     const current = tenants.find((item) => item.id === tenant?.id);
-    if (tenant && !current) {
-      clearTenant();
-      if (["permissions", "enrollment", "settings", "sounds"].includes(view)) loadAdministration();
-    }
-    tenant = current || (initial && tenants.length === 1 ? tenants[0] : null);
-    roles = new Set(administrator ? ["administrator"] : tenant?.roles || []);
-    $("connection-role").textContent = "Role: " +
-      ([...roles].map((role) => sentence(role.replaceAll("_", " "))).join(", ") || "—");
+    const next = current || (initial && tenants.length === 1 ? tenants[0] : null);
+    const nextRoles = new Set(next?.roles || []);
+    const changed = tenant?.id !== next?.id || previousAdmin !== controllerAdmin || previousRoles.size !== nextRoles.size ||
+      [...previousRoles].some((role) => !nextRoles.has(role));
+    if (tenant && changed) clearTenant();
+    tenant = next;
+    roles = nextRoles;
+    $("connection-role").textContent = "Roles: " +
+      ([...session.global_roles, ...roles].map((role) => sentence(role.replaceAll("_", " "))).join(", ") || "—");
     $("connection-dot").className = "dot online";
     $("connection-label").textContent = "Connected securely";
-    if (!$("dashboard").classList.contains("hidden"))
-      $("admin-nav").classList.toggle("hidden", !administrator);
+    syncNavigation();
     const picker = $("tenant-picker");
     picker.replaceChildren(new Option("Choose a tenant", ""),
       ...tenants.map((item) => new Option(item.name, item.id)));
     picker.value = tenant?.id || "";
     picker.disabled = !tenants.length;
-    if ((!administrator && isAdminView()) || (view === "diagnostics" && !administrator && !roles.has("system_operator"))) showView("fleet");
+    if (initial || (!canView(view) && view !== landingView())) showView(landingView());
+    else if (changed && isAdminView()) loadAdministration();
     syncDiagnostics();
     renderWorkspace();
     setTargetControls();
-    if (!tenant) return true;
+    if (!tenant || !canView("fleet")) return true;
     const [agentRes, systemRes] = await Promise.all([
       api(`${tenantBase()}/agents`, options),
       api(`${tenantBase()}/system/status`, options).catch(() => null),
@@ -947,7 +981,7 @@ $("reveal").addEventListener("click", () => revealToken($("token").type === "pas
 function showSession(connected) {
   $("setup").classList.toggle("hidden", connected);
   $("tenant-switch").classList.toggle("hidden", !connected);
-  $("admin-nav").classList.toggle("hidden", !connected || !administrator);
+  syncNavigation();
   $("current-target").classList.toggle("hidden", !connected || !tenant || isAdminView() || view === "fleet");
   for (const id of ["dashboard", "account", "refresh"]) {
     $(id).classList.toggle("hidden", !connected);
@@ -992,7 +1026,7 @@ function logout() {
   accountID = null;
   $("account-id").textContent = "";
   clearInterval(refreshTimer);
-  administrator = false;
+  controllerAdmin = false;
   tenants = [];
   $("tenant-picker").replaceChildren();
   clearTenant();

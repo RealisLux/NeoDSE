@@ -60,7 +60,7 @@ The [API reference](docs/README.md#api-reference) includes the route map and Ope
   output and track command results through the dashboard or API.
 - **Displays and alerts.** Schedule screen power, control HDMI-CEC and audio,
   show banners, play sounds and operate supported serial devices.
-- **Access control.** Authenticate devices and assign operator roles independently in each
+- **Access control.** Combine controller administration with independent admin and operator roles in each
   tenant. The browser uses the agent's loopback relay and an authenticated proxy
   that checks per-display permissions and permitted content networks.
   [HTTPS tunnel limits](SECURITY.md#residual-risks) apply.
@@ -92,7 +92,7 @@ Linux display runs an agent and a fullscreen web renderer.
 | `neodse-ui` | Fullscreen GTK/WebKit rendering under Weston |
 | Weston and `neodse-vnc-auth` | Local TLS-protected VNC capture and one-use PAM authentication for read-only live viewing |
 
-A global administrator pairs each display with a tenant using the single-use code on its screen. Mutual TLS protects subsequent WebSocket connections. Browser state stays under `/run/neodse-ui` and content is restored after
+A tenant administrator pairs each display with a tenant using the single-use code on its screen. Mutual TLS protects subsequent WebSocket connections. Browser state stays under `/run/neodse-ui` and content is restored after
 reconnection. See [architecture](docs/ARCHITECTURE.md) for the protocol, storage
 and [API route map](docs/ARCHITECTURE.md#api-routes).
 

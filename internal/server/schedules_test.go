@@ -100,7 +100,7 @@ func TestScheduledEventsAreQueryable(t *testing.T) {
 	server.sendOverride = func(string, protocol.Frame) error { return nil }
 	server.runSchedules(context.Background(), now)
 	handler, administrator := testAPI(t, server)
-	_, viewer, err := server.createServiceAccount(context.Background(), serviceAccountInput{Name: "unrelated viewer", Administrator: false}, false)
+	_, viewer, err := server.createServiceAccount(context.Background(), serviceAccountInput{Name: "unrelated viewer"}, false)
 	if err != nil {
 		t.Fatal(err)
 	}

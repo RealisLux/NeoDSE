@@ -40,6 +40,82 @@ func tenantAPI(t *testing.T, s *Server) (string, func(string, string, string, st
 	return admin, request
 }
 
+// TestScopedAdministration exercises the production middleware, including the
+// single-account flow and a delegated administrator with no operator grants.
+func TestScopedAdministration(t *testing.T) {
+	s := testServerWithAgents(t, Config{}, "screen")
+	_, request := tenantAPI(t, s)
+	create := func(name string, global bool) (string, string) {
+		t.Helper()
+		a, token, err := s.createServiceAccount(t.Context(), serviceAccountInput{Name: name, GlobalRoles: globalRoles(global)}, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return a.ID, token
+	}
+	id, controller := create("controller", true)
+	delegateID, delegate := create("delegate", false)
+	userID, user := create("user", false)
+	members := testBase + "/members/"
+	own := members + id
+	admins := members + delegateID
+	grant := members + userID
+	request(controller, "GET", "/api/v1/service-accounts", "", 200, nil)
+	request(controller, "POST", "/api/v1/service-accounts", `{"name":"wrong","global_roles":["viewer"]}`, 400, nil)
+	request(controller, "POST", "/api/v1/service-accounts", `{"name":"wrong","global_roles":["controller_admin","controller_admin"]}`, 400, nil)
+	request(controller, "PUT", own, `{"roles":["controller_admin"]}`, 400, nil)
+	request(controller, "GET", testBase+"/inventory", "", 403, nil)
+	request(controller, "GET", testBase+"/agents", "", 403, nil)
+	request(controller, "GET", testBase+"/display-settings", "", 403, nil)
+	request(controller, "PUT", grant, `{"roles":["viewer"]}`, 403, nil)
+	request(controller, "PUT", admins, `{"roles":["tenant_admin"]}`, 204, nil)
+	request(delegate, "GET", "/api/v1/service-accounts", "", 403, nil)
+	request(delegate, "GET", testBase+"/display-settings", "", 200, nil)
+	request(delegate, "GET", testBase+"/members", "", 200, nil)
+	var inventory []map[string]any
+	request(delegate, "GET", testBase+"/inventory", "", 200, &inventory)
+	if len(inventory) != 1 || len(inventory[0]) != 4 || inventory[0]["agent_id"] != "screen" {
+		t.Fatal(inventory)
+	}
+	for _, token := range []string{controller, delegate} {
+		for _, suffix := range []string{"/agents", "/agents/screen/state", "/agents/screen/display/stream", "/agents/screen/diagnostics", "/system/status"} {
+			request(token, "GET", testBase+suffix, "", 403, nil)
+		}
+		request(token, "POST", testBase+"/agents/screen/schedules", "{}", 403, nil)
+		request(token, "POST", testBase+"/agents/broadcast/reboot", "", 403, nil)
+	}
+	request(delegate, "PUT", admins, `{"roles":["tenant_admin","viewer"]}`, 403, nil)
+	request(delegate, "DELETE", admins, "", 403, nil)
+	request(delegate, "PUT", grant, `{"roles":["tenant_admin"]}`, 403, nil)
+	request(delegate, "PUT", grant, `{"roles":["schedule_manager"]}`, 204, nil)
+	request(user, "GET", testBase+"/agents", "", 200, nil)
+	request(user, "POST", testBase+"/agents/screen/schedules", `{"days":["monday"],"power_on":"08:00","power_off":"18:00","enabled":true,"reminder_enabled":false}`, 200, nil)
+	request(user, "DELETE", testBase+"/agents/screen/schedules", "", 204, nil)
+	request(user, "GET", testBase+"/display-settings", "", 403, nil)
+	request(user, "PUT", grant, `{"roles":["content_manager"]}`, 403, nil)
+	request(controller, "PUT", grant, `{"roles":["tenant_admin"]}`, 403, nil)
+	request(controller, "PUT", grant, `{"roles":["tenant_admin","schedule_manager"]}`, 204, nil)
+	request(delegate, "DELETE", grant, "", 403, nil)
+	request(delegate, "PUT", grant, `{"roles":["viewer"]}`, 403, nil)
+	request(delegate, "PUT", grant, `{"roles":["tenant_admin","viewer"]}`, 204, nil)
+	request(user, "GET", testBase+"/inventory", "", 200, nil)
+	request(user, "POST", testBase+"/agents/screen/schedules", "{}", 403, nil)
+	request(controller, "PUT", own, `{"roles":["tenant_admin","system_operator"]}`, 204, nil)
+	request(controller, "GET", testBase+"/inventory", "", 200, nil)
+	request(controller, "GET", testBase+"/agents", "", 200, nil)
+	request(controller, "POST", testBase+"/agents/screen/playlist/reload", "", 403, nil)
+	request(controller, "PUT", grant, `{"roles":["viewer"]}`, 204, nil)
+	request(controller, "DELETE", own, "", 204, nil)
+	request(controller, "GET", testBase+"/inventory", "", 403, nil)
+	request(controller, "GET", testBase+"/agents", "", 403, nil)
+	request(controller, "GET", "/api/v1/service-accounts", "", 200, nil)
+	request(controller, "DELETE", testBase+"/agents/screen", "", 403, nil)
+	request(delegate, "DELETE", testBase+"/agents/screen", "", 204, nil)
+	if s.sessions["screen"] != nil {
+		t.Fatal("removed display retained its session")
+	}
+}
+
 func TestTenantBoundaries(t *testing.T) {
 	s := testServerWithAgents(t, Config{}, "alpha")
 	admin, request := tenantAPI(t, s)
@@ -62,11 +138,11 @@ func TestTenantBoundaries(t *testing.T) {
 		t.Fatal(err)
 	}
 	var session struct {
-		Administrator bool           `json:"is_administrator"`
-		Tenants       []store.Tenant `json:"tenants"`
+		GlobalRoles []Role         `json:"global_roles"`
+		Tenants     []store.Tenant `json:"tenants"`
 	}
 	request(operator, "GET", "/api/v1/session", "", 200, &session)
-	if session.Administrator || session.Tenants == nil || len(session.Tenants) != 0 {
+	if len(session.GlobalRoles) > 0 || session.Tenants == nil || len(session.Tenants) != 0 {
 		t.Fatal(session)
 	}
 	request(operator, "GET", testBase+"/agents", "", 404, nil)
@@ -79,9 +155,14 @@ func TestTenantBoundaries(t *testing.T) {
 	request(operator, "GET", otherBase+"/system/status", "", 404, nil)
 	request(operator, "GET", testBase+"/members", "", 403, nil)
 	request(operator, "DELETE", grant, "", 403, nil)
+	var owner struct {
+		ID string `json:"service_account_id"`
+	}
+	request(admin, "GET", "/api/v1/session", "", 200, &owner)
+	request(admin, "PUT", otherBase+"/members/"+owner.ID, `{"roles":["tenant_admin","viewer"]}`, 204, nil)
 	request(admin, "PUT", otherBase+"/members/"+a.ID, `{"roles":["viewer"]}`, 204, nil)
 	request(operator, "GET", "/api/v1/session", "", 200, &session)
-	if session.Administrator || len(session.Tenants) != 2 {
+	if len(session.GlobalRoles) > 0 || len(session.Tenants) != 2 {
 		t.Fatal(session)
 	}
 	for _, tenant := range session.Tenants {
@@ -95,7 +176,7 @@ func TestTenantBoundaries(t *testing.T) {
 	}
 	var members []store.Membership
 	request(admin, "GET", otherBase+"/members", "", 200, &members)
-	if len(members) != 1 || members[0].AccountID != a.ID {
+	if len(members) != 2 || members[0].AccountID != a.ID {
 		t.Fatal(members)
 	}
 	request(operator, "GET", otherBase+"/agents/beta", "", 200, nil)
@@ -200,7 +281,7 @@ func TestDisplayPairing(t *testing.T) {
 	var other store.Tenant
 	request(admin, "POST", "/api/v1/tenants", `{"name":"Other"}`, 201, &other)
 	rotate := `{"code":"` + next.Code + `","request_id":"` + review.RequestID + `","replace_agent_id":"` + result.AgentID + `","friendly_name":"Lobby"}`
-	request(admin, "POST", "/api/v1/tenants/"+other.ID+"/pairings/approve", rotate, 404, nil)
+	request(admin, "POST", "/api/v1/tenants/"+other.ID+"/pairings/approve", rotate, 403, nil)
 	request(admin, "POST", approve, rotate, 200, nil)
 	if requestTestPairing(t, replacement, url) != result || requestTestPairing(t, client, url).AgentID != "" {
 		t.Fatal("replacement binding failed")

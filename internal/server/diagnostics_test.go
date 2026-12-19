@@ -17,6 +17,7 @@ import (
 
 	"github.com/RealisLux/NeoDSE/internal/keyderivation"
 	"github.com/RealisLux/NeoDSE/internal/protocol"
+	"github.com/RealisLux/NeoDSE/internal/store"
 )
 
 func TestDiagnosticsAccess(t *testing.T) {
@@ -128,7 +129,7 @@ func TestDiagnosticsRelay(t *testing.T) {
 	if second.StatusCode != 409 {
 		t.Fatal("concurrent viewer accepted", second.StatusCode)
 	}
-	if err := s.store.ReplaceMembership(t.Context(), testTenant, account.ID, []string{string(RoleViewer)}); err != nil {
+	if err := s.store.ReplaceMembership(t.Context(), testTenant, account.ID, []string{string(RoleViewer)}, store.MembershipAccess{Admin: true, Operators: true}); err != nil {
 		t.Fatal(err)
 	}
 	if err := decoder.Decode(&entry); err != io.EOF {

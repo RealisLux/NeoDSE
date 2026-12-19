@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/ncruces/go-sqlite3"
@@ -28,6 +29,7 @@ type Tenant struct {
 // Membership lists a single account’s grants in one tenant.
 type Membership struct {
 	AccountID string   `json:"account_id"`
+	Name      string   `json:"name"`
 	Roles     []string `json:"roles"`
 }
 
@@ -57,7 +59,7 @@ const visibleTenants = `SELECT t.id,t.name,t.description,t.created_at,t.updated_
     (SELECT json_group_array(role ORDER BY role) FROM service_account_tenant_roles
         WHERE service_account_id=a.id AND tenant_id=t.id)
 FROM tenants t JOIN service_accounts a ON a.id=?
-WHERE (a.is_administrator OR EXISTS(
+WHERE (a.controller_admin OR EXISTS(
     SELECT 1 FROM service_account_tenant_roles WHERE service_account_id=a.id AND tenant_id=t.id
 ))`
 
@@ -99,21 +101,23 @@ func (s *Store) Tenants(ctx context.Context, accountID string) ([]Tenant, error)
 // TenantRoles distinguishes global administration from scoped operational roles.
 // An inaccessible or missing tenant always yields ErrNotFound.
 func (s *Store) TenantRoles(ctx context.Context, account Authentication, tenant string) ([]string, error) {
-	if account.Administrator {
-		var id string
-		err := s.db.QueryRowContext(ctx, `SELECT id FROM tenants WHERE id=?`, tenant).Scan(&id)
-		return nil, mapSQLError(err)
-	}
 	roles, err := collectStrings(s.db.QueryContext(ctx, `SELECT role FROM service_account_tenant_roles WHERE service_account_id=? AND tenant_id=? ORDER BY role`, account.AccountID, tenant))
 	if err == nil && len(roles) == 0 {
+		if account.ControllerAdmin {
+			var id string
+			err = s.db.QueryRowContext(ctx, `SELECT id FROM tenants WHERE id=?`, tenant).Scan(&id)
+			return roles, mapSQLError(err)
+		}
 		return nil, ErrNotFound
 	}
 	return roles, mapSQLError(err)
 }
 
-// Memberships lists explicit non-administrator grants in this tenant.
+// Memberships lists explicit grants in this tenant.
 func (s *Store) Memberships(ctx context.Context, tenant string) ([]Membership, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT service_account_id,json_group_array(role ORDER BY role) FROM service_account_tenant_roles WHERE tenant_id=? GROUP BY service_account_id ORDER BY service_account_id`, tenant)
+	rows, err := s.db.QueryContext(ctx, `SELECT a.id,a.name,json_group_array(r.role ORDER BY r.role)
+    FROM service_account_tenant_roles r JOIN service_accounts a ON a.id=r.service_account_id
+    WHERE r.tenant_id=? GROUP BY a.id ORDER BY a.name`, tenant)
 	if err != nil {
 		return nil, err
 	}
@@ -122,7 +126,7 @@ func (s *Store) Memberships(ctx context.Context, tenant string) ([]Membership, e
 	for rows.Next() {
 		var m Membership
 		var roles []byte
-		if err := rows.Scan(&m.AccountID, &roles); err != nil {
+		if err := rows.Scan(&m.AccountID, &m.Name, &roles); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal(roles, &m.Roles); err != nil {
@@ -133,19 +137,41 @@ func (s *Store) Memberships(ctx context.Context, tenant string) ([]Membership, e
 	return result, rows.Err()
 }
 
+// MembershipAccess specifies which parts of a grant the caller can change.
+type MembershipAccess struct {
+	Admin     bool
+	Operators bool
+}
+
+var ErrGrantDenied = errors.New("unauthorized membership change")
+
 // ReplaceMembership changes one account in one tenant. Empty roles revoke access.
-func (s *Store) ReplaceMembership(ctx context.Context, tenant, accountID string, roles []string) error {
+func (s *Store) ReplaceMembership(ctx context.Context, tenant, accountID string, roles []string, access MembershipAccess) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	var admin bool
-	if err = tx.QueryRowContext(ctx, `SELECT is_administrator FROM service_accounts WHERE id=? AND EXISTS(SELECT 1 FROM tenants WHERE id=?)`, accountID, tenant).Scan(&admin); err != nil {
+	var exists bool
+	if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM service_accounts WHERE id=?) AND EXISTS(SELECT 1 FROM tenants WHERE id=?)`, accountID, tenant).Scan(&exists); err != nil {
 		return mapSQLError(err)
 	}
-	if admin {
-		return ErrConflict
+	if !exists {
+		return ErrNotFound
+	}
+	// Compare within the write transaction. A stale full replacement must
+	// never remove a grant the caller cannot edit, including on DELETE.
+	current, err := collectStrings(tx.QueryContext(ctx, `SELECT role FROM service_account_tenant_roles WHERE service_account_id=? AND tenant_id=?`, accountID, tenant))
+	if err != nil {
+		return mapSQLError(err)
+	}
+	for _, role := range slices.Concat(current, roles) {
+		if slices.Contains(current, role) == slices.Contains(roles, role) {
+			continue
+		}
+		if (role == "tenant_admin" && !access.Admin) || (role != "tenant_admin" && !access.Operators) {
+			return ErrGrantDenied
+		}
 	}
 	if _, err = tx.ExecContext(ctx, `DELETE FROM service_account_tenant_roles WHERE service_account_id=? AND tenant_id=?`, accountID, tenant); err != nil {
 		return err

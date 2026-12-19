@@ -6,7 +6,8 @@
 import { displayConfiguration } from "./settings.js";
 import { isCancelled } from "./api.js";
 
-const roleNames = ["viewer", "content_manager", "alert_operator", "cec_manager", "system_operator"];
+export const operatorRoles = ["viewer", "content_manager", "alert_operator", "cec_manager", "system_operator", "schedule_manager"];
+const roleNames = ["tenant_admin", ...operatorRoles];
 
 function element(tag, text = "", className = "") {
   const node = document.createElement(tag);
@@ -58,7 +59,7 @@ function revealSecret(root, token, done) {
   field.select();
 }
 
-export async function showAdministration(root, view, tenant, accountID, api, signal, reload, notify, refreshFleet) {
+export async function showAdministration(root, view, tenant, accountID, controllerAdmin, api, signal, reload, notify, refreshFleet) {
   const accounts = "/api/v1/service-accounts";
   const tenants = "/api/v1/tenants";
   const members = tenant && `${tenants}/${tenant.id}/members`;
@@ -116,7 +117,7 @@ export async function showAdministration(root, view, tenant, accountID, api, sig
       const code = codeField.value.trim();
       try {
         const pending = await post("preview", { code });
-        const displays = await read(`${base}/agents`);
+        const displays = await read(`${base}/inventory`);
         signal.throwIfAborted();
         const review = element("form", "", "admin-editor");
         review.append(element("strong", `${pending.hostname} · ${pending.version}`),
@@ -165,22 +166,50 @@ export async function showAdministration(root, view, tenant, accountID, api, sig
     });
   }
 
+  const tenantAdmin = tenant?.roles.includes("tenant_admin");
+
   function permissions(account, roles) {
-    const row = element("form", "", "admin-row");
+    const self = account.id === accountID;
+    const row = element("form", "", "admin-row permissions-row");
     row.setAttribute("aria-label", account.name);
-    row.append(element("strong", account.name));
-    const fields = roleNames.map((role) => input(row, role.replaceAll("_", " "), roles.includes(role), true));
+    const label = element("div");
+    label.append(element("strong", account.name + (self ? " (you)" : "")), element("p", account.id));
+    row.append(label);
+    const fields = roleNames.map((role) => {
+      const field = input(row, role.replaceAll("_", " "), roles.includes(role), true);
+      field.disabled = role === "tenant_admin" ? !controllerAdmin : !(self ? controllerAdmin : tenantAdmin);
+      return field;
+    });
     const apply = element("button", "Save", "button primary");
+    apply.disabled = fields.every((field) => field.disabled);
     row.append(apply);
     row.addEventListener("submit", (event) => {
       event.preventDefault();
+      if (apply.disabled) return;
       const granted = roleNames.filter((_, i) => fields[i].checked);
-      const path = `${members}/${account.id}`;
-      if (granted.length) save(path, "PUT", { roles: granted }, false);
-      else if (confirm(`Revoke ${account.name}’s access to ${tenant.name}?`))
-        save(path, "DELETE", undefined, false);
+      const path = members + "/" + account.id;
+      if (granted.length) save(path, "PUT", { roles: granted });
+      else if (confirm("Revoke " + account.name + "’s access to " + tenant.name + "?"))
+        save(path, "DELETE");
     });
     panel.append(row);
+  }
+
+  function addMember(grants) {
+    const form = element("form", "", "admin-editor");
+    const id = input(form, "Existing account ID", "");
+    id.required = true;
+    id.pattern = "[0-9a-f]{32}";
+    const fields = operatorRoles.map((role) => input(form, role.replaceAll("_", " "), false, true));
+    form.append(element("button", "Add member", "button primary"));
+    form.onsubmit = (event) => {
+      event.preventDefault();
+      const selected = operatorRoles.filter((_, i) => fields[i].checked);
+      if (!selected.length) return notify("Select at least one functional role.", true);
+      if (grants.has(id.value) || id.value === accountID) return notify("This account is already listed.", true);
+      save(members + "/" + id.value, "PUT", { roles: selected });
+    };
+    panel.append(form);
   }
 
   const editingAccounts = view === "accounts";
@@ -200,7 +229,7 @@ export async function showAdministration(root, view, tenant, accountID, api, sig
     if (editingAccounts) {
       expires = input(form, "Expiry (optional, RFC 3339)", record.expires_at);
       expires.placeholder = "2030-01-01T00:00:00Z";
-      administrator = input(form, "Global administrator", record.is_administrator, true);
+      administrator = input(form, "Controller admin", record.global_roles?.includes("controller_admin"), true);
       disabled = input(form, "Disabled", record.disabled, true);
       expires.disabled = disabled.disabled = administrator.disabled = record.id === accountID;
     }
@@ -211,9 +240,9 @@ export async function showAdministration(root, view, tenant, accountID, api, sig
       event.preventDefault();
       const data = { name: name.value, description: description.value };
       if (editingAccounts) {
-        if (administrator.checked && !record.is_administrator &&
-            !confirm("Grant global administration across all tenants? This clears existing tenant assignments.")) return;
-        data.is_administrator = administrator.checked;
+        if (administrator.checked && !record.global_roles?.includes("controller_admin") &&
+            !confirm("Grant controller administration? Existing tenant roles will be preserved.")) return;
+        data.global_roles = administrator.checked ? ["controller_admin"] : [];
         data.disabled = disabled.checked;
         data.expires_at = expires.value.trim() || null;
       }
@@ -228,7 +257,7 @@ export async function showAdministration(root, view, tenant, accountID, api, sig
     const row = element("div", "", "admin-row");
     const info = element("div");
     const status = editingAccounts
-      ? (record.is_administrator ? "Global administrator" : "Account") + (record.disabled ? " · Disabled" : "")
+      ? (record.global_roles?.includes("controller_admin") ? "Controller admin" : "Account") + (record.disabled ? " · Disabled" : "")
       : `${record.agent_count} displays`;
     info.append(element("strong", record.name), element("p", status), element("code", record.id));
     if (record.description) info.append(element("p", record.description));
@@ -262,13 +291,31 @@ export async function showAdministration(root, view, tenant, accountID, api, sig
         return;
       }
       panel.append(element("h2", tenant.name),
-        element("p", "Every role includes viewing. Clear all roles to revoke access. Global administrators already have full access."));
-      const [users, grants] = await Promise.all([read(accounts), read(members)]);
+        element("p", controllerAdmin
+          ? "Assign tenant admins and your own roles. Managing other accounts’ functional roles requires tenant admin access."
+          : "Assign functional roles to other accounts. A controller admin manages tenant admin access."));
+      const [users, grants] = await Promise.all([controllerAdmin ? read(accounts) : null, read(members)]);
       signal.throwIfAborted();
       const assignments = new Map(grants.map((entry) => [entry.account_id, entry.roles]));
-      const operators = users.filter((user) => !user.is_administrator);
-      if (!operators.length) panel.append(element("p", "Create an operator account to assign tenant roles."));
-      for (const user of operators) permissions(user, assignments.get(user.id) || []);
+      if (!controllerAdmin) addMember(assignments);
+      const people = users || grants.map((entry) => ({ id: entry.account_id, name: entry.name }));
+      for (const user of people) permissions(user, assignments.get(user.id) || []);
+    } else if (view === "inventory") {
+      const displays = await read(tenants + "/" + tenant.id + "/inventory");
+      signal.throwIfAborted();
+      panel.append(element("h2", tenant.name));
+      if (!displays.length) panel.append(element("p", "No displays enrolled."));
+      for (const display of displays) {
+        const row = element("div", "", "admin-row");
+        const info = element("div");
+        info.append(element("strong", display.friendly_name || display.hostname || display.agent_id),
+          element("p", [display.hostname, display.version].filter(Boolean).join(" · ")), element("code", display.agent_id));
+        row.append(info, button("Remove display", () => {
+          if (confirm("Remove " + display.agent_id + " from " + tenant.name + "? This revokes its key and deletes its content, settings and schedules."))
+            save(tenants + "/" + tenant.id + "/agents/" + encodeURIComponent(display.agent_id), "DELETE");
+        }));
+        panel.append(row);
+      }
     } else {
       const records = await read(base);
       signal.throwIfAborted();

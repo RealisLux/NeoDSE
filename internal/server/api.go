@@ -19,41 +19,64 @@ import (
 type Role string
 
 const (
-	RoleViewer         Role = "viewer"
-	RoleContentManager Role = "content_manager"
-	RoleAlertOperator  Role = "alert_operator"
-	RoleCECManager     Role = "cec_manager"
-	RoleSystemOperator Role = "system_operator"
+	RoleControllerAdmin Role = "controller_admin"
+	RoleTenantAdmin     Role = "tenant_admin"
+	RoleScheduleManager Role = "schedule_manager"
+	RoleViewer          Role = "viewer"
+	RoleContentManager  Role = "content_manager"
+	RoleAlertOperator   Role = "alert_operator"
+	RoleCECManager      Role = "cec_manager"
+	RoleSystemOperator  Role = "system_operator"
 )
+
+var functionalRoles = map[Role]bool{
+	RoleViewer: true, RoleContentManager: true, RoleAlertOperator: true,
+	RoleCECManager: true, RoleSystemOperator: true, RoleScheduleManager: true,
+}
 
 type capability string
 
 const (
-	capIdentity capability = "identity"
-	capView     capability = "view"
-	capContent  capability = "content"
-	capAlert    capability = "alert"
-	capCEC      capability = "cec"
-	capSystem   capability = "system"
-	capAccounts capability = "accounts"
+	capIdentity   capability = "identity"
+	capView       capability = "view"
+	capContent    capability = "content"
+	capAlert      capability = "alert"
+	capCEC        capability = "cec"
+	capSystem     capability = "system"
+	capController capability = "controller_admin"
+	capTenant     capability = "tenant_admin"
+	capMembers    capability = "members"
+	capSchedules  capability = "schedules"
 )
 
 // Principal is the authenticated service-account identity installed by middleware.
 type Principal struct {
 	ServiceAccountID string
 	Roles            map[Role]bool
-	Administrator    bool
+	ControllerAdmin  bool
 	TenantID         string
 }
 
 // has reports whether assigned roles grant one coarse API capability.
 func (p Principal) has(c capability) bool {
-	if p.Administrator || c == capIdentity {
-		return true
-	}
 	switch c {
+	case capIdentity:
+		return true
+	case capController:
+		return p.ControllerAdmin
+	case capTenant:
+		return p.Roles[RoleTenantAdmin]
+	case capMembers:
+		return p.ControllerAdmin || p.Roles[RoleTenantAdmin]
+	case capSchedules:
+		return p.Roles[RoleScheduleManager]
 	case capView:
-		return len(p.Roles) > 0
+		for role, assigned := range p.Roles {
+			if assigned && functionalRoles[role] {
+				return true
+			}
+		}
+		return false
 	case capContent:
 		return p.Roles[RoleContentManager]
 	case capAlert:
@@ -154,7 +177,7 @@ func (s *Server) authenticateRequest(r *http.Request) (Principal, error) {
 	if err != nil {
 		return Principal{}, err
 	}
-	p := Principal{ServiceAccountID: authentication.AccountID, Administrator: authentication.Administrator, TenantID: r.PathValue("tenantId")}
+	p := Principal{ServiceAccountID: authentication.AccountID, ControllerAdmin: authentication.ControllerAdmin, TenantID: r.PathValue("tenantId")}
 	return p, nil
 }
 
@@ -163,15 +186,20 @@ func (s *Server) loadTenant(r *http.Request, p Principal) (Principal, error) {
 	if !validHexBytes(p.TenantID, 16) {
 		return p, store.ErrNotFound
 	}
-	roles, err := s.store.TenantRoles(r.Context(), store.Authentication{AccountID: p.ServiceAccountID, Administrator: p.Administrator}, p.TenantID)
+	roles, err := s.store.TenantRoles(r.Context(), store.Authentication{AccountID: p.ServiceAccountID, ControllerAdmin: p.ControllerAdmin}, p.TenantID)
 	if err != nil {
 		return p, err
 	}
-	p.Roles = make(map[Role]bool, len(roles))
-	for _, role := range roles {
-		p.Roles[Role(role)] = true
-	}
+	p.Roles = tenantRoleSet(roles)
 	return p, nil
+}
+
+func tenantRoleSet(roles []string) map[Role]bool {
+	set := make(map[Role]bool, len(roles))
+	for _, role := range roles {
+		set[Role(role)] = true
+	}
+	return set
 }
 
 // requireCapability enforces the capability for the selected tenant before a handler runs.

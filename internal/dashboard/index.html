@@ -27,7 +27,7 @@
         <select class="field" id="tenant-picker"></select>
       </label>
       <nav aria-label="Dashboard">
-        <h2>Workspace</h2>
+        <h2 id="workspace-title">Workspace</h2>
         <button data-view="fleet" aria-current="page" data-purpose="manage your display fleet">
           <svg aria-hidden="true"><use href="#monitor"/></svg>Display fleet
         </button>
@@ -37,7 +37,7 @@
         <button id="diagnostics-nav" class="hidden" data-view="diagnostics" data-purpose="inspect recent and live display logs">
           <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3m6 0h4"/></svg>Display diagnostics
         </button>
-        <h2>Controls</h2>
+        <h2 id="controls-title">Controls</h2>
         <button data-view="playlists" data-purpose="publish and synchronize playlists">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h17M3 11h9M3 17h6m6-6 7 5-7 5Z"/></svg>Playlists
         </button>
@@ -51,13 +51,15 @@
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3v5m8-5v5M5 8h14m-12 0v5a5 5 0 0 0 10 0V8m-5 10v4"/></svg>Peripherals
         </button>
         <div id="admin-nav" class="hidden">
-          <h2>Administration</h2>
+          <h2 id="controller-title">Controller administration</h2>
           <button data-view="tenants" data-purpose="manage tenants">Tenants</button>
           <button data-view="accounts" data-purpose="manage global accounts">Accounts</button>
+          <h2 id="tenant-title">Tenant administration</h2>
+          <button data-view="permissions" data-purpose="assign tenant roles">Permissions</button>
+          <button data-view="inventory" data-purpose="manage enrolled displays">Display inventory</button>
           <button data-view="enrollment" data-purpose="pair a display in the selected tenant">Enroll display</button>
           <button data-view="settings" data-purpose="configure tenant defaults and individual displays">Display settings</button>
           <button data-view="sounds" data-purpose="manage tenant alert audio">Sound library</button>
-          <button data-view="permissions" data-purpose="assign tenant roles">Permissions</button>
         </div>
       </nav>
       <a href="/docs/" target="_blank" rel="noopener">
@@ -375,7 +377,7 @@
                     <button class="button primary" id="save-schedule" disabled>Save schedule</button>
                     <button class="button danger" id="delete-schedule" disabled>Remove</button>
                   </div>
-                  <p class="caption">Only administrators can change schedules. Times use the controller’s local time.</p>
+                  <p class="caption">Schedule managers can change schedules. Times use the controller’s local time.</p>
                 </div>
               </div>
             </section>

@@ -694,7 +694,10 @@ input[type="checkbox"] { accent-color: var(--accent); width: 16px; height: 16px;
 .admin-row, .admin-check { display: flex; align-items: center; gap: 8px; }
 .admin-row { flex-wrap: wrap; gap: 14px; border-top: 1px solid var(--line); padding-top: 16px; }
 .admin-row > :first-child { flex: 1 1 180px; min-width: 0; }
-.admin-row p, .admin-row code { color: var(--muted); margin: 5px 0; }
+.admin-row p, .admin-row code { color: var(--muted); margin: 5px 0; overflow-wrap: anywhere; }
+.permissions-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(157px, 1fr)); }
+.permissions-row > div { grid-column: 1 / -1; }
+.permissions-row .admin-check:has(:disabled) { color: var(--muted); cursor: default; }
 .admin-check { text-transform: capitalize; cursor: pointer; }
 .admin-check input { accent-color: var(--accent); }
 .admin-secret { width: min(90vw, 480px); color: var(--ink); background: var(--card); border: 1px solid var(--line); border-radius: 14px; }

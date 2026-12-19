@@ -284,8 +284,8 @@ func (s *Server) displayAuthorized(ctx context.Context, relay *displayRelay) boo
 	if relay.session == nil {
 		return false
 	}
-	_, err = s.store.TenantRoles(ctx, authentication, relay.session.tenantID)
-	if err != nil {
+	roles, err := s.store.TenantRoles(ctx, authentication, relay.session.tenantID)
+	if err != nil || !(Principal{Roles: tenantRoleSet(roles)}).has(capView) {
 		return false
 	}
 	exists, err := s.store.AgentExists(ctx, relay.session.tenantID, relay.agentID)

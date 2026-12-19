@@ -44,22 +44,20 @@
       return hold.promise; // Deliberately ignore abort to test response invalidation.
     }
     const token = options.headers.Authorization;
-    const role =
-      token === "Bearer content"
-        ? "content_manager"
-        : token === "Bearer admin" || token === "Bearer empty" || token === "Bearer multi-admin"
-          ? "administrator"
-          : token.slice(7);
-    const tenants = role === "unassigned" ? [] :
-      [{ id: "demo", name: "Production", roles: [role === "multi" ? "content_manager" : role] }];
-    if (role === "multi" || token === "Bearer multi-admin") tenants.push({ id: "lab", name: "Lab", roles: ["viewer"] });
+    const login = token.slice(7);
+    const controller = ["admin", "empty", "multi-admin", "controller"].includes(login);
+    const global_roles = controller ? ["controller_admin"] : [];
+    const allRoles = ["tenant_admin", "viewer", "content_manager", "alert_operator", "cec_manager", "system_operator", "schedule_manager"];
+    const roles = login === "controller" ? [] : controller ? allRoles :
+      [login === "content" || login === "multi" ? "content_manager" : login];
+    const tenants = login === "unassigned" ? [] : [{ id: "demo", name: "Production", roles }];
+    if (login === "multi" || token === "Bearer multi-admin") tenants.push({ id: "lab", name: "Lab", roles: ["viewer"] });
     if (path === "/api/v1/session")
-      return json({ service_account_id: `account-${token.slice(7)}`,
-        is_administrator: role === "administrator", tenants });
+      return json({ service_account_id: "account-" + login, global_roles, tenants });
     if (path === "/api/v1/tenants") return json(tenants);
     if (path === "/api/v1/service-accounts")
       return options.method === "POST" ? json({ token: "secret-once" }, 201) :
-        json([{ id: "operator", name: "Operator" }, { id: "account-admin", name: "Admin", is_administrator: true }]);
+        json([{ id: "operator", name: "Operator" }, { id: "account-" + login, name: "Admin", global_roles }]);
     if (path === "/api/v1/tenants/demo/sounds")
       return json([{ id: "bell", name: "Lobby bell", bytes: 4096 }]);
     if (path === "/api/v1/tenants/demo/display-settings" || path === "/api/v1/tenants/demo/agents/alpha/settings") {
@@ -79,7 +77,8 @@
       return json({ agent_id: "generated-id", friendly_name: body.friendly_name });
     }
     if (path === "/api/v1/tenants/demo/members")
-      return json([{ account_id: "operator", roles: ["viewer"] }]);
+      return json([{ account_id: "operator", name: "Operator", roles: ["viewer"] },
+        { account_id: "account-" + login, name: "Admin", roles }]);
     if (path === "/api/v1/tenants/demo/members/operator")
       return new Response(null, { status: 204 });
     if (path === "/api/v1/tenants/lab/agents")
@@ -92,7 +91,7 @@
     }
     if (path === "/api/v1/tenants/demo/agents" && agentsUnavailable)
       return json({ message: "unavailable" }, 503);
-    if (path === "/api/v1/tenants/demo/agents")
+    if (path === "/api/v1/tenants/demo/agents" || path === "/api/v1/tenants/demo/inventory")
       return json(
         token === "Bearer empty"
           ? []
@@ -268,11 +267,36 @@
         const next = hold("GET /api/v1/session");
         $("refresh").click();
         await until(() => next.called, "revocation refresh");
-        next.release({ service_account_id: "account-content", is_administrator: false,
+        next.release({ service_account_id: "account-content", global_roles: [],
           tenants: [{ id: "lab", name: "Lab", roles: ["viewer"] }] });
         await until(() => !$("tenant-empty").classList.contains("hidden"), "cleared tenant");
         assert(!$("tenant-picker").value && !$("content-detail").textContent.includes("private"),
           "revocation retained a display or changed tenants");
+      });
+      await test("administration only sessions never request operational state", async () => {
+        const start = requests.length;
+        await login("controller");
+        await until(() => document.querySelector(".permissions-row"), "controller grants");
+        const nav = (view) => document.querySelector('[data-view="' + view + '"]');
+        assert(nav("fleet").classList.contains("hidden") && nav("inventory").classList.contains("hidden"), "controller gained tenant access");
+        const boxes = (name) => [...document.querySelectorAll('.permissions-row[aria-label="' + name + '"] input')];
+        assert(boxes("Admin").every((field) => !field.disabled), "controller cannot assign own roles");
+        assert(boxes("Operator")[0].disabled === false && boxes("Operator")[1].disabled, "controller can edit other operators");
+        const revoked = hold("GET /api/v1/session");
+        $("refresh").click();
+        await until(() => revoked.called, "controller refresh");
+        revoked.release({ service_account_id: "account-controller", global_roles: ["controller_admin"], tenants: [] });
+        await until(() => !document.querySelector(".permissions-row"), "deleted tenant still exposed permissions");
+        const split = requests.length;
+        await login("tenant_admin");
+        await until(() => $("administration").textContent.includes("Left lobby"), "tenant inventory");
+        assert(nav("accounts").classList.contains("hidden") && nav("fleet").classList.contains("hidden"), "tenant gained account or operation controls");
+        nav("permissions").click();
+        await until(() => boxes("Admin").length, "tenant grants");
+        assert(boxes("Admin").every((field) => field.disabled), "tenant admin can edit self");
+        assert(boxes("Operator")[0].disabled && !boxes("Operator")[1].disabled, "tenant admin delegation");
+        assert(!requests.slice(split).some((key) => key.includes("service-accounts")), "global account data fetched");
+        assert(!requests.slice(start).some((key) => key.includes("/agents") || key.includes("/system/status")), "operational data fetched");
       });
       await test("administrator manages global accounts and selected tenant grants", async () => {
         await login();
@@ -289,9 +313,9 @@
         await until(() => !document.querySelector(".admin-secret"), "dismiss token");
         open("permissions");
         await until(() => document.querySelector(".admin-row input"), "permission matrix");
-        const roles = document.querySelectorAll(".admin-row input");
-        assert(roles.length === 5 && roles[0].checked, "incorrect role assignments");
-        roles[1].click();
+        const roles = document.querySelector(".admin-row").querySelectorAll("input");
+        assert(roles.length === 7 && roles[1].checked, "incorrect role assignments");
+        roles[2].click();
         document.querySelector(".admin-row").requestSubmit();
         await until(() => requests.includes("PUT /api/v1/tenants/demo/members/operator"), "save tenant roles");
       });
@@ -350,8 +374,9 @@
         await until(() => preview.called, "pending preview");
         choose("lab");
         preview.release({ hostname: "stale-host", version: "old" });
-        await until(() => panel.textContent.includes("Enroll in Lab"), "new destination");
-        assert(preview.signal.aborted && !panel.querySelector("input").value &&
+        await until(() => document.querySelector('[data-id="gamma"]'), "new destination");
+        assert(preview.signal.aborted && !panel.querySelector("input") &&
+          document.querySelector('[data-view="enrollment"]').classList.contains("hidden") &&
           !panel.textContent.includes("stale-host"), "previous review survived tenant switch");
       });
       await test("administrator reviews and approves a display in the selected tenant", async () => {
@@ -723,7 +748,7 @@
         pending.release({ roles: ["viewer"] });
         await pause(100);
         assert(
-          $("connection-role").textContent.includes("Administrator"),
+          $("connection-role").textContent.includes("Controller admin"),
           "old refresh changed current roles",
         );
       });
@@ -738,7 +763,8 @@
           '[data-operation="reboot"]',
         ];
         const expected = {
-          administrator: [0, 1, 2, 3, 4, 5, 6],
+          admin: [0, 1, 2, 3, 4, 5, 6],
+          schedule_manager: [2],
           viewer: [],
           content_manager: [0],
           cec_manager: [3],

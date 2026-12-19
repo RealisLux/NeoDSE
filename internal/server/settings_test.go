@@ -29,6 +29,11 @@ func TestManagedDisplaySettings(t *testing.T) {
 	var other store.Tenant
 	request(admin, "POST", "/api/v1/tenants", `{"name":"Other"}`, 201, &other)
 	otherBase := "/api/v1/tenants/" + other.ID
+	var owner struct {
+		ID string `json:"service_account_id"`
+	}
+	request(admin, "GET", "/api/v1/session", "", 200, &owner)
+	request(admin, "PUT", otherBase+"/members/"+owner.ID, `{"roles":["tenant_admin"]}`, 204, nil)
 	for _, path := range []string{defaults, display, sounds} {
 		request(operator, "GET", path, "", 403, nil)
 	}

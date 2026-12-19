@@ -21,7 +21,7 @@ func TestAccountProjectionFailuresRollbackMutations(t *testing.T) {
 		t.Run(operation, func(t *testing.T) {
 			store := openTestStore(t)
 			ctx := context.Background()
-			input := AccountInput{Name: "administrator", Administrator: true}
+			input := AccountInput{Name: "administrator", ControllerAdmin: true}
 			now := time.Now().UTC()
 			var previous Account
 			var token string
@@ -47,7 +47,7 @@ func TestAccountProjectionFailuresRollbackMutations(t *testing.T) {
 					t.Fatalf("failed bootstrap consumed the empty database: count=%d error=%v", count, err)
 				}
 			} else {
-				input.Name, input.Administrator = "replacement", false
+				input.Name, input.ControllerAdmin = "replacement", false
 				if _, err := store.ReplaceAccount(ctx, previous.ID, input, now.Add(time.Minute)); err == nil {
 					t.Fatal("invalid replacement projection succeeded")
 				}
@@ -89,7 +89,7 @@ func TestAccountAuthenticationAndRotation(t *testing.T) {
 	}
 	parts := strings.Split(token, "_")
 	authentication, err := store.AuthenticateAccount(ctx, parts[1], token, now)
-	if err != nil || authentication.AccountID != account.ID || authentication.Administrator {
+	if err != nil || authentication.AccountID != account.ID || authentication.ControllerAdmin {
 		t.Fatalf("AuthenticateAccount() auth=%#v error=%v", authentication, err)
 	}
 	if _, err := store.AuthenticateAccount(ctx, parts[1], token+"00", now); !errors.Is(err, ErrNotFound) {
@@ -130,14 +130,14 @@ func TestRestoreAdministratorRecoversLockedOutAuthority(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if restored.ID != original.ID || !restored.Administrator || restored.Disabled || restored.ExpiresAt != nil {
+	if restored.ID != original.ID || !restored.ControllerAdmin || restored.Disabled || restored.ExpiresAt != nil {
 		t.Fatalf("restored account = %#v", restored)
 	}
 	if _, err := store.AuthenticateAccount(ctx, strings.Split(oldToken, "_")[1], oldToken, later); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("previous token error = %v, want not found", err)
 	}
 	authentication, err := store.AuthenticateAccount(ctx, strings.Split(token, "_")[1], token, later)
-	if err != nil || authentication.AccountID != original.ID || !authentication.Administrator {
+	if err != nil || authentication.AccountID != original.ID || !authentication.ControllerAdmin {
 		t.Fatalf("restored token authentication=%#v error=%v", authentication, err)
 	}
 	created, createdToken, err := store.RestoreAdministrator(ctx, "recovery-admin", later)
@@ -158,10 +158,10 @@ func TestMembershipRollback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store.ReplaceMembership(t.Context(), testTenant, account.ID, []string{"alert_operator"}); err != nil {
+	if err := store.ReplaceMembership(t.Context(), testTenant, account.ID, []string{"alert_operator"}, MembershipAccess{Admin: true, Operators: true}); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.ReplaceMembership(t.Context(), testTenant, account.ID, []string{"viewer", "viewer"}); !errors.Is(err, ErrConflict) {
+	if err := store.ReplaceMembership(t.Context(), testTenant, account.ID, []string{"viewer", "viewer"}, MembershipAccess{Admin: true, Operators: true}); !errors.Is(err, ErrConflict) {
 		t.Fatalf("duplicate grant: %v", err)
 	}
 	members, err := store.Memberships(t.Context(), testTenant)
@@ -240,7 +240,7 @@ func TestAccountNameConflictsPreserveExistingAuthority(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	input.Name, input.Administrator, input.Disabled = first.Name, true, true
+	input.Name, input.ControllerAdmin, input.Disabled = first.Name, true, true
 	if _, err := store.ReplaceAccount(ctx, second.ID, input, now.Add(time.Minute)); !errors.Is(err, ErrConflict) {
 		t.Fatalf("duplicate replace error=%v", err)
 	}

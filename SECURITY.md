@@ -16,7 +16,8 @@ identity. Browser state is temporary, under `/run/neodse-ui`.
 | Boundary | Controls |
 | --- | --- |
 | Operator API | HTTPS, scoped bearer tokens, optional expiry, hashed token storage and redacted mutation/denial auditing at `verbose` or `debug` |
-| Administrator | Global authority over accounts, tenants and role assignments. All display actions require a specific tenant. An administrator cannot remove its own access; root on the controller can restore one with `neodse-server recover-admin` |
+| Controller administration | `controller_admin` manages global identities, credentials, tenants and tenant admin grants. It can assign itself explicit tenant roles. Protect this token as a privileged credential. Root can restore access with `neodse-server recover-admin`. |
+| Tenant administration | `tenant_admin` manages display enrollment, settings, sounds and other accounts’ functional roles in one tenant. Neither administrative role grants live screen access or operator commands. |
 | Database at rest | Default SQLite stores public-key fingerprints, token digests, playlists and operational data. Optional AES-256-XTS encryption covers SQLite, WAL and journal. A passphrase-derived Argon2id key protects the database key with AES-256-GCM. Encrypted controllers require a local root unlock. |
 | Agent messages | Enrolled P-256 client key, TLS 1.3 channel-bound keys, session IDs, sequence and expiry checks. |
 | Network | An agent-only WSS listener accepts enrollment, control and session-bound proxy streams. The management API uses a separate private listener and the content proxy binds to loopback. |

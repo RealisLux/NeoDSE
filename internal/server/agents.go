@@ -179,3 +179,40 @@ func writeMethodNotAllowed(w http.ResponseWriter, methods ...string) {
 	w.Header().Set("Allow", strings.Join(methods, ", "))
 	writeAPIError(w, http.StatusMethodNotAllowed, "method not allowed")
 }
+
+// displayInventory exposes enrollment metadata without operational state.
+func (s *Server) displayInventory(w http.ResponseWriter, r *http.Request) {
+	records, err := s.store.AgentStatuses(r.Context(), r.PathValue("tenantId"))
+	if err != nil {
+		writeAPIError(w, http.StatusServiceUnavailable, "database unavailable")
+		return
+	}
+	type display struct {
+		ID       string `json:"agent_id"`
+		Name     string `json:"friendly_name"`
+		Hostname string `json:"hostname"`
+		Version  string `json:"version"`
+	}
+	inventory := make([]display, 0, len(records))
+	for _, record := range records {
+		inventory = append(inventory, display{record.AgentID, record.FriendlyName, record.Hostname, record.Version})
+	}
+	writeJSON(w, http.StatusOK, inventory)
+}
+
+func (s *Server) removeDisplay(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("agentId")
+	session := s.sessionFor(id)
+	if err := s.store.RemoveAgent(r.Context(), r.PathValue("tenantId"), id); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeAPIError(w, http.StatusNotFound, "display not found")
+			return
+		}
+		writeAPIError(w, http.StatusServiceUnavailable, "database unavailable")
+		return
+	}
+	if session != nil {
+		s.resetAgentConnection(id, session)
+	}
+	w.WriteHeader(http.StatusNoContent)
+}

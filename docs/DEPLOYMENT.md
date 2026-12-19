@@ -191,10 +191,11 @@ sudo neodse-server bootstrap --agent-url wss://signage.example.net:8443
 
 Save the administrator token printed once. Bootstrap generates two self-signed certificates with independent keys. The management certificate covers the loopback IP for the local proxy. The agent listener certificate covers the hostname or IP in `--agent-url`. Either listener can use a certificate from your own CA. SQLite starts unattended by default. To encrypt SQLite, supply `--encrypt-database` at bootstrap, choose a passphrase and run `sudo neodse-server unlock` after each start.
 
-**Upgrading from manual display IDs** requires a fresh controller database
-and re-enrollment. Back up the existing deployment first. The new schema
-has no migration from the previous database, and the agent rejects a
-configured `agent.id`. Deploy the controller, agent and GTK renderer together.
+**Moving from a previous release** requires a fresh controller database.
+Back up the existing deployment first. The controller rejects databases
+created before the scoped-role schema. Bootstrap a clean installation,
+recreate tenants and accounts, assign roles and re-enroll displays.
+Deploy the controller, agent and GTK renderer together.
 
 ### Controller firewall
 
@@ -231,9 +232,15 @@ and [content access](ARCHITECTURE.md#content-access) for the full rules.
 ## Provision displays
 
 Sign in at `https://127.0.0.1:9000/` with the bootstrap administrator token.
-In **Administration → Tenants**, create a tenant for each independent group
-of displays. Bootstrap leaves the tenant list empty. You can also
-[create tenants through the API](OPERATIONS.md#accounts-and-roles).
+Bootstrap creates a `controller_admin` account with no tenant roles. Under
+**Controller administration → Tenants**, create a tenant for each independent
+group of displays. Select a tenant in the sidebar and open **Permissions**.
+
+For a single-account installation, find your own row, select **Tenant admin**
+and the functional roles you need, then save. Select **Content manager** to
+publish playlists. Repeat only for tenants you manage. To delegate, create
+a global account under **Accounts** and grant it **Tenant admin** in the
+chosen tenant. See [accounts and roles](OPERATIONS.md#accounts-and-roles).
 
 ### Configure the display after installation
 
@@ -279,8 +286,8 @@ private key at those paths before running the command.
 
 ### Approve the display
 
-1. In the dashboard, select the destination tenant as a global administrator.
-2. Open **Administration → Enroll display**. Enter the code from the GTK
+1. In the dashboard, select the destination tenant as a tenant administrator.
+2. Open **Tenant administration → Enroll display**. Enter the code from the GTK
    waiting screen or terminal and select **Review display**.
 3. Verify the tenant, hostname and agent version against the physical display.
    Choose **New display**, edit the friendly name if needed and select
@@ -296,7 +303,7 @@ to see the current code. A restart or lost reply is safe while the display
 retains its private key.
 
 For local administration, the controller’s root CLI accepts the same code at
-a hidden prompt. Use the tenant ID from **Administration → Tenants**.
+a hidden prompt. Use the tenant ID from **Controller administration → Tenants**.
 
 ```bash
 read -rp 'Tenant ID: ' TENANT_ID
@@ -306,9 +313,9 @@ sudo neodse-server approve-agent --tenant "$TENANT_ID" --friendly-name "Lobby"
 Set `server.disable_pairing: true` in the controller configuration and restart
 the service to close enrollment. Existing displays can still reconnect.
 
-After approval, choose **Administration → Display settings** to configure
+After approval, choose **Tenant administration → Display settings** to configure
 the tenant defaults or override individual displays. See the
-[client upgrade and configuration guide](CONFIGURATION.md#agent).
+[client configuration guide](CONFIGURATION.md#agent).
 
 ## Verify enrollment
 

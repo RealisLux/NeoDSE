@@ -56,7 +56,7 @@ func TestAPIDenialLogsRedactedOutcome(t *testing.T) {
 func TestServiceAccountNameConflictsReturnConflict(t *testing.T) {
 	server := testServerWithAgents(t, Config{})
 	handler, token := testAPI(t, server)
-	input := serviceAccountInput{Name: "operator", Administrator: false}
+	input := serviceAccountInput{Name: "operator"}
 	if _, _, err := server.createServiceAccount(context.Background(), input, false); err != nil {
 		t.Fatal(err)
 	}
@@ -70,7 +70,7 @@ func TestServiceAccountNameConflictsReturnConflict(t *testing.T) {
 		{http.MethodPut, "/api/v1/service-accounts/" + second.ID},
 	} {
 		request := httptest.NewRequest(operation.method, operation.path,
-			strings.NewReader(`{"name":"operator","is_administrator":false}`))
+			strings.NewReader(`{"name":"operator","global_roles":[]}`))
 		request.Header.Set("Authorization", "Bearer "+token)
 		request.Header.Set("Content-Type", "application/json")
 		response := httptest.NewRecorder()
@@ -86,7 +86,7 @@ func TestServiceAccountNameConflictsReturnConflict(t *testing.T) {
 func TestServiceAccountNamesRejectNUL(t *testing.T) {
 	server := testServerWithAgents(t, Config{})
 	handler, token := testAPI(t, server)
-	account, _, err := server.createServiceAccount(context.Background(), serviceAccountInput{Name: "operator", Administrator: false}, false)
+	account, _, err := server.createServiceAccount(context.Background(), serviceAccountInput{Name: "operator"}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,7 +96,7 @@ func TestServiceAccountNamesRejectNUL(t *testing.T) {
 	} {
 		for _, name := range []string{`\u0000operator`, `operator\u0000suffix`} {
 			request := httptest.NewRequest(operation.method, operation.path,
-				strings.NewReader(`{"name":"`+name+`","is_administrator":false}`))
+				strings.NewReader(`{"name":"`+name+`","global_roles":[]}`))
 			request.Header.Set("Authorization", "Bearer "+token)
 			request.Header.Set("Content-Type", "application/json")
 			response := httptest.NewRecorder()
@@ -112,7 +112,7 @@ func TestServiceAccountNamesRejectNUL(t *testing.T) {
 	}
 }
 
-// TestServiceAccountResponses checks the global administrator flag and expiry on each account route.
+// TestServiceAccountResponses checks global roles and expiry on each account route.
 func TestServiceAccountResponses(t *testing.T) {
 	server := testServerWithAgents(t, Config{})
 	handler, token := testAPI(t, server)
@@ -130,7 +130,7 @@ func TestServiceAccountResponses(t *testing.T) {
 		}
 		return response.Body.String()
 	}
-	body := `{"name":"content","is_administrator":false,"expires_at":"9999-01-01T01:00:00.123456789+01:00"}`
+	body := `{"name":"content","global_roles":[],"expires_at":"9999-01-01T01:00:00.123456789+01:00"}`
 	created := call(http.MethodPost, "/api/v1/service-accounts", body)
 	var creation struct {
 		ServiceAccount struct {
@@ -147,7 +147,7 @@ func TestServiceAccountResponses(t *testing.T) {
 		"get":    call(http.MethodGet, path, ""),
 		"update": call(http.MethodPut, path, body),
 	} {
-		if strings.Contains(response, `"agents"`) || !strings.Contains(response, `"is_administrator"`) {
+		if strings.Contains(response, `"agents"`) || !strings.Contains(response, `"global_roles"`) {
 			t.Errorf("%s response does not report global identity", name)
 		}
 		if !strings.Contains(response, `"expires_at":"9999-01-01T00:00:00.123456789Z"`) {
@@ -181,15 +181,15 @@ func TestActiveAdministratorCannotRemoveItsOwnAccess(t *testing.T) {
 	}
 	expiry := time.Now().UTC().Add(time.Hour).Format(time.RFC3339)
 	for name, body := range map[string]string{
-		"disable": `{"name":"test administrator","is_administrator":true,"disabled":true}`,
-		"demote":  `{"name":"test administrator","is_administrator":false}`,
-		"expire":  fmt.Sprintf(`{"name":"test administrator","is_administrator":true,"expires_at":%q}`, expiry),
+		"disable": `{"name":"test administrator","global_roles":["controller_admin"],"disabled":true}`,
+		"demote":  `{"name":"test administrator","global_roles":[]}`,
+		"expire":  fmt.Sprintf(`{"name":"test administrator","global_roles":["controller_admin"],"expires_at":%q}`, expiry),
 	} {
 		if response := call(http.MethodPut, "/api/v1/service-accounts/"+identity.ID, body); response.Code != http.StatusConflict {
 			t.Errorf("%s own account status=%d body=%s", name, response.Code, response.Body.String())
 		}
 	}
-	if response := call(http.MethodPut, "/api/v1/service-accounts/"+identity.ID, `{"name":"renamed administrator","is_administrator":true}`); response.Code != http.StatusOK {
+	if response := call(http.MethodPut, "/api/v1/service-accounts/"+identity.ID, `{"name":"renamed administrator","global_roles":["controller_admin"]}`); response.Code != http.StatusOK {
 		t.Fatalf("permitted self-update status=%d body=%s", response.Code, response.Body.String())
 	}
 	account, recovered, err := server.store.RestoreAdministrator(context.Background(), "renamed administrator", time.Now().UTC())
@@ -899,7 +899,7 @@ func testOperator(t *testing.T, s *Server, name string, role Role) (serviceAccou
 	t.Helper()
 	a, token, err := s.createServiceAccount(t.Context(), serviceAccountInput{Name: name}, false)
 	if err == nil {
-		err = s.store.ReplaceMembership(t.Context(), testTenant, a.ID, []string{string(role)})
+		err = s.store.ReplaceMembership(t.Context(), testTenant, a.ID, []string{string(role)}, store.MembershipAccess{Admin: true, Operators: true})
 	}
 	return a, token, err
 }
@@ -938,10 +938,13 @@ func testServerWithAgents(t *testing.T, cfg Config, agents ...string) *Server {
 	return server
 }
 
-// testAPI returns the production route stack and a one-time administrator token.
+// testAPI grants the test administrator explicit operational and administration roles in testTenant.
 func testAPI(t *testing.T, server *Server) (http.Handler, string) {
 	t.Helper()
-	_, token, err := server.createServiceAccount(context.Background(), serviceAccountInput{Name: "test administrator", Administrator: true}, false)
+	account, token, err := server.createServiceAccount(context.Background(), serviceAccountInput{Name: "test administrator", GlobalRoles: globalRoles(true)}, false)
+	if err == nil {
+		err = server.store.ReplaceMembership(t.Context(), testTenant, account.ID, []string{"tenant_admin", "viewer", "content_manager", "alert_operator", "system_operator", "cec_manager", "schedule_manager"}, store.MembershipAccess{Admin: true, Operators: true})
+	}
 	if err != nil {
 		t.Fatal(err)
 	}

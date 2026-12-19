@@ -44,7 +44,6 @@ export const operationLabel = (path, method = "POST") =>
 
 // canOperate checks whether the active roles authorize a dashboard operation.
 export function canOperate(roles, path) {
-  if (roles.has("administrator")) return true;
   if (/^(restart|reboot|shutdown)$/.test(path))
     return roles.has("system_operator");
   if (/^display\//.test(path)) return roles.has("cec_manager");

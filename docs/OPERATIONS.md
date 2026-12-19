@@ -24,7 +24,7 @@ and reloading requires signing in again.
 Switching tenants closes the live view and clears the target, broadcast mode,
 drafts, filters and local activity log. Previously accepted commands continue
 in their original tenant. An account without assignments can sign in and
-needs a global administrator to grant access before it can operate displays.
+needs a functional role in the selected tenant to operate displays.
 
 Check the service account and roles in the sidebar. On smaller screens, open
 the sidebar with the button in the upper left. Use **Display fleet** to find a
@@ -80,44 +80,75 @@ Do not export the token or enable shell tracing. When finished, run
 
 ### Accounts and roles
 
-Manage accounts at `/api/v1/service-accounts`. Store tokens when created or
-rotated; they are shown only once. Set expiry dates appropriate to their use.
+Accounts exist globally. `GET /api/v1/session` returns `global_roles` and
+a separate `roles` list for each visible tenant. One account can hold both
+administrative roles and any combination of functional roles.
 
-| Role | Permissions |
+| Administrative role | Scope | Permissions |
+| --- | --- | --- |
+| `controller_admin` | Controller | Manage accounts, credentials, tenants and tenant admin grants. Assign or revoke any of your own tenant roles. |
+| `tenant_admin` | Selected tenant | Manage display inventory, enrollment, settings and sounds. Assign other accounts’ functional roles. |
+
+Neither administrative role grants operational access. Each functional role
+below includes read access to state, events, schedules and live preview.
+
+| Functional role | Additional permissions within the selected tenant |
 | --- | --- |
-| `viewer` | Read state, events and schedules |
+| `viewer` | Read only |
 | `content_manager` | Playlists, reload, synchronization and proxy revocation |
 | `alert_operator` | Banners, screen borders, sound and serial actions |
 | `cec_manager` | Display power and audio |
 | `system_operator` | Display diagnostics, restart, reboot and shutdown |
+| `schedule_manager` | Create, replace and delete power schedules |
 
-Each role includes read access in its tenant. Combine roles as needed. The
-same global account can operate content in one tenant and only view another.
-Only global administrators (`is_administrator` set to `true`) can edit
-schedules, manage identities, create or delete tenants and assign permissions.
-Promoting an account clears its grants. Demoting it leaves it without access
-until new assignments are made.
+**Single account.** Use **Controller administration → Tenants** to create a
+tenant. Select it, open **Permissions** and edit your own row. Grant yourself
+**Tenant admin** for enrollment and configuration, then select your functional
+roles. Save to apply the changes. New tenants start without grants.
 
-In the dashboard, open **Administration → Tenants** to create or rename a
-tenant and copy its ID. Use **Accounts** to create an operator, save its token
-or rotate credentials. Select a tenant and open **Permissions** to assign
-roles. Clearing every checkbox and saving revokes access to that tenant.
+**Delegation.** A controller admin creates global identities under **Accounts**
+and assigns tenant admins in **Permissions**. A tenant admin can add an existing
+account by ID and manage its functional roles without access to the global
+directory. Only controller admins may change their own tenant roles.
+A controller admin needs `tenant_admin` to edit another account’s functional
+roles. Clearing the last role removes the membership.
+
+**API clients.** Use `global_roles` (an empty array or
+`["controller_admin"]`) on global accounts. Changing that list preserves
+explicit tenant assignments. Grant `schedule_manager` in each tenant where
+the account needs to edit schedules. See [upgrades](#upgrades) for the
+fresh database requirement.
+
+**Inventory.** Open **Display inventory** or use
+`GET /api/v1/tenants/{tenantId}/inventory` to inspect IDs, names, hostnames
+and versions. **Remove display** revokes the key and removes associated
+settings, content and schedules. Use replacement during enrollment to keep them.
+
 To [enroll a display](DEPLOYMENT.md#provision-displays), select the tenant
 and open **Enroll display**. API clients can POST `{"code":"K7MP-4XRT"}` to
 `/api/v1/tenants/{tenantId}/pairings/preview`, check the hostname and version,
 then POST the same `code` with the returned `request_id` and an optional
 `friendly_name` to `/api/v1/tenants/{tenantId}/pairings/approve`. Both routes
-require a global administrator. Save the returned `agent_id` for display actions.
+require `tenant_admin`. Save the returned `agent_id` for display actions.
 Only supply `replace_agent_id` when deliberately replacing an existing device.
 A tenant can be deleted once its displays are removed.
 
-To use the API, sign in as a global administrator. Create the tenant once,
+To use the API, sign in as a controller admin. Create the tenant once,
 or use the ID of an existing tenant returned by `GET /api/v1/session`.
 
 ```bash
 neodse_api --request POST -H 'Content-Type: application/json' \
   --data '{"name":"North campus"}' https://127.0.0.1:9000/api/v1/tenants
 read -rp 'Tenant ID: ' TENANT_ID
+read -rp 'Your service_account_id from /api/v1/session: ' MY_ID
+neodse_api --request PUT -H 'Content-Type: application/json' \
+  --data '{"roles":["tenant_admin","content_manager"]}' \
+  "https://127.0.0.1:9000/api/v1/tenants/$TENANT_ID/members/$MY_ID"
+```
+
+For a separate operator, create an account with no global roles.
+
+```bash
 neodse_api --request POST -H 'Content-Type: application/json' \
   --data '{"name":"Display operator"}' https://127.0.0.1:9000/api/v1/service-accounts
 ```
@@ -132,8 +163,8 @@ neodse_api --request PUT -H 'Content-Type: application/json' \
   "https://127.0.0.1:9000/api/v1/tenants/${TENANT_ID}/members/${ACCOUNT_ID}"
 ```
 
-The PUT replaces all roles for this account in this tenant. Use DELETE on
-the same URL to revoke access. Use the operator token for daily work.
+PUT replaces the complete tenant role list. Preserve any roles you cannot
+change. DELETE revokes the membership only if you can remove every role. Use the operator token for daily work.
 
 An administrator cannot disable, expire, demote or delete its own account;
 another administrator makes those changes.
@@ -157,7 +188,7 @@ regular administrators and delete the recovery account.
 
 ## Display settings and sounds
 
-Global administrators can [manage runtime settings](CONFIGURATION.md#controller-managed-settings)
+Tenant administrators can [manage runtime settings](CONFIGURATION.md#controller-managed-settings)
 and upload custom audio for the selected tenant. To automate, read the tenant's
 `/api/v1/tenants/{tenantId}/display-settings` or the display's
 `/api/v1/tenants/{tenantId}/agents/{agentId}/settings`. PUT the returned
@@ -244,8 +275,8 @@ power change at a skipped local time does not run, and a synchronization time
 that does not exist is rejected; a repeated local time is used once. Schedule
 critical power changes outside those hours.
 
-A display has at most one weekly power schedule. Only an administrator can
-create, replace or delete it; all scoped roles can read it. For example:
+A display has at most one weekly power schedule. The `schedule_manager` role can
+create, replace or delete it. All functional roles can read it.
 
 ```bash
 neodse_api --request POST -H 'Content-Type: application/json' \
@@ -391,7 +422,7 @@ for each offline target.
 
 ### Display diagnostics
 
-As a global administrator or a `system_operator` in the selected tenant, choose
+As a `system_operator` in the selected tenant, choose
 one online display, open **Display diagnostics** and select **View logs**.
 Only one person can stream a display at a time. The session ends after five
 minutes. Select **View logs** again to reconnect.
@@ -475,7 +506,7 @@ explicitly. Compare local overrides with the packaged units.
 ## Restrict host power actions
 
 On each display, the packaged agent accepts three authenticated system actions
-from a scoped `system_operator` or administrator. To disable an action locally,
+from a scoped `system_operator`. To disable an action locally,
 create the corresponding empty root-owned file. Changes take effect on the next
 request, without a service restart. Remove only the files for actions you want
 to re-enable.
@@ -594,10 +625,13 @@ For a CA-issued certificate, obtain the renewed chain and matching key from your
 
 ## Upgrades
 
-This release starts a new controller database format. Moving from an earlier
-release or development build requires a clean controller, a new bootstrap, new tenants and
-fresh display enrollments. Recreate accounts and assign roles in each tenant. Keep the previous installation and its backups
-available for rollback. For subsequent releases, rehearse a supported upgrade
+This release starts a new controller database format. Back up the previous
+installation and keep it available for rollback. Moving from an earlier
+release or development build requires a [fresh bootstrap](DEPLOYMENT.md#bootstrap).
+Recreate tenants, accounts, role assignments and display settings, then
+re-enroll each display. The controller rejects the previous database format.
+
+For subsequent releases, rehearse a supported upgrade
 on an isolated copy, then use a maintenance window. Release notes must
 explicitly support upgrading from your installed release. Update all components
 to the same release; mixed versions and protocols are unsupported. Reload the

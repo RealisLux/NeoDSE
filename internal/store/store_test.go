@@ -41,7 +41,7 @@ func TestStoppedDatabaseBackupRestoresAuthority(t *testing.T) {
 		t.Fatal(err)
 	}
 	content := instruction.ContentState{Mode: instruction.ContentPlaylist, URLs: []string{"https://display.example/"}}
-	if err := database.ReplaceMembership(ctx, testTenant, account.ID, []string{"viewer"}); err != nil {
+	if err := database.ReplaceMembership(ctx, testTenant, account.ID, []string{"viewer"}, MembershipAccess{Admin: true, Operators: true}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := database.UpdateDesiredStates(ctx, testTenant, "content", "test", []string{"display"}, DesiredChange{Content: &content}, now); err != nil {
@@ -73,7 +73,7 @@ func TestStoppedDatabaseBackupRestoresAuthority(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = restored.Close() })
 	auth, err := restored.AuthenticateAccount(ctx, strings.Split(token, "_")[1], token, now)
-	if err != nil || auth.AccountID != account.ID || auth.Administrator {
+	if err != nil || auth.AccountID != account.ID || auth.ControllerAdmin {
 		t.Fatalf("restored scope differs: %#v %v", auth, err)
 	}
 	if roles, err := restored.TenantRoles(ctx, auth, testTenant); err != nil || len(roles) != 1 || roles[0] != "viewer" {
@@ -141,10 +141,11 @@ func TestAgentStateSurvivesDatabaseReopen(t *testing.T) {
 	}
 }
 
-// Unmarked and unrelated SQLite files must be refused before enabling WAL
+// Refuse prior controller formats and unrelated files before enabling WAL
 // or attempting to apply the first controller migration.
 func TestOpenRefusesUnrecognizedDatabase(t *testing.T) {
-	for _, marker := range []int{0, 1234} {
+	const previousControllerID = 0x4e445350 // NDSP
+	for _, marker := range []int{0, 1234, previousControllerID} {
 		t.Run(fmt.Sprint(marker), func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "unrelated.db")
 			db, err := sql.Open("sqlite3", path)
@@ -177,7 +178,7 @@ func TestOpenRefusesUnrecognizedDatabase(t *testing.T) {
 
 // TestOpenRejectsInvalidMigrationHistory verifies open rejects invalid migration history.
 func TestOpenRejectsInvalidMigrationHistory(t *testing.T) {
-	for name, versions := range map[string][]int{"newer": {3}, "gap": {4}} {
+	for name, versions := range map[string][]int{"newer": {2}, "gap": {3}} {
 		t.Run(name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "controller.db")
 			created, err := Create(t.Context(), path, testKey)

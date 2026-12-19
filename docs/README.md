@@ -19,8 +19,10 @@ dashboard or API to manage displays in their assigned tenants.
    and [configure each display](DEPLOYMENT.md#configure-the-display-after-installation).
 4. [Authorize the content networks](DEPLOYMENT.md#authorize-content-networks)
    that host your pages and their supporting resources.
-5. [Create a tenant and approve a display code](DEPLOYMENT.md#provision-displays) on the
-   controller. [Verify enrollment](DEPLOYMENT.md#verify-enrollment)
+5. Create a tenant and [assign roles](OPERATIONS.md#accounts-and-roles).
+   Grant `tenant_admin` to the account that will [approve the display code](DEPLOYMENT.md#provision-displays)
+   and `content_manager` to the account that will publish content. One account
+   can hold both roles. [Verify enrollment](DEPLOYMENT.md#verify-enrollment)
    by checking for a recent, authenticated agent before publishing content.
 
 </details>
@@ -49,7 +51,7 @@ or [restricted LAN access](CONFIGURATION.md#lan-api-access).
 | Setting | Where to change it |
 | --- | --- |
 | Compositor scale and orientation | Set tenant defaults or per-display overrides in [Display settings → Output](CONFIGURATION.md#weston-drm-and-vnc-outputs). |
-| Banners, overlays and web content zoom | In **Administration → Display settings**, edit the [UI appearance settings](CONFIGURATION.md#ui-appearance-settings). |
+| Banners, overlays and web content zoom | In **Tenant administration → Display settings**, edit the [UI appearance settings](CONFIGURATION.md#ui-appearance-settings). |
 | Alert sounds, HDMI-CEC and serial devices | In the dashboard, configure [sound and peripherals](CONFIGURATION.md#sound-and-peripherals) for the tenant or individual display. |
 | Which web resources a playlist can load | On the controller. Configure [proxy destination networks](CONFIGURATION.md#proxy) and include [supporting origins](CONFIGURATION.md#content-compatibility) when publishing the playlist. |
 | Operator access from a management LAN | On the controller. Set the [API listener and TLS certificate](CONFIGURATION.md#lan-api-access) and apply [source-restricted firewall rules](FIREWALL.md#lan-api-access). |

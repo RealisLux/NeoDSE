@@ -1,4 +1,4 @@
-// File purpose: Exposes tenant discovery and global administrator membership controls.
+// File purpose: Exposes tenant discovery and scoped membership controls.
 // Copyright (c) 2026 RealisLux
 // SPDX-License-Identifier: MIT
 // Project: https://github.com/RealisLux/NeoDSE
@@ -34,7 +34,7 @@ func (s *Server) sessionRoute(w http.ResponseWriter, r *http.Request) {
 		writeTenantError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"service_account_id": p.ServiceAccountID, "is_administrator": p.Administrator, "tenants": tenants})
+	writeJSON(w, http.StatusOK, map[string]any{"service_account_id": p.ServiceAccountID, "global_roles": globalRoles(p.ControllerAdmin), "tenants": tenants})
 }
 
 func (s *Server) listTenants(w http.ResponseWriter, r *http.Request) {
@@ -119,20 +119,32 @@ func (s *Server) writeMember(w http.ResponseWriter, r *http.Request) {
 		if !decodeJSONBody(w, r, &input) {
 			return
 		}
-		if len(input.Roles) == 0 || len(input.Roles) > len(tenantRoles) {
+		if len(input.Roles) == 0 || len(input.Roles) > len(functionalRoles)+1 {
 			writeAPIError(w, http.StatusBadRequest, "provide at least one tenant role")
 			return
 		}
 		seen := make(map[string]bool)
 		for _, role := range input.Roles {
-			if !tenantRoles[Role(role)] || seen[role] {
+			if (Role(role) != RoleTenantAdmin && !functionalRoles[Role(role)]) || seen[role] {
 				writeAPIError(w, http.StatusBadRequest, "invalid or duplicate tenant role")
 				return
 			}
 			seen[role] = true
 		}
 	}
-	if err := s.store.ReplaceMembership(r.Context(), r.PathValue("tenantId"), r.PathValue("accountId"), input.Roles); err != nil {
+	p, _ := principalFor(r)
+	target := r.PathValue("accountId")
+	self := p.ServiceAccountID == target
+	if self && !p.ControllerAdmin {
+		writeAPIError(w, http.StatusForbidden, "only controller admins can change their own tenant roles")
+		return
+	}
+	access := store.MembershipAccess{Admin: p.ControllerAdmin, Operators: p.has(capTenant) || self}
+	if err := s.store.ReplaceMembership(r.Context(), p.TenantID, target, input.Roles, access); err != nil {
+		if errors.Is(err, store.ErrGrantDenied) {
+			writeAPIError(w, http.StatusForbidden, "permission required for each changed role")
+			return
+		}
 		writeTenantError(w, err)
 		return
 	}

@@ -15,10 +15,17 @@ tenant chosen by the controller operator. The authenticated WSS session
 inherits ownership from that credential. A client cannot select a tenant.
 
 Bearer tokens identify global accounts. The controller resolves tenant roles
-on each request and checks display ownership inside that tenant. Global
-administrators have all capabilities but must still choose one tenant for
-each operation. Controller-wide endpoints handle discovery, identity and
-administration. An inaccessible tenant or a resource in a different tenant
+on each request and checks display ownership inside that tenant.
+The global `controller_admin` role grants access to controller objects and
+tenant administrator assignments. Only controller admins may assign themselves
+tenant roles. A `tenant_admin` manages enrollment, settings, sounds and the
+functional roles of other accounts. Membership writes compare the current and
+requested roles within one transaction, including when removing a membership.
+A role outside the caller’s authority must remain unchanged.
+
+Administration and operation are independent. Operational reads require a
+functional role. Live preview and diagnostics recheck access during streaming.
+Promotion and demotion preserve all explicit tenant grants. An inaccessible tenant or a resource in a different tenant
 returns HTTP 404. Missing capabilities within an accessible tenant return 403.
 
 The database binds commands, schedules and their targets to the same tenant
@@ -191,7 +198,7 @@ Polling never extends the five-minute deadline. The controller derives codes fro
 random request IDs with a process-local HMAC key and persists only their digests.
 A controller restart can therefore refresh a pending code on the next poll.
 
-A global administrator previews the code in one tenant and approves the reviewed
+A tenant administrator previews the code in one tenant and approves the reviewed
 request ID. The controller consumes the request, assigns a random 128-bit display
 ID and saves the key fingerprint and initial state in one transaction. Explicit
 replacement rotates the key of a display in that tenant. Subsequent polls with the

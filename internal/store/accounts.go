@@ -19,30 +19,30 @@ import (
 
 // Account is the durable public projection of a service account without its token.
 type Account struct {
-	ID            string     `json:"id"`
-	Name          string     `json:"name"`
-	Description   string     `json:"description"`
-	Administrator bool       `json:"is_administrator"`
-	ExpiresAt     *time.Time `json:"expires_at,omitempty"`
-	Disabled      bool       `json:"disabled"`
-	CreatedAt     time.Time  `json:"created_at"`
-	UpdatedAt     time.Time  `json:"updated_at"`
-	LastUsedAt    *time.Time `json:"last_used_at,omitempty"`
+	ID              string     `json:"id"`
+	Name            string     `json:"name"`
+	Description     string     `json:"description"`
+	ControllerAdmin bool       `json:"-"`
+	ExpiresAt       *time.Time `json:"expires_at,omitempty"`
+	Disabled        bool       `json:"disabled"`
+	CreatedAt       time.Time  `json:"created_at"`
+	UpdatedAt       time.Time  `json:"updated_at"`
+	LastUsedAt      *time.Time `json:"last_used_at,omitempty"`
 }
 
 // AccountInput contains validated account attributes supplied by the server API.
 type AccountInput struct {
-	Name          string
-	Description   string
-	Administrator bool
-	ExpiresAt     *time.Time
-	Disabled      bool
+	Name            string
+	Description     string
+	ControllerAdmin bool
+	ExpiresAt       *time.Time
+	Disabled        bool
 }
 
 // Authentication is the global identity returned after token verification.
 type Authentication struct {
-	AccountID     string
-	Administrator bool
+	AccountID       string
+	ControllerAdmin bool
 }
 
 // CreateAccount atomically creates an account and returns its token exactly once.
@@ -64,8 +64,8 @@ func (store *Store) CreateAccount(ctx context.Context, input AccountInput, requi
 		}
 	}
 	stamp := storeTimestamp(now)
-	_, err = tx.ExecContext(ctx, `INSERT INTO service_accounts(id,name,description,is_administrator,token_id,token_hash,expires_at,disabled,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)`,
-		identifier, input.Name, input.Description, input.Administrator, tokenID, digest[:], accountExpiry(input.ExpiresAt), input.Disabled, stamp, stamp)
+	_, err = tx.ExecContext(ctx, `INSERT INTO service_accounts(id,name,description,controller_admin,token_id,token_hash,expires_at,disabled,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)`,
+		identifier, input.Name, input.Description, input.ControllerAdmin, tokenID, digest[:], accountExpiry(input.ExpiresAt), input.Disabled, stamp, stamp)
 	if err != nil {
 		return Account{}, "", mapSQLError(err)
 	}
@@ -88,8 +88,8 @@ func (store *Store) ReplaceAccount(ctx context.Context, id string, input Account
 		return Account{}, err
 	}
 	defer tx.Rollback()
-	result, err := tx.ExecContext(ctx, `UPDATE service_accounts SET name=?,description=?,is_administrator=?,expires_at=?,disabled=?,updated_at=? WHERE id=?`,
-		input.Name, input.Description, input.Administrator, accountExpiry(input.ExpiresAt), input.Disabled, storeTimestamp(now), id)
+	result, err := tx.ExecContext(ctx, `UPDATE service_accounts SET name=?,description=?,controller_admin=?,expires_at=?,disabled=?,updated_at=? WHERE id=?`,
+		input.Name, input.Description, input.ControllerAdmin, accountExpiry(input.ExpiresAt), input.Disabled, storeTimestamp(now), id)
 	if err := requireChanged(result, err); err != nil {
 		return Account{}, mapSQLError(err)
 	}
@@ -126,9 +126,9 @@ func (store *Store) RestoreAdministrator(ctx context.Context, name string, now t
 	}
 	defer tx.Rollback()
 	stamp := storeTimestamp(now)
-	err = tx.QueryRowContext(ctx, `INSERT INTO service_accounts(id,name,description,is_administrator,token_id,token_hash,created_at,updated_at)
+	err = tx.QueryRowContext(ctx, `INSERT INTO service_accounts(id,name,description,controller_admin,token_id,token_hash,created_at,updated_at)
 		VALUES(?,?, 'Restored on the controller host',1,?,?,?,?)
-		ON CONFLICT(name) DO UPDATE SET is_administrator=1,token_id=excluded.token_id,token_hash=excluded.token_hash,
+		ON CONFLICT(name) DO UPDATE SET controller_admin=1,token_id=excluded.token_id,token_hash=excluded.token_hash,
 			expires_at=NULL,disabled=0,updated_at=excluded.updated_at
 		RETURNING id`, identifier, name, tokenID, digest[:], stamp, stamp).Scan(&identifier)
 	if err != nil {
@@ -149,7 +149,7 @@ func (store *Store) DeleteAccount(ctx context.Context, id string) error {
 	return requireChanged(store.db.ExecContext(ctx, `DELETE FROM service_accounts WHERE id=?`, id))
 }
 
-const selectAccounts = `SELECT id,name,description,is_administrator,expires_at,disabled,created_at,updated_at,last_used_at FROM service_accounts`
+const selectAccounts = `SELECT id,name,description,controller_admin,expires_at,disabled,created_at,updated_at,last_used_at FROM service_accounts`
 const accountByID = selectAccounts + ` WHERE id=?`
 
 // Accounts lists public account projections in stable name order.
@@ -180,7 +180,7 @@ func scanAccount(row rowScanner) (Account, error) {
 	var expiry, lastUsed sql.NullString
 	var created, updated string
 
-	err := row.Scan(&account.ID, &account.Name, &account.Description, &account.Administrator, &expiry,
+	err := row.Scan(&account.ID, &account.Name, &account.Description, &account.ControllerAdmin, &expiry,
 		&account.Disabled, &created, &updated, &lastUsed)
 	if err != nil {
 		return account, mapSQLError(err)
@@ -216,8 +216,8 @@ func (store *Store) AuthenticateAccountDigest(ctx context.Context, tokenID strin
 	var digest []byte
 	var disabled bool
 	var expiry sql.NullString
-	err = tx.QueryRowContext(ctx, `SELECT id,token_hash,disabled,is_administrator,expires_at FROM service_accounts WHERE token_id=?`, tokenID).Scan(
-		&authentication.AccountID, &digest, &disabled, &authentication.Administrator, &expiry)
+	err = tx.QueryRowContext(ctx, `SELECT id,token_hash,disabled,controller_admin,expires_at FROM service_accounts WHERE token_id=?`, tokenID).Scan(
+		&authentication.AccountID, &digest, &disabled, &authentication.ControllerAdmin, &expiry)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Authentication{}, ErrNotFound
 	}

@@ -68,17 +68,15 @@ starting the service. Custom identity paths are never populated automatically.
 The packaged IPC endpoint is `/run/neodse/ui.sock`. Tests and custom packaging
 can set `agent.ui_socket` to match the renderer's `NEODSE_UI_SOCKET`.
 
-**Upgrading an already paired display** — back up the client configuration
-and preserve the key, certificate, controller URL and trust settings. Remove
-`agent.log_level`, `agent.friendly_name` and the top-level `cec`, `serial` and
-`sound` sections from `agent.yaml`. The strict loader rejects these local
-settings. Transfer the desired values to the dashboard. Update controller,
-agent and GTK together. The controller applies database migration 0002
-on opening the existing pairing database. Existing keys remain enrolled.
+The scoped-role controller requires a fresh database. Follow the
+[deployment guide](DEPLOYMENT.md#bootstrap) to bootstrap the controller,
+configure its address and trust settings on each display, and enroll the
+displays in their tenants. Configure logging, hardware and sound in the
+dashboard. The agent rejects these settings in `agent.yaml`.
 
 ### Controller-managed settings
 
-Select a tenant as a global administrator and open **Administration → Display settings**.
+Select a tenant where you hold `tenant_admin` and open **Tenant administration → Display settings**.
 Choose **Tenant defaults** or an individual display. A checked **Use tenant**
 or **Use built-in** box inherits that field. Clear it to override the value.
 Reset restores inheritance after you save. The friendly name belongs to
@@ -111,10 +109,9 @@ before contacting the controller. GTK shows the connection screen while the
 controller is unavailable. Playlists, web pages, commands, transient alerts,
 pairing codes and session credentials are never restored from this cache.
 
-Upgrade the controller and display packages together when introducing
-diagnostics. Older caches lack the authenticated enrollment timestamp.
-Each client needs one connection to the updated controller to rebuild
-its offline settings and sound cache.
+After enrollment, each client needs one connection to the controller to
+populate its offline settings and sound cache. The cache also authenticates
+the enrollment timestamp used to limit diagnostic history.
 
 A first installation or invalid cache uses the built-in defaults. Changing
 the device key, controller URL, pinned certificate or configured CA bundle
@@ -131,7 +128,7 @@ the display is unpaired or assigned a different ID.
 
 ### Sound and peripherals
 
-Upload up to 64 custom sounds per tenant under **Administration → Sound library**.
+Upload up to 64 custom sounds per tenant under **Tenant administration → Sound library**.
 Use mono 16-bit PCM WAV files at 44.1 kHz, at most five seconds and 445096
 bytes including metadata. Preview a sound in the browser. Assign it under
 **Display settings → Alerts**. Remove all assignments before deleting a sound.
@@ -186,7 +183,7 @@ sudo systemctl start neodse-weston.service
 sudo journalctl -b -u neodse-weston.service
 ```
 
-Use **Administration → Display settings → Output** for the selected tenant
+Use **Tenant administration → Display settings → Output** for the selected tenant
 or display. On a cold boot Weston uses the [cached output settings](#offline-startup).
 Without a valid cache it starts at 1× with no rotation.
 

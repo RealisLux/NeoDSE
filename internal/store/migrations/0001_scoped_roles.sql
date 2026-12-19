@@ -1,5 +1,5 @@
--- Multi-tenant controller database identifier (NDSP).
-PRAGMA application_id = 0x4e445350;
+-- Controller database with independent global and tenant roles (NDSR).
+PRAGMA application_id = 0x4e445352;
 
 CREATE TABLE tenants(
     id TEXT PRIMARY KEY CHECK(length(id)=32),
@@ -57,7 +57,7 @@ CREATE TABLE service_accounts(
     id TEXT PRIMARY KEY CHECK(length(id) BETWEEN 1 AND 128),
     name TEXT NOT NULL UNIQUE CHECK(length(name) BETWEEN 1 AND 128),
     description TEXT NOT NULL DEFAULT '' CHECK(length(description) <= 1024),
-    is_administrator INTEGER NOT NULL DEFAULT 0 CHECK(is_administrator IN (0, 1)),
+    controller_admin INTEGER NOT NULL DEFAULT 0 CHECK(controller_admin IN (0, 1)),
     token_id TEXT NOT NULL UNIQUE CHECK(length(token_id) BETWEEN 1 AND 128),
     token_hash BLOB NOT NULL CHECK(length(token_hash) = 32),
     expires_at TEXT,
@@ -71,17 +71,11 @@ CREATE TABLE service_accounts(
 CREATE TABLE service_account_tenant_roles(
     service_account_id TEXT NOT NULL REFERENCES service_accounts(id) ON DELETE CASCADE,
     tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
-    role TEXT NOT NULL CHECK(role IN ('viewer','content_manager','alert_operator','cec_manager','system_operator')),
+    role TEXT NOT NULL CHECK(role IN ('tenant_admin','viewer','content_manager','alert_operator','cec_manager','system_operator','schedule_manager')),
     PRIMARY KEY(service_account_id,tenant_id,role)
 ) STRICT;
 
 CREATE INDEX tenant_members ON service_account_tenant_roles(tenant_id,service_account_id);
-
--- Promotion discards old grants, so future demotion cannot restore stale access.
-CREATE TRIGGER clear_admin_grants AFTER UPDATE OF is_administrator ON service_accounts
-WHEN NEW.is_administrator=1 BEGIN
-    DELETE FROM service_account_tenant_roles WHERE service_account_id=NEW.id;
-END;
 
 CREATE TABLE schedules(
     tenant_id TEXT NOT NULL,
@@ -182,7 +176,7 @@ CREATE INDEX pending_deliveries_agent_created ON pending_deliveries(agent_id, cr
 
 CREATE INDEX pending_deliveries_expiry ON pending_deliveries(expires_at);
 
--- No tenant or display authority exists until an administrator approves the key.
+-- No tenant or display authority exists until a tenant administrator approves the key.
 CREATE TABLE pending_pairings(
     key_fingerprint TEXT PRIMARY KEY CHECK(length(key_fingerprint)=64),
     request_id TEXT NOT NULL UNIQUE CHECK(length(request_id)=32),
@@ -193,3 +187,22 @@ CREATE TABLE pending_pairings(
     expires_at INTEGER NOT NULL
 ) STRICT;
 CREATE INDEX pending_pairings_expiry ON pending_pairings(expires_at);
+
+-- Tenant defaults and sparse overrides belong to logical displays, not keys.
+CREATE TABLE display_settings (
+    tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+    agent_id TEXT,
+    overrides TEXT NOT NULL CHECK(json_valid(overrides)),
+    version TEXT NOT NULL,
+    FOREIGN KEY(tenant_id,agent_id) REFERENCES agent_credentials(tenant_id,agent_id) ON DELETE CASCADE
+) STRICT;
+CREATE UNIQUE INDEX settings_scope ON display_settings(tenant_id,coalesce(agent_id,''));
+
+CREATE TABLE sounds (
+    tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+    digest TEXT NOT NULL CHECK(length(digest)=64),
+    name TEXT NOT NULL,
+    wav BLOB NOT NULL CHECK(length(wav) BETWEEN 46 AND 445096),
+    PRIMARY KEY(tenant_id,digest),
+    UNIQUE(tenant_id,name)
+) STRICT;

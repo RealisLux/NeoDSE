@@ -8,7 +8,7 @@ info:
 
     Select **Authorize** and enter a service-account bearer token. Discover accessible tenants with
     `GET /api/v1/session`. Every display action, broadcast and event lookup requires one
-    tenant ID. Only global administrators manage accounts, tenants, grants and schedules.
+    tenant ID. Controller admins manage global accounts and tenants. Administrative roles grant no operational access.
     An inaccessible tenant or mismatched resource returns 404. Insufficient roles return 403.
 
     **Content and actions**
@@ -39,11 +39,11 @@ tags:
   - name: Events
     description: Delivery results and agent receipts for accepted operations.
   - name: Tenants
-    description: Discover accessible tenants. Global administrators manage tenants and assign roles.
+    description: Discover accessible tenants. Controller admins delegate tenant administration. Tenant admins assign functional roles.
   - name: Service accounts
-    description: Administrator-only account, global identity and token management.
+    description: Controller admin account, global identity and token management.
   - name: Scheduler
-    description: Weekly screen-power schedules; changes require administrator access.
+    description: Weekly screen-power schedules; changes require schedule_manager.
   - name: Agent
     description: Status, desired content and actions for an individual display agent. Access is limited by tenant roles.
   - name: Agent broadcast
@@ -84,7 +84,7 @@ paths:
     post:
       tags: [Tenants]
       summary: Create a tenant
-      description: Requires a global administrator.
+      description: Requires controller_admin.
       requestBody:
         required: true
         content:
@@ -121,7 +121,7 @@ paths:
     put:
       tags: [Tenants]
       summary: Replace tenant metadata
-      description: Requires a global administrator.
+      description: Requires controller_admin.
       requestBody:
         required: true
         content:
@@ -142,7 +142,7 @@ paths:
     delete:
       tags: [Tenants]
       summary: Delete a tenant with no displays
-      description: Requires a global administrator.
+      description: Requires controller_admin.
       responses:
         '204':
           description: Delete a tenant with no displays
@@ -157,7 +157,7 @@ paths:
     get:
       tags: [Tenants]
       summary: Read tenant defaults
-      description: Requires a global administrator. Changes are stored immediately and reconciled on the current or next connection.
+      description: Requires tenant_admin. Changes are stored immediately and reconciled on the current or next connection.
       responses:
         '200':
           description: Read tenant defaults
@@ -171,7 +171,7 @@ paths:
     put:
       tags: [Tenants]
       summary: Replace tenant defaults
-      description: Requires a global administrator. Changes are stored immediately and reconciled on the current or next connection.
+      description: Requires tenant_admin. Changes are stored immediately and reconciled on the current or next connection.
       requestBody:
         required: true
         content:
@@ -196,7 +196,7 @@ paths:
     get:
       tags: [Tenants]
       summary: Read effective settings and current session status
-      description: Requires a global administrator. Changes are stored immediately and reconciled on the current or next connection.
+      description: Requires tenant_admin. Changes are stored immediately and reconciled on the current or next connection.
       responses:
         '200':
           description: Read effective settings and current session status
@@ -210,7 +210,7 @@ paths:
     put:
       tags: [Tenants]
       summary: Replace display overrides and optionally rename a display
-      description: Requires a global administrator. Changes are stored immediately and reconciled on the current or next connection.
+      description: Requires tenant_admin. Changes are stored immediately and reconciled on the current or next connection.
       requestBody:
         required: true
         content:
@@ -234,7 +234,7 @@ paths:
     get:
       tags: [Tenants]
       summary: List custom sounds in this tenant
-      description: Requires a global administrator. Changes are stored immediately and reconciled on the current or next connection.
+      description: Requires tenant_admin. Changes are stored immediately and reconciled on the current or next connection.
       responses:
         '200':
           description: List custom sounds in this tenant
@@ -248,7 +248,7 @@ paths:
     post:
       tags: [Tenants]
       summary: Upload a PCM WAV sound
-      description: Requires a global administrator. Changes are stored immediately and reconciled on the current or next connection.
+      description: Requires tenant_admin. Changes are stored immediately and reconciled on the current or next connection.
       requestBody:
         required: true
         content:
@@ -273,7 +273,7 @@ paths:
     get:
       tags: [Tenants]
       summary: Preview a custom sound
-      description: Requires a global administrator. Changes are stored immediately and reconciled on the current or next connection.
+      description: Requires tenant_admin. Changes are stored immediately and reconciled on the current or next connection.
       responses:
         '200':
           description: Preview a custom sound
@@ -287,7 +287,7 @@ paths:
     delete:
       tags: [Tenants]
       summary: Delete an unassigned sound
-      description: Requires a global administrator. Changes are stored immediately and reconciled on the current or next connection.
+      description: Requires tenant_admin. Changes are stored immediately and reconciled on the current or next connection.
       responses:
         '204':
           description: Delete an unassigned sound
@@ -302,7 +302,7 @@ paths:
     post:
       tags: [Tenants]
       summary: Review an unpaired display
-      description: Requires a global administrator. The hostname, version and suggested name are supplied by the display. Check them before approval.
+      description: Requires tenant_admin. The hostname, version and suggested name are supplied by the display. Check them before approval.
       requestBody:
         required: true
         content:
@@ -316,7 +316,7 @@ paths:
               schema: { $ref: '#/components/schemas/PairingReview' }
         '400': { description: Invalid request }
         '401': { $ref: '#/components/responses/Unauthorized' }
-        '403': { description: Enrollment disabled or administrator required }
+        '403': { description: Enrollment disabled or tenant_admin required }
         '404': { description: Unknown tenant, display or active pairing }
         '409': { description: Conflicting enrollment }
         '429': { description: Too many pairing attempts }
@@ -327,7 +327,7 @@ paths:
     post:
       tags: [Tenants]
       summary: Approve the reviewed device key
-      description: Requires a global administrator. Use the code and request_id from preview. Omit replace_agent_id to generate a new display ID. Replacing a display in this tenant revokes its old key and retains its ID, content and schedules.
+      description: Requires tenant_admin. Use the code and request_id from preview. Omit replace_agent_id to generate a new display ID. Replacing a display in this tenant revokes its old key and retains its ID, content and schedules.
       requestBody:
         required: true
         content:
@@ -341,7 +341,7 @@ paths:
               schema: { $ref: '#/components/schemas/PairingResult' }
         '400': { description: Invalid request }
         '401': { $ref: '#/components/responses/Unauthorized' }
-        '403': { description: Enrollment disabled or administrator required }
+        '403': { description: Enrollment disabled or tenant_admin required }
         '404': { description: Unknown tenant, display or active pairing }
         '409': { description: Conflicting enrollment }
         '429': { description: Too many pairing attempts }
@@ -352,7 +352,7 @@ paths:
     get:
       tags: [Tenants]
       summary: List tenant assignments
-      description: Requires a global administrator.
+      description: Requires controller_admin or tenant_admin.
       responses:
         '200':
           description: List tenant assignments
@@ -369,8 +369,11 @@ paths:
       - { in: path, name: accountId, required: true, schema: { type: string } }
     put:
       tags: [Tenants]
-      summary: Replace one non-administrator account’s roles in this tenant
-      description: Requires a global administrator.
+      summary: Replace one account’s roles in this tenant
+      description: |
+        Only controller_admin can change tenant_admin grants or their own tenant roles.
+        Changing another account's functional roles requires tenant_admin. Preserve all
+        roles outside your authority. DELETE removes all roles and checks each one.
       requestBody:
         required: true
         content:
@@ -378,7 +381,7 @@ paths:
             schema: { $ref: '#/components/schemas/MembershipInput' }
       responses:
         '204':
-          description: Replace one non-administrator account’s roles in this tenant
+          description: Replace one account’s roles in this tenant
         '400': { description: Invalid request }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
@@ -388,7 +391,10 @@ paths:
     delete:
       tags: [Tenants]
       summary: Revoke one account’s access to this tenant
-      description: Requires a global administrator.
+      description: |
+        Only controller_admin can change tenant_admin grants or their own tenant roles.
+        Changing another account's functional roles requires tenant_admin. Preserve all
+        roles outside your authority. DELETE removes all roles and checks each one.
       responses:
         '204':
           description: Revoke one account’s access to this tenant
@@ -412,6 +418,31 @@ paths:
               schema: { $ref: '#/components/schemas/SessionIdentity' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /api/v1/tenants/{tenantId}/inventory:
+    parameters: [ { $ref: '#/components/parameters/TenantID' } ]
+    get:
+      tags: [Agent]
+      summary: List enrolled display identities
+      description: Requires tenant_admin. Excludes operational state and live content.
+      responses:
+        '200':
+          description: Display inventory
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  required: [agent_id, friendly_name, hostname, version]
+                  properties:
+                    agent_id: { type: string }
+                    friendly_name: { type: string }
+                    hostname: { type: string }
+                    version: { type: string }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
   /api/v1/tenants/{tenantId}/agents:
     parameters: [ { $ref: '#/components/parameters/TenantID' } ]
     get:
@@ -419,7 +450,7 @@ paths:
       summary: List visible agents
       description: >-
         Lists provisioned agents within the selected tenant, including their last reported
-        status and authentication state. Available to every authenticated role; it does not
+        status and authentication state. Available to every functional role; it does not
         contact each agent on demand.
       responses:
         '200':
@@ -434,12 +465,23 @@ paths:
         '404': { $ref: '#/components/responses/NotFound' }
   /api/v1/tenants/{tenantId}/agents/{agentId}:
     parameters: [ { $ref: '#/components/parameters/TenantID' } ]
+    delete:
+      tags: [Agent]
+      summary: Remove an enrolled display
+      description: Requires tenant_admin. Revokes the key and removes display settings, content and schedules.
+      parameters: [ { $ref: '#/components/parameters/AgentID' } ]
+      responses:
+        '204': { description: Display removed }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
     get:
       tags: [Agent]
       summary: Get an agent
       description: >-
         Returns the selected agent's last reported status and authentication state. Available to
-        every authenticated role in the selected tenant. Use `last_seen` to assess freshness.
+        every functional role in the selected tenant. Use `last_seen` to assess freshness.
       parameters: [ { $ref: '#/components/parameters/AgentID' } ]
       responses:
         '200':
@@ -458,7 +500,7 @@ paths:
       summary: Get the controller-authoritative desired display state
       description: >-
         Returns the desired content, generation and revision stored by the controller. Available
-        to every authenticated role in the selected tenant. This describes the configured state;
+        to every functional role in the selected tenant. This describes the configured state;
         use the live display stream to inspect the current output.
       parameters: [ { $ref: '#/components/parameters/AgentID' } ]
       responses:
@@ -580,7 +622,7 @@ paths:
       summary: Retrieve the latest HDMI-CEC display status
       description: >-
         Returns the latest HDMI-CEC configuration and power observation reported by the selected
-        agent. Available to every authenticated role in the selected tenant. This does not issue
+        agent. Available to every functional role in the selected tenant. This does not issue
         a new hardware query; use `checked_at` to assess freshness.
       parameters: [ { $ref: '#/components/parameters/AgentID' } ]
       responses:
@@ -599,7 +641,7 @@ paths:
       tags: [Agent]
       summary: Read recent and live display diagnostics
       description: |
-        Requires the system_operator role in this tenant or global administrator access.
+        Requires the system_operator role in this tenant.
         Opens one viewer per connected display for up to five minutes. No query
         parameters or body. The agent filters the most recent 500 journal lines by
         assignment and configured history window, then streams new entries.
@@ -629,7 +671,7 @@ paths:
       tags: [Agent]
       summary: Stream the agent's read-only live display
       description: |
-        Opens a read-only live view of the selected display. Available to every authenticated
+        Opens a read-only live view of the selected display. Available to every functional
         role in the selected tenant. Only one viewer per agent is admitted; close or cancel
         the response to release the viewer slot. Request bodies are rejected.
 
@@ -921,7 +963,7 @@ paths:
       summary: Get durable event state
       description: >-
         Returns stored delivery outcomes and authenticated receipts for an accepted operation or
-        scheduled occurrence. Available to every role in the event's tenant. Use the exact returned `event_id` or an agent's
+        scheduled occurrence. Available to every functional role in the event's tenant. Use the exact returned `event_id` or an agent's
         `last_event_id`.
       parameters: [ { $ref: '#/components/parameters/EventID' } ]
       responses:
@@ -941,7 +983,7 @@ paths:
       summary: Get an agent's optional weekly display-power schedule
       description: >-
         Returns the selected agent's optional weekly screen-power schedule. Available to
-        every authenticated role in the selected tenant. An agent has at most one schedule.
+        every functional role in the selected tenant. An agent has at most one schedule.
       responses:
         '200':
           description: Zero or one configured schedule
@@ -957,7 +999,7 @@ paths:
       summary: Create or replace an agent's weekly power schedule
       description: >-
         Creates or replaces the selected agent's weekly HDMI-CEC screen-power schedule.
-        Requires a global administrator. The agent ID identifies the schedule, and times use the
+        Requires schedule_manager. The agent ID identifies the schedule, and times use the
         controller's local timezone. Scheduled screen actions require a running Linux host.
       requestBody:
         required: true
@@ -969,7 +1011,7 @@ paths:
       tags: [Scheduler]
       summary: Delete an agent's weekly power schedule
       description: >-
-        Removes the selected agent's weekly screen-power schedule. Requires a global administrator.
+        Removes the selected agent's weekly screen-power schedule. Requires schedule_manager.
         This does not change the screen's current power state.
       responses: { '204': { description: Deleted }, '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '404': { $ref: '#/components/responses/NotFound' }, '503': { $ref: '#/components/responses/ServiceUnavailable' } }
   /api/v1/service-accounts:
@@ -978,7 +1020,7 @@ paths:
       summary: List service accounts
       description: >-
         Lists global service accounts with their metadata and administrator status. Requires
-        a global administrator. Plaintext tokens and token hashes are never returned.
+        controller_admin. Plaintext tokens and token hashes are never returned.
       responses:
         '200':
           description: Configured service accounts
@@ -991,8 +1033,8 @@ paths:
       tags: [Service accounts]
       summary: Create a service account
       description: >-
-        Creates a service account with the supplied global administrator flag and optional expiry.
-        Requires a global administrator. The bearer token is returned once; store it securely
+        Creates a service account with the supplied global roles and optional expiry.
+        Requires controller_admin. The bearer token is returned once; store it securely
         before closing the response.
       requestBody:
         required: true
@@ -1023,15 +1065,15 @@ paths:
       tags: [Service accounts]
       summary: Get a service account
       description: >-
-        Returns the account's metadata, global administrator status, expiry and enabled state.
-        Requires a global administrator. Plaintext tokens and token hashes are never returned.
+        Returns the account's metadata, global roles, expiry and enabled state.
+        Requires controller_admin. Plaintext tokens and token hashes are never returned.
       responses: { '200': { description: Service account, content: { application/json: { schema: { $ref: '#/components/schemas/ServiceAccount' } } } }, '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '404': { $ref: '#/components/responses/NotFound' } }
     put:
       tags: [Service accounts]
       summary: Replace service-account metadata and administrator status
       description: >-
-        Replaces the account's metadata, global administrator status, expiry and disabled state. Requires
-        a global administrator. Changes apply to subsequent authorization checks; the caller cannot
+        Replaces the account's metadata, global roles, expiry and disabled state. Requires
+        controller_admin. Changes apply to subsequent authorization checks; the caller cannot
         disable itself or remove its own administrator access. Omitted optional fields reset
         to their defaults; they do not retain the account's previous values.
       requestBody:
@@ -1042,7 +1084,7 @@ paths:
       tags: [Service accounts]
       summary: Delete a service account and revoke its token
       description: >-
-        Deletes the account and revokes its bearer token. Requires a global administrator. The calling
+        Deletes the account and revokes its bearer token. Requires controller_admin. The calling
         administrator cannot delete its own account.
       responses: { '204': { description: Deleted }, '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '404': { $ref: '#/components/responses/NotFound' }, '409': { description: Active administrator cannot delete itself, content: { application/json: { schema: { $ref: '#/components/schemas/APIError' } } } } }
   /api/v1/service-accounts/{accountId}/rotate-token:
@@ -1056,7 +1098,7 @@ paths:
       summary: Replace the account's token
       description: >-
         Replaces the account's bearer token and invalidates the previous value immediately.
-        Requires a global administrator. The new token is returned once; store it securely before
+        Requires controller_admin. The new token is returned once; store it securely before
         closing the response.
       responses:
         '200':
@@ -1071,7 +1113,7 @@ paths:
       tags: [Server states]
       summary: Get controller database readiness
       description: >-
-        Available to every authenticated role. HTTP 200 can report a degraded database.
+        Available to every functional role. HTTP 200 can report a degraded database.
       responses:
         '200':
           description: Controller database readiness
@@ -1261,11 +1303,12 @@ components:
         - { type: string, enum: [''] }
     TenantRole:
       description: >-
-        All roles include viewing. content_manager manages playlists and proxy access,
+        Functional roles include viewing. tenant_admin manages membership, enrollment,
+        inventory, settings and sounds. schedule_manager manages power schedules. content_manager manages playlists and proxy access,
         alert_operator handles alerts and serial actions, cec_manager controls display
         power and audio, and system_operator reads display diagnostics and controls process and host lifecycle.
       type: string
-      enum: [viewer, content_manager, alert_operator, cec_manager, system_operator]
+      enum: [tenant_admin, viewer, content_manager, alert_operator, cec_manager, system_operator, schedule_manager]
     TenantInput:
       type: object
       additionalProperties: false
@@ -1284,7 +1327,7 @@ components:
         updated_at: { $ref: '#/components/schemas/CanonicalTimestamp' }
         agent_count: { type: integer, minimum: 0 }
         roles:
-          description: Roles of the calling account in this tenant. Global administrators have implicit full access.
+          description: Roles of the calling account in this tenant. Includes only explicit grants.
           type: array
           items: { $ref: '#/components/schemas/TenantRole' }
     MembershipInput:
@@ -1295,21 +1338,22 @@ components:
         roles:
           type: array
           minItems: 1
-          maxItems: 5
+          maxItems: 7
           uniqueItems: true
           items: { $ref: '#/components/schemas/TenantRole' }
     Membership:
       type: object
-      required: [account_id, roles]
+      required: [account_id, name, roles]
       properties:
         account_id: { type: string }
+        name: { type: string }
         roles: { type: array, items: { $ref: '#/components/schemas/TenantRole' } }
     SessionIdentity:
       type: object
-      required: [service_account_id, is_administrator, tenants]
+      required: [service_account_id, global_roles, tenants]
       properties:
         service_account_id: { type: string }
-        is_administrator: { type: boolean }
+        global_roles: { type: array, uniqueItems: true, maxItems: 1, items: { type: string, enum: [controller_admin] } }
         tenants: { type: array, items: { $ref: '#/components/schemas/Tenant' } }
     APIError:
       type: object
@@ -1325,18 +1369,18 @@ components:
       properties:
         name: { type: string, minLength: 1, maxLength: 128, pattern: '^[^\u0000]+$', description: Trimmed UTF-8 name of 1-128 bytes without NUL, example: 'Display operator' }
         description: { type: string, maxLength: 1024 }
-        is_administrator: { type: boolean, description: Grants global administration and clears tenant assignments. }
+        global_roles: { type: array, uniqueItems: true, maxItems: 1, items: { type: string, enum: [controller_admin] } }
         expires_at: { type: string, format: date-time, nullable: true }
         disabled: { type: boolean, default: false }
     ServiceAccount:
       type: object
       additionalProperties: false
-      required: [id, name, is_administrator, disabled, created_at, updated_at]
+      required: [id, name, global_roles, disabled, created_at, updated_at]
       properties:
         id: { type: string, readOnly: true }
         name: { type: string, minLength: 1, maxLength: 128, example: 'Display operator' }
         description: { type: string, maxLength: 1024 }
-        is_administrator: { type: boolean, description: Grants global administration and clears tenant assignments. }
+        global_roles: { type: array, uniqueItems: true, maxItems: 1, items: { type: string, enum: [controller_admin] } }
         expires_at:
           type: string
           format: date-time

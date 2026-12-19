@@ -116,7 +116,7 @@ export async function displayConfiguration(context) {
     return renderLibrary();
   }
 
-  const [agents, sounds] = await Promise.all([read(base + "/agents"), read(library)]);
+  const [agents, sounds] = await Promise.all([read(base + "/inventory"), read(library)]);
   signal.throwIfAborted();
   const destination = element("select", "", "field");
   destination.setAttribute("aria-label", "Settings for");

@@ -16,35 +16,45 @@ import (
 	"github.com/RealisLux/NeoDSE/internal/store"
 )
 
-var tenantRoles = map[Role]bool{RoleViewer: true, RoleContentManager: true, RoleAlertOperator: true, RoleCECManager: true, RoleSystemOperator: true}
 var errInvalidAccount = errors.New("invalid service account")
 var errBootstrapExists = errors.New("service accounts already exist")
 
 type serviceAccount struct {
-	ID            string  `json:"id"`
-	Name          string  `json:"name"`
-	Description   string  `json:"description"`
-	Administrator bool    `json:"is_administrator"`
-	ExpiresAt     *string `json:"expires_at,omitempty"`
-	Disabled      bool    `json:"disabled"`
-	CreatedAt     string  `json:"created_at"`
-	UpdatedAt     string  `json:"updated_at"`
-	LastUsedAt    *string `json:"last_used_at,omitempty"`
+	ID          string  `json:"id"`
+	Name        string  `json:"name"`
+	Description string  `json:"description"`
+	GlobalRoles []Role  `json:"global_roles"`
+	ExpiresAt   *string `json:"expires_at,omitempty"`
+	Disabled    bool    `json:"disabled"`
+	CreatedAt   string  `json:"created_at"`
+	UpdatedAt   string  `json:"updated_at"`
+	LastUsedAt  *string `json:"last_used_at,omitempty"`
 }
 
 type serviceAccountInput struct {
-	Name          string     `json:"name"`
-	Description   string     `json:"description"`
-	Administrator bool       `json:"is_administrator"`
-	ExpiresAt     *time.Time `json:"expires_at,omitempty"`
-	Disabled      bool       `json:"disabled"`
+	Name        string     `json:"name"`
+	Description string     `json:"description"`
+	GlobalRoles []Role     `json:"global_roles"`
+	ExpiresAt   *time.Time `json:"expires_at,omitempty"`
+	Disabled    bool       `json:"disabled"`
+}
+
+func globalRoles(admin bool) []Role {
+	if admin {
+		return []Role{RoleControllerAdmin}
+	}
+	return []Role{}
+}
+
+func (input serviceAccountInput) controllerAdmin() bool {
+	return len(input.GlobalRoles) == 1 && input.GlobalRoles[0] == RoleControllerAdmin
 }
 
 // validateServiceAccountInput validates global identity attributes.
 func validateServiceAccountInput(input serviceAccountInput) error {
 	name := strings.TrimSpace(input.Name)
 	description := strings.TrimSpace(input.Description)
-	if name == "" || len(name) > 128 || strings.ContainsRune(name, '\x00') || len(description) > 1024 || !utf8.ValidString(name) || !utf8.ValidString(description) ||
+	if (len(input.GlobalRoles) > 0 && !input.controllerAdmin()) || name == "" || len(name) > 128 || strings.ContainsRune(name, '\x00') || len(description) > 1024 || !utf8.ValidString(name) || !utf8.ValidString(description) ||
 		(input.ExpiresAt != nil && !input.ExpiresAt.After(time.Now().UTC())) {
 		return errInvalidAccount
 	}
@@ -124,7 +134,7 @@ func (s *Server) replaceAccountRoute(w http.ResponseWriter, r *http.Request) {
 	principal, _ := principalFor(r)
 	// An expiry removes access later just as surely as disabling does now.
 	// Another administrator may set one; recover-admin restores lost access.
-	if principal.ServiceAccountID == id && (input.Disabled || input.ExpiresAt != nil || !input.Administrator) {
+	if principal.ServiceAccountID == id && (input.Disabled || input.ExpiresAt != nil || !input.controllerAdmin()) {
 		writeAPIError(w, http.StatusConflict, "cannot remove access from the active administrator")
 		return
 	}
@@ -159,14 +169,14 @@ func (s *Server) deleteAccountRoute(w http.ResponseWriter, r *http.Request) {
 
 // storeAccountInput converts identity metadata into store values.
 func storeAccountInput(input serviceAccountInput) store.AccountInput {
-	return store.AccountInput{Name: input.Name, Description: input.Description, Administrator: input.Administrator, ExpiresAt: input.ExpiresAt, Disabled: input.Disabled}
+	return store.AccountInput{Name: input.Name, Description: input.Description, ControllerAdmin: input.controllerAdmin(), ExpiresAt: input.ExpiresAt, Disabled: input.Disabled}
 }
 
 // serverAccount converts a dependency-free store account into its API projection.
 func serverAccount(account store.Account) serviceAccount {
 	return serviceAccount{
 		ID: account.ID, Name: account.Name, Description: account.Description,
-		Administrator: account.Administrator, ExpiresAt: formatAPIOptionalTimestamp(account.ExpiresAt, time.RFC3339Nano),
+		GlobalRoles: globalRoles(account.ControllerAdmin), ExpiresAt: formatAPIOptionalTimestamp(account.ExpiresAt, time.RFC3339Nano),
 		Disabled: account.Disabled, CreatedAt: formatAPITimestamp(account.CreatedAt), UpdatedAt: formatAPITimestamp(account.UpdatedAt),
 		LastUsedAt: formatAPIOptionalTimestamp(account.LastUsedAt, time.RFC3339),
 	}
