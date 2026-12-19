@@ -68,7 +68,7 @@
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 18 18 6M7 6h11v11"/></svg>
       </a>
       <div id="account" class="hidden">
-        <span class="form-label">Service account</span>
+        <span class="form-label">Account</span>
         <b id="account-id"></b>
         <span id="connection-role">Role: —</span>
         <button id="logout">
@@ -108,13 +108,23 @@
         <div class="login panel">
           <img src="/dashboard/fleet.svg" alt="" width="400" height="170" />
           <h2>Connect to controller</h2>
-          <p>Enter your service account token to <span id="purpose">manage your display fleet</span>.</p>
-          <label class="form-label" for="token">Bearer token</label>
+          <p>Sign in to <span id="purpose">manage your display fleet</span>.</p>
+          <label class="form-label" for="provider">Sign-in method</label>
+          <select class="field" id="provider"></select>
+          <div id="username-line">
+            <label class="form-label" for="username">Username</label>
+            <input class="field" id="username" autocomplete="username" spellcheck="false" autocapitalize="none" />
+          </div>
+          <div id="setup-line" class="hidden">
+            <label class="form-label" for="setup-code">One-time setup code</label>
+            <input class="field" id="setup-code" type="password" autocomplete="off" spellcheck="false" />
+          </div>
+          <label class="form-label" id="credential-label" for="token">Password</label>
           <div class="token-line">
             <svg aria-hidden="true"><use href="#key"/></svg>
-            <input class="field" id="token" type="password" autocomplete="off" spellcheck="false"
-              autocapitalize="none" placeholder="Paste bearer token" />
-            <button id="reveal" class="icon-button" aria-label="Show token" aria-pressed="false">
+            <input class="field" id="token" type="password" autocomplete="current-password" spellcheck="false"
+              autocapitalize="none" placeholder="Password" />
+            <button id="reveal" class="icon-button" aria-label="Show credential" aria-pressed="false">
               <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#eye"/><path d="m3 3 18 18"/></svg>
             </button>
           </div>
@@ -123,7 +133,8 @@
           </button>
           <small>
             <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>
-            Your token stays in this browser tab and is never saved.
+            <span id="login-note">Sign out when you finish using this browser.</span>
+            <span class="hidden" id="token-note">Your token is used once to start a browser session.</span>
           </small>
         </div>
       </section>

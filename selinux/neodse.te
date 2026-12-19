@@ -42,6 +42,9 @@ allow neodse_server_t http_port_t:tcp_socket name_bind;
 corenet_tcp_bind_all_nodes(neodse_server_t)
 corenet_tcp_connect_generic_port(neodse_server_t)
 allow neodse_server_t squid_port_t:tcp_socket name_connect;
+# Optional LDAP directory. Keep CA trust in /etc/neodse.
+sysnet_dns_name_resolve(neodse_server_t)
+corenet_tcp_connect_ldap_port(neodse_server_t)
 read_files_pattern(neodse_server_t, neodse_etc_t, neodse_etc_t)
 manage_dirs_pattern(neodse_server_t, neodse_server_var_lib_t, neodse_server_var_lib_t)
 manage_files_pattern(neodse_server_t, neodse_server_var_lib_t, neodse_server_var_lib_t)

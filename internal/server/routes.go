@@ -21,6 +21,7 @@ type apiRoute struct {
 
 // registerAPIRoutes installs the complete authenticated API surface.
 func (s *Server) registerAPIRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("/api/v1/auth/session", s.browserRoute)
 	s.registerAPIPath(mux, "/api/v1/session", map[string]apiRoute{
 		http.MethodGet: {capability: capIdentity, handler: s.sessionRoute},
 	})
@@ -158,6 +159,9 @@ func (s *Server) registerAccountRoutes(mux *http.ServeMux) {
 		http.MethodGet:    {capability: capController, handler: s.getAccountRoute},
 		http.MethodPut:    {capability: capController, handler: s.replaceAccountRoute},
 		http.MethodDelete: {capability: capController, handler: s.deleteAccountRoute},
+	})
+	s.registerAPIPath(mux, "/api/v1/service-accounts/{accountId}/reset-password", map[string]apiRoute{
+		http.MethodPost: {capability: capController, handler: s.resetLocalRoute},
 	})
 	s.registerAPIPath(mux, "/api/v1/service-accounts/{accountId}/rotate-token", map[string]apiRoute{
 		http.MethodPost: {capability: capController, handler: s.rotateAccountRoute},

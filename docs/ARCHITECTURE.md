@@ -14,7 +14,7 @@ keeps a controller-wide unique ID. Enrollment binds its device key to the
 tenant chosen by the controller operator. The authenticated WSS session
 inherits ownership from that credential. A client cannot select a tenant.
 
-Bearer tokens identify global accounts. The controller resolves tenant roles
+Interactive sessions and API tokens identify the caller. The controller resolves tenant roles
 on each request and checks display ownership inside that tenant.
 The global `controller_admin` role grants access to controller objects and
 tenant administrator assignments. Only controller admins may assign themselves
@@ -76,7 +76,7 @@ flowchart LR
 
 The agent opens one control WebSocket directly to the controller. Commands travel toward displays. Status, receipts and live images return on the same connection. The controller's agent listener exposes four routes under `/v2`. Management endpoints use their own HTTP mux and listener.
 
-Each listener has its own server certificate, private key, routes and TCP connection limits. The management API authenticates operators with bearer tokens. The agent listener requests a client certificate during the TLS handshake and uses the public key to identify pending displays and authorize enrolled devices.
+Each listener has its own server certificate, private key, routes and TCP connection limits. The management API accepts a dashboard session with a CSRF header or an API bearer token. The agent listener requests a client certificate during the TLS handshake and uses the public key to identify pending displays and authorize enrolled devices.
 
 Both listeners run in `neodse-server`. Enrollment, revocation and command delivery use the same controller state, and the control session derives key material from the agent's TLS connection. A separate TLS-terminating gateway would need an authenticated interface for device identity, session ownership and revocation. A TCP load balancer can pass TLS through to the controller.
 
@@ -95,7 +95,7 @@ input.
 
 ## State and delivery
 
-SQLite stores public-key fingerprints, pairing code and operator token digests, desired content, schedules, receipts and proxy policy. Database encryption is opt-in at bootstrap. Encrypted databases require a local root unlock after startup. Device private keys stay on displays.
+SQLite stores public-key fingerprints, local password hashes, setup code, pairing code and API token digests, desired content, schedules, receipts and proxy policy. Database encryption is opt-in at bootstrap. Encrypted databases require a local root unlock after startup. Device private keys stay on displays.
 
 Agents manage sessions, hardware and the UI relay. The renderer keeps temporary
 GTK/WebKit state under private `/run/neodse-ui`. Weston and the renderer share
@@ -279,7 +279,7 @@ repeats redaction before sending newline-delimited JSON to the browser.
 
 ## Live display
 
-The browser opens bearer-authenticated
+The browser opens a session-authenticated
 `GET /api/v1/tenants/{tenantId}/agents/{agentId}/display/stream`. Each frame is a four-byte unsigned
 big-endian length followed by up to 2 MiB of JPEG data; HTTP chunks need not align
 with frames. Request bodies are rejected, cancellation releases capture, and each
@@ -302,8 +302,7 @@ once over `/run/neodse-vnc-auth/auth.sock`; both sides check Unix peer identitie
 Credentials expire after 30 seconds. No Unix account password or custom PAM
 module is used.
 
-Display frames use a separate session key in the ordered sequence space. Enrolled public keys are revalidated before accepting or sending frames. The controller keeps only
-the API token ID/digest and checks account, expiry and tenant membership before streaming and
+Display frames use a separate session key in the ordered sequence space. Enrolled public keys are revalidated before accepting or sending frames. The controller checks the current session or token, expiry and tenant membership before streaming and
 every five seconds. Revocation or unavailable authority closes the relay; see
 [security](../SECURITY.md) for deadlines. Startup failures return JSON; failures
 after HTTP 200 end the stream. Reverse proxies must disable buffering.
@@ -340,6 +339,34 @@ requests and tunnels are limited per display and for the fleet; see
 Revoking a display's proxy policy leaves its saved playlist intact. Synchronizing
 playback, reloading pages or reconnecting does not restore access; explicitly
 publishing content creates the corresponding grants again.
+
+## Authentication providers
+
+`internal/auth` defines a provider interface and registers configured methods in
+`Providers`. A provider advertises a unique ID, label and form. Its `Login`
+returns a function that resolves the current identity, checks credential
+validity and supplies effective grants. Calls may run concurrently. Keep
+passwords and raw tokens out of this function's captured state. Use a distinct
+identity namespace for external subjects. A nil grant map means SQLite owns
+tenant membership. An external provider must supply a non-nil map, including
+when its only grant is controller administration.
+
+To add a password, setup or token method, implement `auth.Provider`, register it
+in `Providers` and add any configuration to `config.Authentication`. The
+dashboard discovers the available methods through `GET /api/v1/auth/session`.
+Removing a registration removes its login path. Methods needing a redirect or
+challenge exchange will also need a new interaction flow. The controller owns
+cookies, timeouts, CSRF checks, rate limits, tenant authorization and streaming
+rechecks. A failed login never falls through to another method.
+
+`POST /api/v1/auth/session` verifies credentials and returns a CSRF nonce with
+a Secure, HttpOnly, SameSite=Strict cookie. Sessions live in controller memory
+and are indexed by the cookie digest. Send `X-NeoDSE-Browser: 1` on discovery,
+login and logout. All session-authenticated operations require the matching
+`X-NeoDSE-CSRF` value. `DELETE /api/v1/auth/session` revokes the current
+session. An explicit Authorization header always selects the bearer path.
+[Directory settings](CONFIGURATION.md#dashboard-authentication) describe the
+group lookup and revalidation window.
 
 ## API routes
 

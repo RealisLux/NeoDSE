@@ -5,7 +5,7 @@
 
 // createAPI builds an authenticated client whose requests follow those lifetimes.
 export function createAPI(fetcher = fetch, onUnauthorized = () => {}) {
-  let token = "";
+  let csrf = "";
   let session = new AbortController();
   let target = new AbortController();
 
@@ -15,12 +15,12 @@ export function createAPI(fetcher = fetch, onUnauthorized = () => {}) {
     target = new AbortController();
   }
 
-  // setToken replaces the authenticated session and invalidates all prior work.
-  function setToken(value) {
+  // setSession replaces the authenticated session and invalidates all prior work.
+  function setSession(nonce) {
+    csrf = nonce;
     session.abort();
     session = new AbortController();
     resetTarget();
-    token = value;
   }
 
   // signalFor selects the cancellation lifetime that owns an API path.
@@ -40,7 +40,7 @@ export function createAPI(fetcher = fetch, onUnauthorized = () => {}) {
       mode: "same-origin",
       signal,
       headers: {
-        Authorization: `Bearer ${token}`,
+        "X-NeoDSE-CSRF": csrf,
         ...(options.body ? { "Content-Type": "application/json" } : {}),
         ...options.headers,
       },
@@ -99,7 +99,23 @@ export function createAPI(fetcher = fetch, onUnauthorized = () => {}) {
     });
   }
 
-  return { request, setToken, resetTarget, delay };
+  async function browserSession(method, data) {
+    const response = await fetcher("/api/v1/auth/session", {
+      method, mode: "same-origin",
+      headers: {
+        "X-NeoDSE-Browser": "1",
+        "X-NeoDSE-CSRF": csrf,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(data),
+    });
+    if (method === "DELETE" && [204, 401].includes(response.status)) return;
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.message || "Sign-in failed");
+    return result;
+  }
+
+  return { request, setSession, resetTarget, delay, browserSession };
 }
 
 // isCancelled identifies expected AbortController cancellation failures.

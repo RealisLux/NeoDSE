@@ -1,0 +1,207 @@
+// File purpose: Manages bounded, revocable dashboard sessions for local and LDAP users.
+// Copyright (c) 2026 RealisLux
+// SPDX-License-Identifier: MIT
+// Project: https://github.com/RealisLux/NeoDSE
+
+package server
+
+import (
+	"context"
+	"crypto/sha256"
+	"errors"
+	"net/http"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/RealisLux/NeoDSE/internal/auth"
+	"github.com/RealisLux/NeoDSE/internal/identity"
+	"github.com/RealisLux/NeoDSE/internal/store"
+)
+
+const browserCookie = "__Host-neodse"
+
+type sessionKey [32]byte
+
+type browserSession struct {
+	csrf          string
+	authority     auth.Session
+	expires, idle time.Time // idle is protected by browserMu
+}
+
+func cookieKey(r *http.Request) sessionKey {
+	cookie, err := r.Cookie(browserCookie)
+	if err != nil || !validHexBytes(cookie.Value, 32) {
+		return sessionKey{}
+	}
+	return sha256.Sum256([]byte(cookie.Value))
+}
+
+func (b *browserSession) expired(now time.Time) bool {
+	return !now.Before(b.expires) || !now.Before(b.idle)
+}
+
+func (s *Server) browserSession(key sessionKey) *browserSession {
+	s.browserMu.Lock()
+	defer s.browserMu.Unlock()
+	b := s.browsers[key]
+	if b != nil && b.expired(s.now()) {
+		delete(s.browsers, key)
+		return nil
+	}
+	return b
+}
+
+func (s *Server) forgetBrowser(key sessionKey) {
+	s.browserMu.Lock()
+	defer s.browserMu.Unlock()
+	delete(s.browsers, key)
+}
+
+// browserRoute is separate from the bearer API. Discovery and login require a
+// custom same-origin header. Every subsequent operation also proves knowledge
+// of this session's nonce, including reads from other tabs after account changes.
+func (s *Server) browserRoute(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodPost && r.Method != http.MethodDelete {
+		writeMethodNotAllowed(w, http.MethodDelete, http.MethodGet, http.MethodPost)
+		return
+	}
+	if r.Header.Get("X-NeoDSE-Browser") != "1" || r.Header.Get("Authorization") != "" || http.NewCrossOriginProtection().Check(r) != nil {
+		writeAPIError(w, 403, "same-origin browser request required")
+		return
+	}
+	key := cookieKey(r)
+	b := s.browserSession(key)
+	switch r.Method {
+	case http.MethodGet:
+		csrf := ""
+		if b != nil {
+			csrf = b.csrf
+		}
+		methods := []auth.Method{}
+		for _, p := range s.providers {
+			methods = append(methods, p.Method())
+		}
+		writeJSON(w, 200, map[string]any{"methods": methods, "csrf": csrf})
+	case http.MethodPost:
+		s.login(w, r)
+	case http.MethodDelete:
+		if b == nil || b.csrf != r.Header.Get("X-NeoDSE-CSRF") {
+			writeAPIError(w, 401, "unauthorized")
+			return
+		}
+		s.forgetBrowser(key)
+		setBrowserCookie(w, "", -1)
+		w.WriteHeader(204)
+	}
+}
+
+func setBrowserCookie(w http.ResponseWriter, value string, age int) {
+	http.SetCookie(w, &http.Cookie{Name: browserCookie, Value: value, Path: "/", Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode, MaxAge: age})
+}
+
+func (s *Server) login(w http.ResponseWriter, r *http.Request) {
+	if !s.loginAttempts.allow(r.RemoteAddr, s.now(), 15, 120) {
+		writeAPIError(w, 429, "too many login attempts")
+		return
+	}
+	var input auth.Credentials
+	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
+	if !decodeJSONBody(w, r, &input) {
+		return
+	}
+	input.Username = strings.TrimSpace(input.Username)
+	var provider auth.Provider
+	for _, p := range s.providers {
+		if p.Method().ID == input.Provider {
+			provider = p
+			break
+		}
+	}
+	if provider == nil {
+		writeAPIError(w, 401, "sign-in method unavailable")
+		return
+	}
+	form := provider.Method().Form
+	if (form != "token" && input.Username == "") || len(input.Username) > 128 || input.Password == "" || len(input.Password) > 1024 || strings.ContainsAny(input.Username, "\r\n\x00") || strings.ContainsRune(input.Password, 0) || (input.Setup != "") != (form == "setup") {
+		writeAPIError(w, 400, "invalid login fields")
+		return
+	}
+	if form == "setup" && utf8.RuneCountInString(input.Password) < 15 {
+		writeAPIError(w, 400, "account setup requires a password of at least 15 characters")
+		return
+	}
+	select {
+	case s.loginSlots <- struct{}{}:
+		defer func() { <-s.loginSlots }()
+	default:
+		writeAPIError(w, 429, "login busy")
+		return
+	}
+	now := s.now()
+	session, err := provider.Login(r.Context(), input, now)
+	var user auth.Identity
+	if err == nil {
+		user, err = session(r.Context(), now)
+	}
+	if err != nil {
+		if !errors.Is(err, store.ErrNotFound) {
+			writeAPIError(w, 503, "authentication unavailable")
+			return
+		}
+		s.logUnauthenticatedOutcome(r, 401)
+		writeAPIError(w, 401, "invalid credentials or no access")
+		return
+	}
+	b := &browserSession{csrf: identity.RandomHex(32), authority: session}
+	secret := identity.RandomHex(32)
+	b.expires = now.Add(time.Duration(s.config.Authentication.MaxMinutes) * time.Minute)
+	b.idle = now.Add(s.idleTimeout())
+	s.browserMu.Lock()
+	for k, other := range s.browsers {
+		if other.expired(now) {
+			delete(s.browsers, k)
+		}
+	}
+	delete(s.browsers, cookieKey(r))
+	if len(s.browsers) >= 1024 {
+		s.browserMu.Unlock()
+		writeAPIError(w, 503, "session limit reached")
+		return
+	}
+	s.browsers[sha256.Sum256([]byte(secret))] = b
+	s.browserMu.Unlock()
+	setBrowserCookie(w, secret, 0)
+	s.logAPIOutcome(r, user.AccountID, 200, "provider", provider.Method().ID)
+	writeJSON(w, 200, map[string]string{"csrf": b.csrf})
+}
+
+func (s *Server) idleTimeout() time.Duration {
+	return time.Duration(s.config.Authentication.IdleMinutes) * time.Minute
+}
+
+// Only explicit dashboard activity extends idle time. Polls and stream checks
+// never count as interaction. A failed recheck retires the entire session.
+func (s *Server) browserAuthority(key sessionKey) auth.Session {
+	return func(ctx context.Context, now time.Time) (auth.Identity, error) {
+		b := s.browserSession(key)
+		if b == nil {
+			return auth.Identity{}, store.ErrNotFound
+		}
+		user, err := b.authority(ctx, now)
+		if err != nil {
+			if ctx.Err() != nil {
+				return auth.Identity{}, ctx.Err()
+			}
+			s.forgetBrowser(key)
+			if !errors.Is(err, store.ErrNotFound) {
+				return auth.Identity{}, store.ErrUnavailable
+			}
+			return auth.Identity{}, err
+		}
+		if s.browserSession(key) != b {
+			return auth.Identity{}, store.ErrNotFound
+		}
+		return user, nil
+	}
+}

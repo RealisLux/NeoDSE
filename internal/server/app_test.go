@@ -25,6 +25,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/RealisLux/NeoDSE/internal/auth"
 	"github.com/RealisLux/NeoDSE/internal/instruction"
 	"github.com/RealisLux/NeoDSE/internal/keyderivation"
 	"github.com/RealisLux/NeoDSE/internal/protocol"
@@ -919,6 +920,10 @@ func testServerWithAgents(t *testing.T, cfg Config, agents ...string) *Server {
 		t.Fatal(err)
 	}
 	server.store = database
+	server.providers, err = auth.Providers(cfg.Authentication, database, validTenantRole)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := database.CreateTenant(t.Context(), testTenant, "Test", "", time.Now()); err != nil {
 		t.Fatal(err)
 	}

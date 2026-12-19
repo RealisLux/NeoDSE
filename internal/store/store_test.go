@@ -148,7 +148,7 @@ func TestOpenRefusesUnrecognizedDatabase(t *testing.T) {
 		pairingControllerID     = 0x4e445350 // NDSP
 		scopedRolesControllerID = 0x4e445352 // NDSR
 	)
-	for _, marker := range []int{0, 1234, pairingControllerID, scopedRolesControllerID} {
+	for _, marker := range []int{0, 1234, pairingControllerID, scopedRolesControllerID, 0x4e44534c} {
 		t.Run(fmt.Sprint(marker), func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "unrelated.db")
 			db, err := sql.Open("sqlite3", path)

@@ -8,7 +8,7 @@ changes. YAML loaders reject unknown fields, multiple documents, symlinks, non-r
 files, unexpected ownership and excessive permissions.
 
 [Agent](#agent) · [Display settings](#controller-managed-settings) ·
-[Server and transport](#server-and-transport) · [LAN API access](#lan-api-access) ·
+[Dashboard authentication](#dashboard-authentication) · [Server and transport](#server-and-transport) · [LAN API access](#lan-api-access) ·
 [Proxy](#proxy) · [Content compatibility](#content-compatibility) ·
 [Logging](#logging-and-applying-changes)
 
@@ -336,6 +336,88 @@ An individual page load or proxy error turns the corner N amber when the
 controller and proxy connections are healthy. A page's warning clears when
 that page recovers or is replaced.
 
+## Dashboard authentication
+
+The controller supports local passwords, optional LDAP and API tokens. Use
+**API token** for the first sign-in with the bootstrap credential. Create
+tenants and copy their IDs from `GET /api/v1/session` before configuring group
+grants. See [local account setup](OPERATIONS.md#dashboard).
+
+Add `authentication` alongside `server` in `/etc/neodse/server.yaml`. Omit
+the entire section to use local passwords and token sign-in without LDAP.
+This example grants one team access to two tenants and another team content
+management in the first tenant. Replace the example IDs and DNs.
+
+```yaml
+authentication:
+  idle_minutes: 30
+  max_minutes: 480
+  disable_local: false
+  disable_token_login: false
+  ldap:
+    enabled: true
+    type: openldap
+    url: ldaps://directory.example.org:636
+    ca_file: /etc/neodse/ldap-ca.pem
+    bind_dn: cn=neodse-reader,ou=services,dc=example,dc=org
+    bind_password_file: /etc/neodse/ldap.secret
+    user_base_dn: ou=people,dc=example,dc=org
+    member_attribute: member
+    groups:
+      - dn: cn=monitors,ou=groups,dc=example,dc=org
+        tenants:
+          "0123456789abcdef0123456789abcdef": [viewer]
+          "11111111111111111111111111111111": [alert_operator]
+      - dn: cn=editors,ou=groups,dc=example,dc=org
+        tenants:
+          "0123456789abcdef0123456789abcdef": [content_manager]
+```
+
+Use the exact group DN. Each matching group adds its [tenant roles](OPERATIONS.md#accounts-and-roles)
+to the user's effective permissions. An unmapped group grants nothing. A user
+without a matching group cannot sign in. For controller administration, set
+`controller_admin: true` alongside the group's `dn`. This grants global control,
+including credential management. Use a separately managed group for this
+privilege. Only give it `tenants` if it also needs explicit tenant roles.
+Protect the directory ACLs governing group membership, group names and user IDs.
+
+| Directory | Settings and required attributes |
+| --- | --- |
+| OpenLDAP | Use `type: openldap`. Users enter their `uid`. The reader needs `entryUUID` and access to `pwdAccountLockedTime` if used. Use `member` for groupOfNames, `uniqueMember` for groupOfUniqueNames or `memberUid` for POSIX groups. |
+| Active Directory | Use `type: ad`, `member_attribute: member` and full DNs for the reader and groups. Users enter `sAMAccountName` without a domain prefix. The reader needs `objectGUID`, `accountExpires` and access to filter on `userAccountControl`. Disabled and expired users are excluded. |
+
+The reader must find exactly one user in the configured subtree and be able to
+search the membership attribute at each mapped group DN. Configure 1–64 groups
+in one directory. Only direct membership counts. Nested groups, AD primary
+groups and referral chasing are unsupported. The controller checks group
+membership at login and again on first use after one minute. It uses the reader
+for refreshes and compares the immutable user identifier. A failed lookup,
+replaced identity or loss of all mapped groups ends access. Password changes
+alone may leave an existing session active until expiry. Directory identities
+are separate from local accounts even when names match.
+
+Use a read-only bind account. Store its password as one line and the issuing
+CA certificates as PEM. Use absolute paths and `root:neodse-server` ownership
+with mode `0640` for both files. Omit `ca_file` to use system trust where
+permitted. On Enterprise Linux with the packaged SELinux policy supply the
+CA file under `/etc/neodse`. Permit outbound DNS and TCP 636 for LDAPS
+or TCP 389 for `ldap://` with mandatory StartTLS. Both verify the server
+certificate and hostname. The five-second timeout covers the entire lookup.
+
+Restart the controller after editing authentication settings or replacing
+secrets. Verify tenant access with a mapped account and check that an unmapped
+user is denied. Confirm a working administrator login before disabling any
+method. `disable_local` hides local sign-in and setup. `disable_token_login`
+disables token sign-in on the dashboard. Direct API bearer access remains
+available for automation and recovery. At least one dashboard method must
+remain enabled. If directory access fails, a host administrator can re-enable
+token login and use [administrator recovery](OPERATIONS.md#accounts-and-roles).
+
+Sessions expire after 30 idle minutes or eight hours by default. Configure
+both limits in whole minutes from 1 to 1440, with the idle limit no greater
+than the absolute limit. Dashboard polling and live streams do not extend idle
+time. Controller restarts end all dashboard sessions.
+
 ## Server and transport
 
 | Field | Value or behavior |
@@ -428,8 +510,8 @@ LAN interface.
    ```
 
    Open `https://192.168.50.10:9000/` for the dashboard or
-   `https://192.168.50.10:9000/docs/` for Swagger. Authenticate with a scoped
-   service-account token. `/healthz` confirms liveness; use authenticated
+   `https://192.168.50.10:9000/docs/` for Swagger. Choose a configured dashboard
+   sign-in method or supply a scoped bearer token in Swagger. `/healthz` confirms liveness; use authenticated
    `/api/v1/tenants/{tenantId}/system/status` to confirm readiness.
 
 The server retains its loopback listener on the same port. Leave

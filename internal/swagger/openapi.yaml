@@ -33,6 +33,8 @@ servers:
   - url: /
 security:
   - bearerAuth: []
+  - browserCookie: []
+    browserCSRF: []
 tags:
   - name: Server states
     description: Process health, authenticated session identity and controller readiness.
@@ -405,13 +407,79 @@ paths:
         '404': { $ref: '#/components/responses/NotFound' }
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
         '409': { description: Conflicting tenant or account state }
+  /api/v1/auth/session:
+    parameters:
+      - { in: header, name: X-NeoDSE-Browser, required: true, schema: { type: string, enum: ['1'] } }
+    get:
+      security: []
+      tags: [Server states]
+      summary: Discover sign-in methods and resume this browser session
+      responses:
+        '200':
+          description: Available methods and CSRF nonce (empty when signed out)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [methods, csrf]
+                properties:
+                  csrf: { type: string }
+                  methods:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, label, form]
+                      properties:
+                        id: { type: string }
+                        label: { type: string }
+                        form: { type: string, enum: [password, setup, token] }
+        '403': { $ref: '#/components/responses/Forbidden' }
+    post:
+      security: []
+      tags: [Server states]
+      summary: Start a dashboard session using a discovered method
+      description: Supply the credential in password. Setup also requires setup_code and a new password of at least 15 characters. Only the token form omits username.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [provider, password]
+              properties:
+                provider: { type: string }
+                username: { type: string }
+                password: { type: string, format: password, writeOnly: true }
+                setup_code: { type: string, writeOnly: true }
+      responses:
+        '200':
+          description: Sets the secure session cookie and returns the matching X-NeoDSE-CSRF value
+          content:
+            application/json:
+              schema: { type: object, required: [csrf], properties: { csrf: { type: string } } }
+        '400': { description: Invalid login fields }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '413': { description: Login body exceeds 16 KiB }
+        '415': { $ref: '#/components/responses/UnsupportedMediaType' }
+        '429': { description: Login capacity exceeded }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+    delete:
+      security: [{ browserCookie: [], browserCSRF: [] }]
+      tags: [Server states]
+      summary: Revoke this dashboard session and expire its cookie
+      responses:
+        '204': { description: Signed out }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
   /api/v1/session:
     get:
       tags: [Server states]
       summary: Get the global account identity and accessible tenants
       description: >-
-        Returns the identity and accessible tenants of the service account associated with the
-        bearer token. Available to any authenticated account, including one without assignments.
+        Returns the identity and current grants. For browser sessions, send X-NeoDSE-Activity
+        with value 1 on this request only after user interaction to renew the idle timeout.
       responses:
         '200':
           description: Current service-account identity and accessible tenants
@@ -1102,11 +1170,10 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
     post:
       tags: [Service accounts]
-      summary: Create a service account
+      summary: Create a local user or API account
       description: >-
-        Creates a service account with the supplied global roles and optional expiry.
-        Requires controller_admin. The bearer token is returned once; store it securely
-        before closing the response.
+        Requires controller_admin. Set local to true to receive a one-time password setup code
+        valid for 30 minutes. The default creates a service account with a bearer token.
       requestBody:
         required: true
         content:
@@ -1114,13 +1181,14 @@ paths:
             schema: { $ref: '#/components/schemas/ServiceAccountInput' }
       responses:
         '201':
-          description: Service account and one-time token
+          description: Account and one-time credential
           content:
             application/json:
               schema:
                 type: object
                 properties:
                   service_account: { $ref: '#/components/schemas/ServiceAccount' }
+                  setup_code: { type: string, readOnly: true, description: Local users only }
                   token: { type: string, readOnly: true, description: One-time bearer token; store securely }
         '400': { description: Invalid service account, content: { application/json: { schema: { $ref: '#/components/schemas/APIError' } } } }
         '401': { $ref: '#/components/responses/Unauthorized' }
@@ -1158,6 +1226,20 @@ paths:
         Deletes the account and revokes its bearer token. Requires controller_admin. The calling
         administrator cannot delete its own account.
       responses: { '204': { description: Deleted }, '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '404': { $ref: '#/components/responses/NotFound' }, '409': { description: Active administrator cannot delete itself, content: { application/json: { schema: { $ref: '#/components/schemas/APIError' } } } } }
+  /api/v1/service-accounts/{accountId}/reset-password:
+    parameters:
+      - { in: path, name: accountId, required: true, schema: { type: string } }
+    post:
+      tags: [Service accounts]
+      summary: Reset a local password and invalidate existing sessions
+      description: Requires controller_admin. Return the setup code to the user securely.
+      responses:
+        '200':
+          description: One-time setup code valid for 30 minutes
+          content: { application/json: { schema: { type: object, properties: { setup_code: { type: string } } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
   /api/v1/service-accounts/{accountId}/rotate-token:
     parameters:
       - name: accountId
@@ -1201,6 +1283,8 @@ paths:
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
 components:
   securitySchemes:
+    browserCookie: { type: apiKey, in: cookie, name: __Host-neodse }
+    browserCSRF: { type: apiKey, in: header, name: X-NeoDSE-CSRF }
     bearerAuth:
       type: http
       scheme: bearer
@@ -1438,6 +1522,7 @@ components:
       additionalProperties: false
       required: [name]
       properties:
+        local: { type: boolean, default: false, description: Password account. Account type is fixed at creation. }
         name: { type: string, minLength: 1, maxLength: 128, pattern: '^[^\u0000]+$', description: Trimmed UTF-8 name of 1-128 bytes without NUL, example: 'Display operator' }
         description: { type: string, maxLength: 1024 }
         global_roles: { type: array, uniqueItems: true, maxItems: 1, items: { type: string, enum: [controller_admin] } }
@@ -1448,6 +1533,7 @@ components:
       additionalProperties: false
       required: [id, name, global_roles, disabled, created_at, updated_at]
       properties:
+        local: { type: boolean, default: false, description: Password account. Account type is fixed at creation. }
         id: { type: string, readOnly: true }
         name: { type: string, minLength: 1, maxLength: 128, example: 'Display operator' }
         description: { type: string, maxLength: 1024 }

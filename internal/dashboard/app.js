@@ -27,7 +27,7 @@ const displayName = (agent) => agent.friendly_name || agent.hostname || agent.ag
 const confirmationTarget = () => broadcast ? broadcastLabel() : `${displayName(selected)} (${selected.agent_id}) in ${tenant.name}`;
 
 let roles = new Set();
-let token = "",
+let connected = false, active = false,
   accountID = null,
   agents = [],
   selected = null,
@@ -378,7 +378,7 @@ async function select(agent) {
   setTargetControls();
   await stopped;
   if (pendingSelection === transition) pendingSelection = null;
-  if (transition !== displayGeneration || !token) return;
+  if (transition !== displayGeneration || !connected) return;
   // A refresh may have changed fleet state or loaded the old target during cleanup.
   apiClient.resetTarget();
   selected = agents.find((current) => current.agent_id === agent.agent_id) || null;
@@ -421,7 +421,7 @@ async function startDisplay(agentID) {
   if (displayRequest || view !== "fleet" || broadcast) return;
   const generation = ++displayGeneration;
   await displayStopPromise;
-  if (view !== "fleet" || generation !== displayGeneration || selected?.agent_id !== agentID || broadcast || !token || !online(selected)) return;
+  if (view !== "fleet" || generation !== displayGeneration || selected?.agent_id !== agentID || broadcast || !connected || !online(selected)) return;
   const screen = $("screen-content");
   screen.innerHTML = '<div class="screen-empty"><strong>Connecting…</strong><span>Opening the read-only display stream.</span></div>';
   let finish;
@@ -881,18 +881,20 @@ $("tenant-picker").addEventListener("change", () => {
 });
 
 async function refresh() {
-  if (!token) return;
+  if (!connected) return;
   refreshController?.abort();
   refreshController = new AbortController();
   const options = { signal: refreshController.signal };
   const revision = ++refreshRevision;
   try {
-    const session = await (await api("/api/v1/session", options)).json();
+    const headers = active ? { "X-NeoDSE-Activity": "1" } : {};
+    active = false;
+    const session = await (await api("/api/v1/session", { ...options, headers })).json();
     if (revision !== refreshRevision) return;
     // Display IDs are meaningful only within the authenticated account.
     if (accountID !== null && accountID !== session.service_account_id) {
       logout();
-      notify("The service account changed. Connect again.", true);
+      notify("The account changed. Connect again.", true);
       return;
     }
     const initial = accountID === null;
@@ -991,30 +993,79 @@ function showSession(connected) {
   }
 }
 
-$("connect").addEventListener("click", async () => {
-  token = $("token").value.trim();
-  if (!token) return notify("Enter a bearer token to connect.", true);
-  accountID = null;
-  tenant = null;
-  apiClient.setToken(token);
+function loginFields() {
+  const form = $("provider").selectedOptions[0]?.dataset.form;
+  const bearer = form === "token";
+  const setup = form === "setup";
+  $("username-line").classList.toggle("hidden", bearer);
+  $("setup-line").classList.toggle("hidden", !setup);
+  $("login-note").classList.toggle("hidden", bearer);
+  $("token-note").classList.toggle("hidden", !bearer);
+  $("login-note").textContent = setup ? "Use at least 15 characters for your new password." : "Sign out when you finish using this browser.";
+  $("credential-label").textContent = bearer ? "Bearer token" : setup ? "New password" : "Password";
+  $("token").placeholder = bearer ? "Paste bearer token" : $("credential-label").textContent;
+  $("token").autocomplete = bearer ? "off" : setup ? "new-password" : "current-password";
+  $("token").value = $("setup-code").value = "";
   revealToken(false);
-  $("connect").querySelector("span").textContent = "Connecting…";
-  $("connect").disabled = $("token").disabled = $("reveal").disabled = true;
+}
+$("provider").addEventListener("change", loginFields);
+for (const event of ["pointerdown", "keydown", "wheel"]) {
+  document.addEventListener(event, () => { active = true; }, { passive: true });
+}
+
+function connecting(busy) {
+  $("connect").querySelector("span").textContent = busy ? "Connecting…" : "Connect";
+  for (const id of ["connect", "provider", "username", "setup-code", "token", "reveal"]) $(id).disabled = busy;
+}
+
+async function connect(csrf) {
+  accountID = tenant = null;
+  connected = true;
+  apiClient.setSession(csrf);
   if (await refresh()) {
     clearTimeout(toastTimer);
     $("toast").className = "toast";
-    $("token").value = "";
     showSession(true);
     $("view-title").focus();
     clearInterval(refreshTimer);
     refreshTimer = setInterval(refresh, visibleRefreshInterval);
+  } else if (connected) {
+    logout();
   }
-  $("connect").querySelector("span").textContent = "Connect";
-  $("connect").disabled = $("token").disabled = $("reveal").disabled = false;
+}
+
+$("connect").addEventListener("click", async () => {
+  const provider = $("provider").value;
+  const form = $("provider").selectedOptions[0]?.dataset.form;
+  const password = $("token").value;
+  const username = $("username").value.trim();
+  const code = $("setup-code").value.trim();
+  if (!provider || !password || (form !== "token" && !username) || (form === "setup" && !code))
+    return notify("Complete the sign-in fields.", true);
+  connecting(true);
+  loginFields();
+  try {
+    const result = await apiClient.browserSession("POST", {
+      provider, username: form === "token" ? "" : username,
+      password: form === "token" ? password.trim() : password,
+      setup_code: form === "setup" ? code : undefined,
+    });
+    if (form === "setup") {
+      $("provider").selectedIndex = 0;
+      loginFields();
+    }
+    await connect(result.csrf);
+  } catch (error) {
+    notify(error.message, true);
+  } finally {
+    connecting(false);
+  }
 });
-$("token").addEventListener("keydown", (e) => {
-  if (e.key === "Enter") $("connect").click();
-});
+for (const id of ["username", "setup-code", "token"]) {
+  $(id).addEventListener("keydown", (event) => {
+    if (event.key === "Enter") $("connect").click();
+  });
+}
 $("refresh").addEventListener("click", async () => {
   if (await refresh() && isAdminView()) loadAdministration();
 });
@@ -1023,9 +1074,10 @@ $("refresh").addEventListener("click", async () => {
 function logout() {
   refreshController?.abort();
   refreshController = undefined;
-  apiClient.setToken("");
+  apiClient.setSession("");
   roles = new Set();
-  token = "";
+  connected = active = false;
+  $("username").value = $("setup-code").value = "";
   accountID = null;
   $("account-id").textContent = "";
   clearInterval(refreshTimer);
@@ -1042,7 +1094,19 @@ function logout() {
   $("connection-label").textContent = "Not connected";
   $("connection-role").textContent = "Role: —";
 }
-$("logout").addEventListener("click", logout);
+$("logout").addEventListener("click", async () => {
+  const ending = connected && apiClient.browserSession("DELETE");
+  logout();
+  if (!ending) return;
+  connecting(true);
+  try {
+    await ending;
+  } catch {
+    notify("Could not confirm server logout. Close this browser and clear its site data.", true);
+  } finally {
+    connecting(false);
+  }
+});
 $("target-single").addEventListener("click", async () => {
   if (!broadcast) return;
   apiClient.resetTarget();
@@ -1175,3 +1239,15 @@ $("delete-schedule").addEventListener("click", deleteSchedule);
 document.querySelectorAll("#schedule-panel .schedule-config input").forEach((input) =>
   input.addEventListener("input", () => { scheduleDirty = true; }),
 );
+
+connecting(true);
+apiClient.browserSession("GET").then(async (state) => {
+  for (const { id, label, form } of state.methods) {
+    const option = new Option(label, id);
+    option.dataset.form = form;
+    $("provider").add(option);
+  }
+  loginFields();
+  if (state.csrf) await connect(state.csrf);
+}).catch(() => notify("Could not load sign-in methods. Reload to retry.", true))
+  .finally(() => connecting(false));

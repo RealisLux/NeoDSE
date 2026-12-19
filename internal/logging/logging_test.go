@@ -50,6 +50,10 @@ func TestRedactingWriterRemovesAuthorizationCredentials(t *testing.T) {
 	t.Parallel()
 	for _, header := range []string{
 		"Authorization: Bearer sensitive-credential",
+		"Cookie: __Host-neodse=sensitive-credential",
+		"X-NeoDSE-CSRF: sensitive-credential",
+		"setup_code=sensitive-credential",
+		`password="sensitive-credential"`,
 		"authorization=Bearer sensitive-credential",
 		"Proxy-Authorization: Basic sensitive-credential",
 		"AUTHORIZATION: bearer\tsensitive-credential",

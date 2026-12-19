@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/RealisLux/NeoDSE/internal/auth"
 	"github.com/RealisLux/NeoDSE/internal/config"
 	"github.com/RealisLux/NeoDSE/internal/dashboard"
 	"github.com/RealisLux/NeoDSE/internal/netlimit"
@@ -58,6 +59,10 @@ func Run(ctx context.Context, args []string, buildVersion string) error {
 		return err
 	}
 	defer controller.store.Close()
+	controller.providers, err = auth.Providers(loaded.Authentication, controller.store, validTenantRole)
+	if err != nil {
+		return err
+	}
 	runContext, cancel := context.WithCancel(ctx)
 	controller.link = newDirectLink()
 	controller.startBackgroundServices(runContext)

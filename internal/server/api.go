@@ -1,4 +1,4 @@
-// File purpose: Authenticates service accounts and enforces tenant role authorization.
+// File purpose: Authenticates dashboard sessions and API tokens and enforces tenant role authorization.
 // Copyright (c) 2026 RealisLux
 // SPDX-License-Identifier: MIT
 // Project: https://github.com/RealisLux/NeoDSE
@@ -10,12 +10,12 @@ import (
 	"errors"
 	"net/http"
 	"strings"
-	"time"
 
+	"github.com/RealisLux/NeoDSE/internal/auth"
 	"github.com/RealisLux/NeoDSE/internal/store"
 )
 
-// Role identifies one coarse-grained service-account authorization role.
+// Role identifies one authorization role.
 type Role string
 
 const (
@@ -49,8 +49,10 @@ const (
 	capSchedules  capability = "schedules"
 )
 
-// Principal is the authenticated service-account identity installed by middleware.
+// Principal is the authenticated identity installed by middleware.
 type Principal struct {
+	authority        auth.Session
+	grants           map[string][]string
 	ServiceAccountID string
 	Roles            map[Role]bool
 	ControllerAdmin  bool
@@ -96,7 +98,7 @@ func principalFor(r *http.Request) (Principal, bool) {
 	return p, ok
 }
 
-// authMiddleware authenticates bearer tokens and logs every mutating request.
+// authMiddleware checks request credentials and audits mutations.
 func (s *Server) authMiddleware(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		p, err := s.authenticateRequest(r)
@@ -157,34 +159,51 @@ func (w *statusWriter) Write(value []byte) (int, error) {
 // Unwrap preserves HTTP streaming and deadline support through the audit wrapper.
 func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
-// bearerCredential checks the fixed-width token before any database lookup.
-func bearerCredential(r *http.Request) (token, id string, ok bool) {
-	token, ok = strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-	if !ok || len(token) != len("nds_")+32+1+64 {
-		return "", "", false
-	}
-	fields, ok := strings.CutPrefix(token, "nds_")
-	id, secret, found := strings.Cut(fields, "_")
-	return token, id, ok && found && validHexBytes(id, 16) && validHexBytes(secret, 32)
-}
-
 func (s *Server) authenticateRequest(r *http.Request) (Principal, error) {
-	token, id, ok := bearerCredential(r)
-	if !ok {
-		return Principal{}, store.ErrNotFound
+	var authority auth.Session
+	var browser *browserSession
+	if len(r.Header.Values("Authorization")) == 0 {
+		key := cookieKey(r)
+		browser = s.browserSession(key)
+		if browser == nil || r.Header.Get("X-NeoDSE-CSRF") != browser.csrf || http.NewCrossOriginProtection().Check(r) != nil {
+			return Principal{}, store.ErrNotFound
+		}
+		authority = s.browserAuthority(key)
+	} else {
+		raw, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+		if !ok || len(r.Header.Values("Authorization")) != 1 {
+			return Principal{}, store.ErrNotFound
+		}
+		var err error
+		authority, err = (auth.Token{Store: s.store}).Login(r.Context(), auth.Credentials{Password: raw}, s.now())
+		if err != nil {
+			return Principal{}, err
+		}
 	}
-	authentication, err := s.store.AuthenticateAccount(r.Context(), id, token, time.Now().UTC())
+	user, err := authority(r.Context(), s.now())
 	if err != nil {
 		return Principal{}, err
 	}
-	p := Principal{ServiceAccountID: authentication.AccountID, ControllerAdmin: authentication.ControllerAdmin, TenantID: r.PathValue("tenantId")}
-	return p, nil
+	if browser != nil && r.Header.Get("X-NeoDSE-Activity") == "1" && r.URL.Path == "/api/v1/session" {
+		s.browserMu.Lock()
+		browser.idle = s.now().Add(s.idleTimeout())
+		s.browserMu.Unlock()
+	}
+	return Principal{ServiceAccountID: user.AccountID, ControllerAdmin: user.ControllerAdmin, TenantID: r.PathValue("tenantId"), grants: user.Grants, authority: authority}, nil
 }
 
 // loadTenant resolves permissions for exactly the tenant in the path.
 func (s *Server) loadTenant(r *http.Request, p Principal) (Principal, error) {
 	if !validHexBytes(p.TenantID, 16) {
 		return p, store.ErrNotFound
+	}
+	if p.grants != nil {
+		t, err := s.visibleTenants(r, p, p.TenantID)
+		if err != nil {
+			return p, err
+		}
+		p.Roles = tenantRoleSet(t[0].Roles)
+		return p, nil
 	}
 	roles, err := s.store.TenantRoles(r.Context(), store.Authentication{AccountID: p.ServiceAccountID, ControllerAdmin: p.ControllerAdmin}, p.TenantID)
 	if err != nil {

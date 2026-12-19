@@ -8,7 +8,6 @@ package server
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -22,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/RealisLux/NeoDSE/internal/auth"
 	"github.com/RealisLux/NeoDSE/internal/keyderivation"
 	"github.com/RealisLux/NeoDSE/internal/protocol"
 	"github.com/RealisLux/NeoDSE/internal/store"
@@ -304,7 +304,11 @@ func TestDisplayAuthorizationTracksAccountChanges(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			relay := &displayRelay{session: server.sessions["agent"], agentID: "agent", tokenID: strings.Split(token, "_")[1], tokenDigest: sha256.Sum256([]byte(token))}
+			authority, err := (auth.Token{Store: server.store}).Login(ctx, auth.Credentials{Password: token}, time.Now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			relay := &displayRelay{session: server.sessions["agent"], agentID: "agent", authority: authority}
 			if !server.displayAuthorized(ctx, relay) {
 				t.Fatal("fresh viewer rejected")
 			}

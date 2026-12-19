@@ -89,7 +89,7 @@ def render():
         '<title id="api-title">NeoDSE API routes and request flow</title>',
         '<desc id="api-desc">All control API methods grouped by capability, including '
         'screen borders, serial peripherals and supported broadcasts. The request flow '
-        'shows bearer authentication, tenant role and ownership checks and asynchronous results. '
+        'shows API and dashboard authentication, tenant role and ownership checks and asynchronous results. '
         'Public process liveness is separate from authenticated readiness.</desc>',
         '<defs>' + ''.join(f'<g id="icon-{name}">{markup}</g>'
                           for name, markup in ICONS.items()) + '</defs>',
@@ -160,10 +160,11 @@ def render():
     ])
     y = card(24, y, "ADMINISTRATION", "controller_admin manages global accounts", "Controller", [
         ("GET", account, "List service accounts"),
-        ("POST", account, "Create an account and issue a bearer token"),
+        ("POST", account, "Create an account and issue a setup code or bearer token"),
         ("GET", account + "/{accountId}", "Read one service account"),
         ("PUT", account + "/{accountId}", "Replace account metadata and controller roles"),
         ("DELETE", account + "/{accountId}", "Delete the account and revoke its token"),
+        ("POST", account + "/{accountId}/reset-password", "Invalidate sessions and issue a local password setup code"),
         ("POST", account + "/{accountId}/rotate-token", "Replace the account's bearer token"),
     ])
     card(24, y, "TENANTS", "controller_admin manages tenants · Both admin roles can inspect assignments", "Controller", [
@@ -224,8 +225,8 @@ def render():
                 text(1200, 174, PREFIX, 38, weight=700, mono=True, anchor="middle"),
                 text(1200, 209, "All listed control routes use this prefix.", 18, anchor="middle")))
     steps = [
-        ("HTTPS request", "Authorization: Bearer <token>"),
-        ("Authenticate", "Resolve the service-account identity."),
+        ("HTTPS request", "Bearer token or session cookie + CSRF"),
+        ("Authenticate", "Resolve the current identity and grants."),
         ("Authorize the operation", "Check the required role capability."),
         ("Check tenant ownership", "Verify single-agent targets exist.", "Select targets within this tenant."),
         ("Validate and dispatch", "Save desired content or queue actions."),
@@ -269,9 +270,14 @@ def render():
                 rect(932, 1744, 536, 196, "#f8fafc", "#cbd5e1"),
                 text(952, 1778, "MEMBERSHIP CHANGES", 21, "#475569", 700),
                 text(952, 1810, "Controller admins assign tenant administrators.", 17),
-                text(952, 1844, "They can also manage their own tenant roles.", 17),
+                text(952, 1844, "Directory roles come from mapped groups.", 17),
                 text(952, 1878, "Tenant admins assign functional roles to others.", 17),
                 text(952, 1912, "Display operations require explicit functional roles.", 17)))
+    out.extend((rect(932, 1950, 536, 150, "#f8fafc", "#475569"),
+                text(952, 1982, "DASHBOARD SIGN-IN", 21, "#475569", 700),
+                text(952, 2014, "/auth/session", 18, mono=True),
+                text(952, 2046, "GET methods and resume · POST sign in", 17),
+                text(952, 2078, "DELETE revoke browser session", 17)))
     out.append(rect(24, 2148, 2352, 166, "#eff6ff"))
     legend = [("Identity", "authenticated account"), ("View", "any functional role"),
               ("Content", "content_manager"), ("CEC", "cec_manager"), ("Alert", "alert_operator"),

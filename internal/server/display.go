@@ -8,7 +8,6 @@ package server
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/binary"
 	"errors"
 	"image/jpeg"
@@ -16,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/RealisLux/NeoDSE/internal/auth"
 	"github.com/RealisLux/NeoDSE/internal/identity"
 	"github.com/RealisLux/NeoDSE/internal/keyderivation"
 	"github.com/RealisLux/NeoDSE/internal/protocol"
@@ -28,15 +28,14 @@ const (
 )
 
 type displayRelay struct {
-	tokenID     string
-	tokenDigest [sha256.Size]byte
-	agentID     string
-	streamID    string
-	session     *agentSession
-	control     chan protocol.Display
-	frames      chan []byte
-	done        chan struct{}
-	once        sync.Once
+	authority auth.Session
+	agentID   string
+	streamID  string
+	session   *agentSession
+	control   chan protocol.Display
+	frames    chan []byte
+	done      chan struct{}
+	once      sync.Once
 }
 
 // newDisplayRelay allocates the control queue and the single pending frame slot.
@@ -77,13 +76,9 @@ func (s *Server) displayStreamRoute(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, http.StatusConflict, "agent is offline")
 		return
 	}
-	token, tokenID, ok := bearerCredential(r)
-	if !ok {
-		writeAPIError(w, http.StatusUnauthorized, "unauthorized")
-		return
-	}
+	p, _ := principalFor(r)
 	relay := newDisplayRelay(agentID, identity.RandomHex(16), agentSession)
-	relay.tokenID, relay.tokenDigest = tokenID, sha256.Sum256([]byte(token))
+	relay.authority = p.authority
 	if !s.installDisplayRelay(relay) {
 		writeAPIError(w, http.StatusConflict, "another display viewer is active")
 		return
@@ -277,17 +272,21 @@ func (s *Server) handleDisplayFrame(agentID string, payload []byte) error {
 func (s *Server) displayAuthorized(ctx context.Context, relay *displayRelay) bool {
 	ctx, cancel := context.WithTimeout(ctx, storeOperationTimeout)
 	defer cancel()
-	authentication, err := s.store.AuthenticateAccountDigest(ctx, relay.tokenID, relay.tokenDigest, time.Now().UTC())
+	if relay.authority == nil || relay.session == nil {
+		return false
+	}
+	user, err := relay.authority(ctx, s.now())
 	if err != nil {
 		return false
 	}
-	if relay.session == nil {
-		return false
+	tenant := relay.session.tenantID
+	roles := user.Grants[tenant]
+	if user.Grants == nil {
+		roles, err = s.store.TenantRoles(ctx, user.Authentication, tenant)
 	}
-	roles, err := s.store.TenantRoles(ctx, authentication, relay.session.tenantID)
 	if err != nil || !(Principal{Roles: tenantRoleSet(roles)}).has(capView) {
 		return false
 	}
-	exists, err := s.store.AgentExists(ctx, relay.session.tenantID, relay.agentID)
+	exists, err := s.store.AgentExists(ctx, tenant, relay.agentID)
 	return err == nil && exists
 }

@@ -7,16 +7,17 @@ package server
 
 import (
 	"context"
-	"github.com/RealisLux/NeoDSE/internal/settings"
 	"log"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/RealisLux/NeoDSE/internal/auth"
 	"github.com/RealisLux/NeoDSE/internal/config"
 	"github.com/RealisLux/NeoDSE/internal/keyderivation"
 	"github.com/RealisLux/NeoDSE/internal/protocol"
 	"github.com/RealisLux/NeoDSE/internal/replay"
+	"github.com/RealisLux/NeoDSE/internal/settings"
 	"github.com/RealisLux/NeoDSE/internal/store"
 	"github.com/RealisLux/NeoDSE/internal/wire"
 )
@@ -28,6 +29,11 @@ type Config = config.Server
 
 // Server owns all dependencies and mutable state for one control-server instance.
 type Server struct {
+	providers                        []auth.Provider
+	loginAttempts                    pairingLimiter
+	loginSlots                       chan struct{}
+	browserMu                        sync.Mutex
+	browsers                         map[sessionKey]*browserSession
 	settingsChanged                  chan struct{}
 	pairingRequests, pairingAttempts pairingLimiter
 
@@ -59,7 +65,15 @@ func newServer(serverConfig Config, version string) *Server {
 	if serverConfig.Server.EventRetentionDays == 0 {
 		serverConfig.Server.EventRetentionDays = 30
 	}
+	if serverConfig.Authentication.IdleMinutes == 0 {
+		serverConfig.Authentication.IdleMinutes = 30
+	}
+	if serverConfig.Authentication.MaxMinutes == 0 {
+		serverConfig.Authentication.MaxMinutes = 480
+	}
 	return &Server{
+		loginSlots:      make(chan struct{}, 4),
+		browsers:        make(map[sessionKey]*browserSession),
 		settingsChanged: make(chan struct{}, 1),
 		config:          serverConfig,
 		version:         version,

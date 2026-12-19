@@ -43,15 +43,26 @@
       hold.signal = options.signal;
       return hold.promise; // Deliberately ignore abort to test response invalidation.
     }
-    const token = options.headers.Authorization;
-    const login = token.slice(7);
+    if (path === "/api/v1/auth/session") {
+      if (options.method === "POST") {
+        const data = JSON.parse(options.body);
+        return json({ csrf: "session-" + (data.provider === "token" ? data.password : data.username) });
+      }
+      if (options.method === "DELETE") return new Response(null, { status: 204 });
+      return json({ methods: [
+        { id: "example", label: "Directory", form: "password" },
+        { id: "setup", label: "Setup", form: "setup" },
+        { id: "token", label: "API token", form: "token" },
+      ] });
+    }
+    const login = options.headers["X-NeoDSE-CSRF"].slice(8);
     const controller = ["admin", "empty", "multi-admin", "controller"].includes(login);
     const global_roles = controller ? ["controller_admin"] : [];
     const allRoles = ["tenant_admin", "viewer", "content_manager", "alert_operator", "cec_manager", "system_operator", "schedule_manager"];
     const roles = login === "controller" ? [] : controller ? allRoles :
       [login === "content" || login === "multi" ? "content_manager" : login];
     const tenants = login === "unassigned" ? [] : [{ id: "demo", name: "Production", roles }];
-    if (login === "multi" || token === "Bearer multi-admin") tenants.push({ id: "lab", name: "Lab", roles: ["viewer"] });
+    if (login === "multi" || login === "multi-admin") tenants.push({ id: "lab", name: "Lab", roles: ["viewer"] });
     if (path === "/api/v1/session")
       return json({ service_account_id: "account-" + login, global_roles, tenants });
     if (path === "/api/v1/tenants") return json(tenants);
@@ -100,7 +111,7 @@
       return json({ message: "unavailable" }, 503);
     if (path === "/api/v1/tenants/demo/agents" || path === "/api/v1/tenants/demo/inventory")
       return json(
-        token === "Bearer empty"
+        login === "empty"
           ? []
           : (hideAlpha ? ["beta"] : ["alpha", "beta"]).map((agent_id) => ({
               agent_id,
@@ -205,6 +216,9 @@
   // login establishes a fresh dashboard session for a requested role token.
   const login = async (token = "admin") => {
     $("logout").click();
+    await until(() => !$("connect").disabled, "login ready");
+    $("provider").value = "token";
+    $("provider").dispatchEvent(new Event("change"));
     $("token").value = token;
     $("connect").click();
     await until(() => !$("dashboard").classList.contains("hidden"), "login");
@@ -238,6 +252,16 @@
       }
     };
     try {
+      await test("discovered password method establishes and revokes a browser session", async () => {
+        await until(() => !$("connect").disabled && $("provider").value === "example", "provider discovery");
+        $("username").value = "viewer";
+        $("token").value = "test-password";
+        $("connect").click();
+        await until(() => !$("dashboard").classList.contains("hidden"), "sign in");
+        assert($("token").value === "", "password retained");
+        $("logout").click();
+        await until(() => requests.includes("DELETE /api/v1/auth/session"), "session revocation");
+      });
       await test("tenant switching clears private state and cancels old requests", async () => {
         const start = requests.length;
         await login("unassigned");

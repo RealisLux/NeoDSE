@@ -40,14 +40,14 @@ function input(form, title, value, checkbox = false) {
 }
 
 // Keep issued tokens out of persistent views, notifications and browser storage.
-function revealSecret(root, token, done) {
+function revealSecret(root, token, setup, done) {
   const dialog = element("dialog", "", "admin-secret");
   const field = element("input", "", "field");
   field.readOnly = true;
   field.value = token;
-  field.setAttribute("aria-label", "New bearer token");
-  dialog.append(element("h2", "Save this token now"),
-    element("p", "This is the only time the token will be shown."), field,
+  field.setAttribute("aria-label", setup ? "One-time setup code" : "New bearer token");
+  dialog.append(element("h2", setup ? "Local password setup" : "Save this token now"),
+    element("p", setup ? "Send this code securely to the user. Choose Set up a local password within 30 minutes." : "This is the only time the token will be shown."), field,
     button("Done", () => dialog.close()));
   dialog.addEventListener("close", () => {
     field.value = "";
@@ -60,6 +60,7 @@ function revealSecret(root, token, done) {
 }
 
 export async function showAdministration(root, view, tenant, accountID, controllerAdmin, api, signal, reload, notify, refreshFleet) {
+  const localEnabled = Boolean(document.querySelector('#provider option[value="setup"]'));
   const accounts = "/api/v1/service-accounts";
   const tenants = "/api/v1/tenants";
   const members = tenant && `${tenants}/${tenant.id}/members`;
@@ -77,8 +78,8 @@ export async function showAdministration(root, view, tenant, accountID, controll
       const response = await api(path, { method, signal, body: JSON.stringify(data) });
       const result = response.status === 204 ? {} : await response.json();
       signal.throwIfAborted();
-      if (result.token) {
-        revealSecret(root, result.token, () => {
+      if (result.token || result.setup_code) {
+        revealSecret(root, result.token || result.setup_code, Boolean(result.setup_code), () => {
           if (!signal.aborted) reload();
         });
       } else {
@@ -225,8 +226,9 @@ export async function showAdministration(root, view, tenant, accountID, controll
     name.maxLength = 128;
     const description = input(form, "Description", record.description);
     description.maxLength = 1024;
-    let administrator, disabled, expires;
+    let administrator, disabled, expires, local;
     if (editingAccounts) {
+      if (!record.id && localEnabled) local = input(form, "Local user (issue password setup code)", true, true);
       expires = input(form, "Expiry (optional, RFC 3339)", record.expires_at);
       expires.placeholder = "2030-01-01T00:00:00Z";
       administrator = input(form, "Controller admin", record.global_roles?.includes("controller_admin"), true);
@@ -243,6 +245,7 @@ export async function showAdministration(root, view, tenant, accountID, controll
         if (administrator.checked && !record.global_roles?.includes("controller_admin") &&
             !confirm("Grant controller administration? Existing tenant roles will be preserved.")) return;
         data.global_roles = administrator.checked ? ["controller_admin"] : [];
+        if (local) data.local = local.checked;
         data.disabled = disabled.checked;
         data.expires_at = expires.value.trim() || null;
       }
@@ -257,13 +260,16 @@ export async function showAdministration(root, view, tenant, accountID, controll
     const row = element("div", "", "admin-row");
     const info = element("div");
     const status = editingAccounts
-      ? (record.global_roles?.includes("controller_admin") ? "Controller admin" : "Account") + (record.disabled ? " · Disabled" : "")
+      ? (record.local ? "Local user" : "API token") + (record.global_roles?.includes("controller_admin") ? " · Controller admin" : "") + (record.disabled ? " · Disabled" : "")
       : `${record.agent_count} displays`;
     info.append(element("strong", record.name), element("p", status), element("code", record.id));
     if (record.description) info.append(element("p", record.description));
     row.append(info, button("Edit", () => editor(record)));
     if (editingAccounts) {
-      row.append(button("Rotate token", () => {
+      if (record.local && localEnabled) row.append(button("Reset password", () => {
+        if (confirm(`End all sessions for ${record.name} and issue a new setup code?`)) save(`${path}/reset-password`, "POST");
+      }));
+      else if (!record.local) row.append(button("Rotate token", () => {
         if (confirm(`Invalidate the current token for ${record.name}?`)) save(`${path}/rotate-token`, "POST");
       }));
     }
@@ -294,6 +300,8 @@ export async function showAdministration(root, view, tenant, accountID, controll
         element("p", controllerAdmin
           ? "Assign tenant admins and your own roles. Managing other accounts’ functional roles requires tenant admin access."
           : "Assign functional roles to other accounts. A controller admin manages tenant admin access."));
+      if (document.querySelector('#provider option[value="ldap"]'))
+        panel.append(element("p", "Directory access comes from group mappings in server.yaml. This list shows local and API accounts."));
       const [users, grants] = await Promise.all([controllerAdmin ? read(accounts) : null, read(members)]);
       signal.throwIfAborted();
       const assignments = new Map(grants.map((entry) => [entry.account_id, entry.roles]));

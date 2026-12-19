@@ -44,7 +44,7 @@ var (
 const KeySize = 64
 
 // databaseApplicationID is the SQLite header marker installed by the initial schema.
-const databaseApplicationID = 0x4e44534c // NDSL
+const databaseApplicationID = 0x4e445341 // NDSA
 
 // migrationFiles contains the ordered schema applied transactionally.
 //

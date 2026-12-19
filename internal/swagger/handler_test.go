@@ -221,7 +221,7 @@ func TestOpenAPIReferencesAndAuthenticatedOperations(t *testing.T) {
 				t.Errorf("operation %s %s has no responses", method, path)
 				continue
 			}
-			if _, ok := responses["401"]; !ok {
+			if _, ok := responses["401"]; !ok && !(path == "/api/v1/auth/session" && method == "get") {
 				t.Errorf("authenticated operation %s %s does not document 401", method, path)
 			}
 			// Tenant discovery and storage checks precede every scoped route.

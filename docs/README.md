@@ -30,8 +30,7 @@ dashboard or API to manage displays in their assigned tenants.
 <details>
 <summary><strong>Publish content, schedule screen power or send an alert</strong></summary>
 
-Open `https://127.0.0.1:9000/` on the controller and sign in with a scoped
-service-account token. From another workstation, use an [SSH tunnel](OPERATIONS.md#api-access)
+Open `https://127.0.0.1:9000/` on the controller and choose a [configured sign-in method](CONFIGURATION.md#dashboard-authentication). From another workstation, use an [SSH tunnel](OPERATIONS.md#api-access)
 or [restricted LAN access](CONFIGURATION.md#lan-api-access).
 
 | Task | Where to go |

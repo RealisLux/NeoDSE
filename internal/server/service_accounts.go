@@ -20,6 +20,7 @@ var errInvalidAccount = errors.New("invalid service account")
 var errBootstrapExists = errors.New("service accounts already exist")
 
 type serviceAccount struct {
+	Local       bool    `json:"local,omitempty"`
 	ID          string  `json:"id"`
 	Name        string  `json:"name"`
 	Description string  `json:"description"`
@@ -32,6 +33,7 @@ type serviceAccount struct {
 }
 
 type serviceAccountInput struct {
+	Local       bool       `json:"local,omitempty"`
 	Name        string     `json:"name"`
 	Description string     `json:"description"`
 	GlobalRoles []Role     `json:"global_roles"`
@@ -54,7 +56,7 @@ func (input serviceAccountInput) controllerAdmin() bool {
 func validateServiceAccountInput(input serviceAccountInput) error {
 	name := strings.TrimSpace(input.Name)
 	description := strings.TrimSpace(input.Description)
-	if (len(input.GlobalRoles) > 0 && !input.controllerAdmin()) || name == "" || len(name) > 128 || strings.ContainsRune(name, '\x00') || len(description) > 1024 || !utf8.ValidString(name) || !utf8.ValidString(description) ||
+	if (len(input.GlobalRoles) > 0 && !input.controllerAdmin()) || name == "" || len(name) > 128 || strings.ContainsAny(name, "\x00\r\n") || len(description) > 1024 || !utf8.ValidString(name) || !utf8.ValidString(description) ||
 		(input.ExpiresAt != nil && !input.ExpiresAt.After(time.Now().UTC())) {
 		return errInvalidAccount
 	}
@@ -73,6 +75,19 @@ func (s *Server) createServiceAccount(ctx context.Context, input serviceAccountI
 		return serviceAccount{}, "", errBootstrapExists
 	}
 	return serverAccount(account), token, err
+}
+
+func (s *Server) resetLocalRoute(w http.ResponseWriter, r *http.Request) {
+	if s.config.Authentication.DisableLocal {
+		writeAPIError(w, 403, "local sign-in disabled")
+		return
+	}
+	code, err := s.store.ResetLocal(r.Context(), r.PathValue("accountId"), s.now())
+	if err != nil {
+		writeAccountError(w, err, "reset")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"setup_code": code})
 }
 
 // rotateAccountRoute rotates token material without changing tenant access.
@@ -105,9 +120,17 @@ func (s *Server) createAccountRoute(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSONBody(w, r, &input) {
 		return
 	}
+	if input.Local && s.config.Authentication.DisableLocal {
+		writeAPIError(w, 403, "local sign-in disabled")
+		return
+	}
 	account, token, err := s.createServiceAccount(r.Context(), input, false)
 	if err != nil {
 		writeAccountError(w, err, "create")
+		return
+	}
+	if account.Local {
+		writeJSON(w, http.StatusCreated, map[string]any{"service_account": account, "setup_code": token})
 		return
 	}
 	writeJSON(w, http.StatusCreated, map[string]any{"service_account": account, "token": token})
@@ -169,13 +192,13 @@ func (s *Server) deleteAccountRoute(w http.ResponseWriter, r *http.Request) {
 
 // storeAccountInput converts identity metadata into store values.
 func storeAccountInput(input serviceAccountInput) store.AccountInput {
-	return store.AccountInput{Name: input.Name, Description: input.Description, ControllerAdmin: input.controllerAdmin(), ExpiresAt: input.ExpiresAt, Disabled: input.Disabled}
+	return store.AccountInput{Local: input.Local, Name: input.Name, Description: input.Description, ControllerAdmin: input.controllerAdmin(), ExpiresAt: input.ExpiresAt, Disabled: input.Disabled}
 }
 
 // serverAccount converts a dependency-free store account into its API projection.
 func serverAccount(account store.Account) serviceAccount {
 	return serviceAccount{
-		ID: account.ID, Name: account.Name, Description: account.Description,
+		Local: account.Local, ID: account.ID, Name: account.Name, Description: account.Description,
 		GlobalRoles: globalRoles(account.ControllerAdmin), ExpiresAt: formatAPIOptionalTimestamp(account.ExpiresAt, time.RFC3339Nano),
 		Disabled: account.Disabled, CreatedAt: formatAPITimestamp(account.CreatedAt), UpdatedAt: formatAPITimestamp(account.UpdatedAt),
 		LastUsedAt: formatAPIOptionalTimestamp(account.LastUsedAt, time.RFC3339),

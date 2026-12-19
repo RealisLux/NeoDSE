@@ -259,3 +259,59 @@ func TestAccountNameConflictsPreserveExistingAuthority(t *testing.T) {
 		t.Fatalf("conflict changed account count: count=%d error=%v", len(accounts), err)
 	}
 }
+
+func TestLocalCredentialLifecycle(t *testing.T) {
+	s := openTestStore(t)
+	ctx := t.Context()
+	now := time.Now()
+	input := AccountInput{Name: "local", Local: true}
+	a, code, err := s.CreateAccount(ctx, input, false, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const password = "test password for enrollment"
+	if _, err = s.LoginLocal(ctx, input.Name, password, code, now.Add(30*time.Minute)); !errors.Is(err, ErrNotFound) {
+		t.Fatal("expired setup code accepted", err)
+	}
+	code, err = s.ResetLocal(ctx, a.ID, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := s.LoginLocal(ctx, input.Name, password, code, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.AuthenticateAccount(ctx, first, code, now); !errors.Is(err, ErrNotFound) {
+		t.Fatal("local login accepted as bearer")
+	}
+	input.Disabled = true
+	if _, err = s.ReplaceAccount(ctx, a.ID, input, now); err != nil {
+		t.Fatal(err)
+	}
+	input.Disabled = false
+	if _, err = s.ReplaceAccount(ctx, a.ID, input, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.LocalAuthority(ctx, first, now); !errors.Is(err, ErrNotFound) {
+		t.Fatal("session resumed after disable")
+	}
+	second, err := s.LoginLocal(ctx, input.Name, password, "", now)
+	if err != nil || first == second {
+		t.Fatal("could not log back in", err)
+	}
+	expiry := now.Add(time.Hour)
+	input.ExpiresAt = &expiry
+	if _, err = s.ReplaceAccount(ctx, a.ID, input, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.LocalAuthority(ctx, second, expiry); !errors.Is(err, ErrNotFound) {
+		t.Fatal("expiry ignored")
+	}
+	restored, token, err := s.RestoreAdministrator(ctx, input.Name, now)
+	if err != nil || restored.Local || !restored.ControllerAdmin || token == "" {
+		t.Fatal("root recovery failed", err)
+	}
+	if _, err = s.LocalAuthority(ctx, second, now); !errors.Is(err, ErrNotFound) {
+		t.Fatal("recovery kept old authority")
+	}
+}

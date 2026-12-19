@@ -194,6 +194,7 @@ svg.crumb { width: 14px; }
   border-radius: 20px;
   box-shadow: 0 18px 60px #2437750b, 0 3px 8px #24377508;
 }
+.login .form-label { margin-top: 14px; }
 .login img { display: block; width: 85%; height: auto; margin: 0 auto 19px; }
 .login h2 { font-size: 26px; font-weight: 700; letter-spacing: -.04em; }
 .login p { color: var(--muted); max-width: 330px; margin: 8px auto 26px; line-height: 1.6; }

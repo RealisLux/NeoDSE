@@ -223,6 +223,14 @@ server:
 	if !cfg.Server.PlaintextDatabase {
 		t.Fatal("new controller configuration must default to plaintext")
 	}
+	if cfg.Authentication.IdleMinutes != 30 || cfg.Authentication.MaxMinutes != 480 || cfg.Authentication.LDAP.Enabled {
+		t.Fatal("unexpected authentication defaults")
+	}
+	for _, settings := range []string{"idle_minutes: -1", "max_minutes: 1", "max_minutes: 1441", "ldap: {unknown: true}"} {
+		if _, err := LoadServer(writeConfig(t, base+"authentication:\n  "+settings+"\n")); err == nil {
+			t.Fatal("accepted invalid authentication settings", settings)
+		}
+	}
 	if limits := cfg.Server.ContentLimits; limits.MaxConnections != DefaultProxyConnections || limits.MaxAgentConnections != DefaultProxyAgentConnections {
 		t.Fatalf("unexpected default content limits: %+v", limits)
 	}

@@ -16,17 +16,33 @@ and upgrades. Configuration fields and display settings are in the
 ## Dashboard
 
 Open `https://127.0.0.1:9000/` on the controller, through an SSH tunnel or with
-[direct LAN access](CONFIGURATION.md#lan-api-access). Sign in with a scoped
-service-account token. Choose a tenant in the sidebar. The dashboard selects it
-automatically if you have access to exactly one. The token stays in page memory
-and reloading requires signing in again.
+[direct LAN access](CONFIGURATION.md#lan-api-access). Choose a sign-in method.
+
+- **Local account** uses a username and password. To invite someone, a
+  controller admin selects **Accounts → Create account**, leaves **Local user**
+  checked and saves. Give the username and one-time setup code to the user
+  securely. They select **Set up a local password** within 30 minutes and
+  choose a password of at least 15 characters. **Reset password** invalidates
+  existing sessions and issues a fresh code. Assign roles in **Permissions**.
+- **Directory (LDAP / AD)** uses the configured directory credentials.
+  [Group mappings](CONFIGURATION.md#dashboard-authentication) determine access.
+  Directory users have no editable local membership rows.
+- **API token** accepts the bootstrap token or a service-account token. To
+  provision automation, clear **Local user** when creating the account and
+  save the returned bearer token securely. Use one account per integration.
+
+Choose a tenant in the sidebar. A single accessible tenant is selected
+automatically. Reloading resumes a valid session. Browser tabs on the same
+origin share the cookie. **Log out** revokes that session, and signing in
+again replaces it. A service token remains valid until rotated, disabled,
+expired or deleted. Avoid sharing browser profiles between operators.
 
 Switching tenants closes the live view and clears the target, broadcast mode,
 drafts, filters and local activity log. Previously accepted commands continue
 in their original tenant. An account without assignments can sign in and
 needs a functional role in the selected tenant to operate displays.
 
-Check the service account and roles in the sidebar. On smaller screens, open
+Check the account and roles in the sidebar. On smaller screens, open
 the sidebar with the button in the upper left. Use **Display fleet** to find a
 display by ID, friendly name or hostname, or filter by connection status.
 
@@ -146,7 +162,8 @@ neodse_api --request PUT -H 'Content-Type: application/json' \
   "https://127.0.0.1:9000/api/v1/tenants/$TENANT_ID/members/$MY_ID"
 ```
 
-For a separate operator, create an account with no global roles.
+For a separate automation client, create an account with no global roles.
+For a local user include `"local":true` and deliver the returned `setup_code` instead.
 
 ```bash
 neodse_api --request POST -H 'Content-Type: application/json' \
@@ -673,7 +690,7 @@ For a CA-issued certificate, obtain the renewed chain and matching key from your
 
 ## Upgrades
 
-This release starts a new controller database format. Back up the previous
+The authentication schema requires a fresh controller database, including for installations with the previous playlist library. Back up the previous
 installation and keep it available for rollback. Moving from an earlier
 release or development build requires a [fresh bootstrap](DEPLOYMENT.md#bootstrap).
 Recreate tenants, accounts, role assignments and display settings, then

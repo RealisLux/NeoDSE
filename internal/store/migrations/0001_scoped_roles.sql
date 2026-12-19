@@ -1,5 +1,5 @@
 -- Controller database with scoped roles and a tenant playlist library (NDSL).
-PRAGMA application_id = 0x4e44534c;
+PRAGMA application_id = 0x4e445341;
 
 CREATE TABLE tenants(
     id TEXT PRIMARY KEY CHECK(length(id)=32),
@@ -79,13 +79,23 @@ CREATE TABLE service_accounts(
     name TEXT NOT NULL UNIQUE CHECK(length(name) BETWEEN 1 AND 128),
     description TEXT NOT NULL DEFAULT '' CHECK(length(description) <= 1024),
     controller_admin INTEGER NOT NULL DEFAULT 0 CHECK(controller_admin IN (0, 1)),
-    token_id TEXT NOT NULL UNIQUE CHECK(length(token_id) BETWEEN 1 AND 128),
-    token_hash BLOB NOT NULL CHECK(length(token_hash) = 32),
+    local INTEGER NOT NULL DEFAULT 0 CHECK(local IN (0,1)),
+    token_id TEXT UNIQUE CHECK(length(token_id) = 32),
+    token_hash BLOB CHECK(length(token_hash) = 32),
+    local_version TEXT UNIQUE CHECK(length(local_version) = 32),
+    setup_hash BLOB CHECK(length(setup_hash) = 32),
+    setup_until INTEGER,
+    password_hash BLOB CHECK(length(password_hash) = 48),
     expires_at TEXT,
     disabled INTEGER NOT NULL DEFAULT 0 CHECK(disabled IN (0, 1)),
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     last_used_at TEXT,
+    CHECK ((local=0 AND token_id IS NOT NULL AND token_hash IS NOT NULL
+              AND local_version IS NULL AND password_hash IS NULL AND setup_hash IS NULL AND setup_until IS NULL)
+        OR (local=1 AND token_id IS NULL AND token_hash IS NULL AND local_version IS NOT NULL
+              AND ((password_hash IS NULL AND setup_hash IS NOT NULL AND setup_until IS NOT NULL)
+                OR (password_hash IS NOT NULL AND setup_hash IS NULL AND setup_until IS NULL)))),
     CHECK (last_used_at IS (strftime('%FT%T', substr(last_used_at,1,19), '+0 seconds') || printf('.%09uZ', substr(last_used_at,21,9))))
 ) STRICT;
 

@@ -183,3 +183,29 @@ func (s *Store) ReplaceMembership(ctx context.Context, tenant, accountID string,
 	}
 	return tx.Commit()
 }
+
+// DirectoryTenants intersects ephemeral directory grants with existing tenants.
+// Directory users never acquire persistent local memberships.
+func (s *Store) DirectoryTenants(ctx context.Context, admin bool, grants map[string][]string, id string) ([]Tenant, error) {
+	data, err := json.Marshal(grants)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT t.id,t.name,t.description,t.created_at,t.updated_at,
+ (SELECT count(*) FROM agent_credentials WHERE tenant_id=t.id),coalesce(g.value,'[]')
+ FROM tenants t LEFT JOIN json_each(?) g ON t.id=g.key
+ WHERE (? OR g.key IS NOT NULL) AND (?='' OR t.id=?) ORDER BY t.name`, string(data), admin, id, id)
+	if err != nil {
+		return nil, mapSQLError(err)
+	}
+	defer rows.Close()
+	result := []Tenant{}
+	for rows.Next() {
+		t, err := scanTenant(rows)
+		if err != nil {
+			return nil, err
+		}
+		result = append(result, t)
+	}
+	return result, rows.Err()
+}

@@ -27,9 +27,24 @@ func writeTenantError(w http.ResponseWriter, err error) {
 	}
 }
 
+func (s *Server) visibleTenants(r *http.Request, p Principal, id string) ([]store.Tenant, error) {
+	if p.grants != nil {
+		rows, err := s.store.DirectoryTenants(r.Context(), p.ControllerAdmin, p.grants, id)
+		if err == nil && id != "" && len(rows) == 0 {
+			return nil, store.ErrNotFound
+		}
+		return rows, err
+	}
+	if id == "" {
+		return s.store.Tenants(r.Context(), p.ServiceAccountID)
+	}
+	t, err := s.store.Tenant(r.Context(), p.ServiceAccountID, id)
+	return []store.Tenant{t}, err
+}
+
 func (s *Server) sessionRoute(w http.ResponseWriter, r *http.Request) {
 	p, _ := principalFor(r)
-	tenants, err := s.store.Tenants(r.Context(), p.ServiceAccountID)
+	tenants, err := s.visibleTenants(r, p, "")
 	if err != nil {
 		writeTenantError(w, err)
 		return
@@ -39,7 +54,7 @@ func (s *Server) sessionRoute(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) listTenants(w http.ResponseWriter, r *http.Request) {
 	p, _ := principalFor(r)
-	tenants, err := s.store.Tenants(r.Context(), p.ServiceAccountID)
+	tenants, err := s.visibleTenants(r, p, "")
 	if err != nil {
 		writeTenantError(w, err)
 		return
@@ -53,12 +68,12 @@ func (s *Server) getTenant(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) tenantResponse(w http.ResponseWriter, r *http.Request, id string, status int) {
 	p, _ := principalFor(r)
-	tenant, err := s.store.Tenant(r.Context(), p.ServiceAccountID, id)
+	tenants, err := s.visibleTenants(r, p, id)
 	if err != nil {
 		writeTenantError(w, err)
 		return
 	}
-	writeJSON(w, status, tenant)
+	writeJSON(w, status, tenants[0])
 }
 
 func (s *Server) writeTenant(w http.ResponseWriter, r *http.Request) {
@@ -111,6 +126,10 @@ func (s *Server) listMembers(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, members)
 }
 
+func validTenantRole(role string) bool {
+	return Role(role) == RoleTenantAdmin || functionalRoles[Role(role)]
+}
+
 func (s *Server) writeMember(w http.ResponseWriter, r *http.Request) {
 	var input struct {
 		Roles []string `json:"roles"`
@@ -125,7 +144,7 @@ func (s *Server) writeMember(w http.ResponseWriter, r *http.Request) {
 		}
 		seen := make(map[string]bool)
 		for _, role := range input.Roles {
-			if (Role(role) != RoleTenantAdmin && !functionalRoles[Role(role)]) || seen[role] {
+			if !validTenantRole(role) || seen[role] {
 				writeAPIError(w, http.StatusBadRequest, "invalid or duplicate tenant role")
 				return
 			}

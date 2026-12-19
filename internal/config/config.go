@@ -87,7 +87,35 @@ type CECSettings struct {
 
 // Server is the complete control-server configuration.
 type Server struct {
-	Server ServerSettings `yaml:"server"`
+	Authentication Authentication `yaml:"authentication,omitempty"`
+	Server         ServerSettings `yaml:"server"`
+}
+
+// Authentication configures optional directory access and browser session lifetimes.
+type Authentication struct {
+	DisableLocal      bool `yaml:"disable_local,omitempty"`
+	DisableTokenLogin bool `yaml:"disable_token_login,omitempty"`
+	LDAP              LDAP `yaml:"ldap,omitempty"`
+	IdleMinutes       int  `yaml:"idle_minutes,omitempty"`
+	MaxMinutes        int  `yaml:"max_minutes,omitempty"`
+}
+
+type LDAP struct {
+	Enabled          bool        `yaml:"enabled"`
+	Type             string      `yaml:"type"`
+	URL              string      `yaml:"url"`
+	CAFile           string      `yaml:"ca_file,omitempty"`
+	BindDN           string      `yaml:"bind_dn"`
+	BindPasswordFile string      `yaml:"bind_password_file"`
+	UserBaseDN       string      `yaml:"user_base_dn"`
+	MemberAttribute  string      `yaml:"member_attribute,omitempty"`
+	Groups           []LDAPGroup `yaml:"groups"`
+}
+
+type LDAPGroup struct {
+	DN              string              `yaml:"dn"`
+	ControllerAdmin bool                `yaml:"controller_admin,omitempty"`
+	Tenants         map[string][]string `yaml:"tenants,omitempty"`
 }
 
 // ServerSettings contains controller listeners, secrets, storage, and retention policy.
@@ -216,6 +244,16 @@ func LoadServer(path string) (Server, error) {
 	cfg.Server.PlaintextDatabase = true
 	if err := load(path, &cfg); err != nil {
 		return cfg, err
+	}
+	a := &cfg.Authentication
+	if a.IdleMinutes == 0 {
+		a.IdleMinutes = 30
+	}
+	if a.MaxMinutes == 0 {
+		a.MaxMinutes = 480
+	}
+	if a.IdleMinutes < 1 || a.MaxMinutes < a.IdleMinutes || a.MaxMinutes > 1440 {
+		return cfg, errors.New("authentication requires 1 <= idle_minutes <= max_minutes <= 1440")
 	}
 	if err := normalizeLogLevel("server.log_level", &cfg.Server.LogLevel); err != nil {
 		return cfg, err

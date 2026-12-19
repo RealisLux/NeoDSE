@@ -21,7 +21,7 @@ test("changing target aborts pending reads and polling, preserving session reads
       headers: { "Content-Type": "application/json" },
     });
   });
-  api.setToken("session-secret");
+  api.setSession("session-secret");
   const selected = await api.request("/api/v1/tenants/demo/agents/display/state");
   const session = await api.request("/api/v1/session");
   const delay = api.delay(60000);
@@ -44,10 +44,10 @@ test("logout and credential replacement invalidate response bodies already in fl
         finishBody = resolve;
       }),
   }));
-  api.setToken("old");
+  api.setSession("old");
   const response = await api.request("/api/v1/session");
   const body = response.json();
-  api.setToken("new");
+  api.setSession("new");
   finishBody({ roles: ["administrator"] });
   await assert.rejects(body, { name: "AbortError" });
   assert.throws(response.check, { name: "AbortError" });
@@ -56,11 +56,12 @@ test("logout and credential replacement invalidate response bodies already in fl
 test("HTTP failures expose structured messages without dropping authentication", async () => {
   const api = createAPI(async (_, options) => {
     assert.equal(options.mode, "same-origin");
-    assert.equal(options.headers.Authorization, "Bearer secret");
+    assert.equal(options.headers.Authorization, undefined);
+    assert.equal(options.headers["X-NeoDSE-CSRF"], "secret");
     assert.equal(options.headers["Content-Type"], "application/json");
     return new Response('{"message":"agent offline"}', { status: 409 });
   });
-  api.setToken("secret");
+  api.setSession("secret");
   await assert.rejects(
     api.request("/api/v1/tenants/demo/agents/display/reboot", {
       method: "POST",
@@ -146,13 +147,13 @@ test("current authorization failure closes the session; stale failures do not", 
       }),
     () => {
       closed++;
-      api.setToken("");
+      api.setSession("");
     },
   );
-  api.setToken("old");
+  api.setSession("old");
   const stale = api.request("/api/v1/session");
   const rejectedStale = assert.rejects(stale, { name: "AbortError" });
-  api.setToken("new");
+  api.setSession("new");
   complete(new Response("{}", { status: 401 }));
   await rejectedStale;
   assert.equal(closed, 0);
@@ -186,7 +187,7 @@ test("a late display stream response is cancelled after target selection changes
   let complete;
   let cancelled = false;
   const api = createAPI(() => new Promise(resolve => { complete = resolve; }));
-  api.setToken("viewer");
+  api.setSession("viewer");
   const pending = api.request("/api/v1/tenants/demo/agents/alpha/display/stream");
   const rejected = assert.rejects(pending, { name: "AbortError" });
   api.resetTarget();

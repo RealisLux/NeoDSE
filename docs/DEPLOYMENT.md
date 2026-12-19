@@ -231,7 +231,7 @@ and [content access](ARCHITECTURE.md#content-access) for the full rules.
 
 ## Provision displays
 
-Sign in at `https://127.0.0.1:9000/` with the bootstrap administrator token.
+At `https://127.0.0.1:9000/`, select **API token** and enter the bootstrap administrator token. For routine access, create [local users](OPERATIONS.md#dashboard) or configure [directory groups](CONFIGURATION.md#dashboard-authentication).
 Bootstrap creates a `controller_admin` account with no tenant roles. Under
 **Controller administration → Tenants**, create a tenant for each independent
 group of displays. Select a tenant in the sidebar and open **Permissions**.
