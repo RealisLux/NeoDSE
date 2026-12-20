@@ -17,6 +17,8 @@
   let outcome = "completed";
   let nextEvent = 0;
   const events = new Map();
+  const operatorExpiry = "2090-07-12T18:35:42Z";
+  let savedAccount;
 
   // json creates a JSON response for the controlled browser API.
   const json = (value, status = 200) =>
@@ -75,9 +77,17 @@
     if (path === "/api/v1/session")
       return json({ service_account_id: "account-" + login, global_roles, tenants });
     if (path === "/api/v1/tenants") return json(tenants);
+    if (path === "/api/v1/service-accounts" && options.method === "POST") {
+      savedAccount = JSON.parse(options.body);
+      return json({ token: "secret-once" }, 201);
+    }
+    if (path === "/api/v1/service-accounts/operator" && options.method === "PUT") {
+      savedAccount = JSON.parse(options.body);
+      return json(savedAccount);
+    }
     if (path === "/api/v1/service-accounts")
-      return options.method === "POST" ? json({ token: "secret-once" }, 201) :
-        json([{ id: "operator", name: "Operator" }, { id: "account-" + login, name: "Admin", global_roles }]);
+      return json([{ id: "operator", name: "Operator", expires_at: operatorExpiry },
+        { id: "account-" + login, name: "Admin", global_roles }]);
     if (path.endsWith("/groups")) return json(login === "empty" ? [] :
       [{ id: "lobby", name: "Lobby", revision: 2, members: ["alpha"] }]);
     if (path.includes("/groups/")) path = path.split("?")[0];
@@ -380,8 +390,14 @@
         await until(() => $("administration").querySelector("button"), "account list");
         $("administration").querySelector("button").click();
         $("administration").querySelector("input").value = "Operator";
+        const expiry = $("administration").querySelector('input[type="datetime-local"]');
+        assert(expiry && expiry.disabled && !expiry.value, "default to no expiry");
+        $("administration").querySelector('input[type="checkbox"]').click();
+        assert(!expiry.disabled && expiry.required, "enable account expiry picker");
+        expiry.value = "2090-01-02T12:30";
         $("administration").querySelector("form").requestSubmit();
         await until(() => document.querySelector(".admin-secret[open]"), "one-time token");
+        assert(savedAccount.expires_at === new Date(2090, 0, 2, 12, 30).toISOString(), "local expiry conversion");
         document.querySelector(".admin-secret button:last-child").click();
         await until(() => !document.querySelector(".admin-secret"), "dismiss token");
         open("permissions");
@@ -391,6 +407,24 @@
         roles[2].click();
         document.querySelector(".admin-row").requestSubmit();
         await until(() => requests.includes("PUT /api/v1/tenants/demo/members/operator"), "save tenant roles");
+      });
+      await test("account expiry keeps the original instant and can be cleared", async () => {
+        await login();
+        document.querySelector('[data-view="accounts"]').click();
+        const panel = $("administration");
+        for (const clear of [false, true]) {
+          await until(() => panel.querySelector(".admin-row button"), "edit account");
+          panel.querySelector(".admin-row button").click();
+          const expiry = panel.querySelector('input[type="datetime-local"]');
+          assert(new Date(expiry.value).getTime() === Date.parse(operatorExpiry) - 42000, "incorrect expiry displayed");
+          if (clear) panel.querySelector('input[type="checkbox"]').click();
+          assert(expiry.disabled === clear, "incorrect expiry picker state");
+          savedAccount = null;
+          const form = panel.querySelector("form");
+          form.requestSubmit();
+          await until(() => savedAccount, clear ? "clear expiry" : "save expiry");
+          assert(savedAccount.expires_at === (clear ? null : operatorExpiry), "expiry changed unexpectedly");
+        }
       });
       await test("settings inherit, override and reset without changing playlist scope", async () => {
         await login();

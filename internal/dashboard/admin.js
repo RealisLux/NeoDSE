@@ -39,6 +39,11 @@ function input(form, title, value, checkbox = false) {
   return field;
 }
 
+// datetime-local uses the browser's wall clock. Use the offset on the expiry date.
+function localMinute(date) {
+  return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+}
+
 // Keep issued tokens out of persistent views, notifications and browser storage.
 function revealSecret(root, token, setup, done) {
   const dialog = element("dialog", "", "admin-secret");
@@ -251,6 +256,7 @@ export async function showAdministration(root, view, tenant, accountID, controll
     const description = input(form, "Description", record.description);
     description.maxLength = 1024;
     let administrator, disabled, expires, local;
+    const originalExpiry = record.expires_at ? localMinute(new Date(record.expires_at)) : "";
     if (editingAccounts) {
       if (!record.id) {
         local = element("select", "", "field");
@@ -260,11 +266,21 @@ export async function showAdministration(root, view, tenant, accountID, controll
         label.append(local);
         form.append(label);
       }
-      expires = input(form, "Expiry (optional, RFC 3339)", record.expires_at);
-      expires.placeholder = "2030-01-01T00:00:00Z";
+      const noExpiry = input(form, "No expiry", !originalExpiry, true);
+      expires = input(form, "Account expiry (local time)", originalExpiry);
+      expires.type = "datetime-local";
+      expires.required = true;
+      noExpiry.disabled = record.id === accountID;
+      const updateExpiry = () => {
+        expires.disabled = noExpiry.disabled || noExpiry.checked;
+        if (noExpiry.checked) expires.value = "";
+        else if (!expires.value) expires.value = originalExpiry;
+      };
+      noExpiry.onchange = updateExpiry;
+      updateExpiry();
       administrator = input(form, "Controller admin", record.global_roles?.includes("controller_admin"), true);
       disabled = input(form, "Disabled", record.disabled, true);
-      expires.disabled = disabled.disabled = administrator.disabled = record.id === accountID;
+      disabled.disabled = administrator.disabled = record.id === accountID;
     }
     const actions = element("div", "", "form-row");
     actions.append(element("button", "Save", "button primary"), button("Cancel", reload));
@@ -278,7 +294,17 @@ export async function showAdministration(root, view, tenant, accountID, controll
         data.global_roles = administrator.checked ? ["controller_admin"] : [];
         if (local) data.local = local.value === "local";
         data.disabled = disabled.checked;
-        data.expires_at = expires.value.trim() || null;
+        data.expires_at = null;
+        if (expires.value) {
+          // Preserve the exact instant, including seconds, on unrelated edits.
+          const unchanged = expires.value === originalExpiry;
+          const expiry = new Date(unchanged ? record.expires_at : expires.value);
+          if (!Number.isFinite(expiry.getTime()) || localMinute(expiry) !== expires.value)
+            return notify("Choose a valid local date and time.", true);
+          if (expiry.getTime() <= Date.now())
+            return notify("Choose a future expiry or clear the field.", true);
+          data.expires_at = unchanged ? record.expires_at : expiry.toISOString();
+        }
       }
       save(path, record.id ? "PUT" : "POST", data);
     });
