@@ -18,18 +18,19 @@ and upgrades. Configuration fields and display settings are in the
 Open `https://127.0.0.1:9000/` on the controller, through an SSH tunnel or with
 [direct LAN access](CONFIGURATION.md#lan-api-access). Choose a sign-in method.
 
-- **Local account** uses a username and password. To invite someone, a
-  controller admin selects **Accounts → Create account**, leaves **Local user**
-  checked and saves. Give the username and one-time setup code to the user
-  securely. They select **Set up a local password** within 30 minutes and
-  choose a password of at least 15 characters. **Reset password** invalidates
-  existing sessions and issues a fresh code. Assign roles in **Permissions**.
+- **Local account** uses a username and password. At bootstrap, sign in as
+  `initial-admin` (or your chosen name) with the printed code in the password
+  field. For other users, select **Accounts → Create account → Local user**.
+  Give the user their name and temporary password through a secure channel.
+  Both first-time credentials expire after 30 minutes. Choose a new password
+  of at least 15 characters before continuing. **Reset password** revokes
+  sessions and issues another temporary password.
 - **Directory (LDAP / AD)** uses the configured directory credentials.
   [Group mappings](CONFIGURATION.md#dashboard-authentication) determine access.
   Directory users have no editable local membership rows.
-- **API token** accepts the bootstrap token or a service-account token. To
-  provision automation, clear **Local user** when creating the account and
-  save the returned bearer token securely. Use one account per integration.
+
+For automation, create an **API service account** and store its bearer token
+securely. Use one account per integration. Tokens work only on direct API calls.
 
 For [two-step verification](CONFIGURATION.md#two-step-verification-totp),
 choose **Set up or replace authenticator** before you sign in with a password.
@@ -60,19 +61,16 @@ in their original tenant. An account without assignments can sign in and
 needs a functional role in the selected tenant to operate displays.
 
 Check the account and roles in the sidebar. On smaller screens, open
-the sidebar with the button in the upper left. Use **Display fleet** to find a
-display by ID, friendly name or hostname, or filter by connection status.
+the sidebar with the button in the upper left. Use the target selector in
+the header from any view. Search by ID, friendly name or hostname, or filter
+by connection status. Filters only change the list.
 
-- Choose a display or **Broadcast** in **Display fleet**. This selection
-  follows you across views for the current session. In any other view, click
-  the target in the header to change it without leaving the page. If you
-  haven't chosen a target yet, click **Select a display**.
-- Switching views keeps form drafts. Schedules belong to individual displays,
-  so save schedule edits before selecting another display. **Activity log**
-  shows command results for the current tenant regardless of the target.
-- **Broadcast** targets all displays in the selected tenant. Search and
-  status filters only change the list. Switch back to **Single display** to
-  view a screen or edit its schedule.
+- **Single display** selects one display, including offline displays.
+- **Group** selects one tenant group. A display can belong to one group at a time.
+- **Broadcast** targets all enrolled displays in the tenant.
+- Switching views preserves drafts. Save edits before switching targets.
+  **Activity log** follows commands across targets in the current tenant.
+  Search or filter by operation and result, and toggle automatic scrolling.
 - Select an online display in **Display fleet** for live viewing. Click the
   image to expand it and use Close or Escape to return. Leaving the fleet view
   releases the live stream.
@@ -120,7 +118,7 @@ administrative roles and any combination of functional roles.
 | Administrative role | Scope | Permissions |
 | --- | --- | --- |
 | `controller_admin` | Controller | Manage accounts, credentials, tenants and tenant admin grants. Assign or revoke any of your own tenant roles. |
-| `tenant_admin` | Selected tenant | Manage display inventory, enrollment, settings and sounds. Assign other accounts’ functional roles. |
+| `tenant_admin` | Selected tenant | Manage display inventory, enrollment, groups, settings and sounds. Assign other accounts’ functional roles. |
 
 Neither administrative role grants operational access. Each functional role
 below includes read access to state, events, schedules and live preview.
@@ -163,10 +161,12 @@ and open **Enroll display**. API clients can POST `{"code":"K7MP-4XRT"}` to
 then POST the same `code` with the returned `request_id` and an optional
 `friendly_name` to `/api/v1/tenants/{tenantId}/pairings/approve`. Both routes
 require `tenant_admin`. Save the returned `agent_id` for display actions.
-Only supply `replace_agent_id` when deliberately replacing an existing device.
+For new displays, optionally include `group_id` with its current `group_revision`.
+For a replacement, supply `replace_agent_id` alone with the pairing details.
+The display retains its existing group and settings.
 A tenant can be deleted once its displays are removed.
 
-To use the API, sign in as a controller admin. Create the tenant once,
+For the following API examples, use a service account with the required administrative roles. Create the tenant once,
 or use the ID of an existing tenant returned by `GET /api/v1/session`.
 
 ```bash
@@ -180,7 +180,7 @@ neodse_api --request PUT -H 'Content-Type: application/json' \
 ```
 
 For a separate automation client, create an account with no global roles.
-For a local user include `"local":true` and deliver the returned `setup_code` instead.
+For a local user include `"local":true` and deliver the returned `temporary_password` securely.
 
 ```bash
 neodse_api --request POST -H 'Content-Type: application/json' \
@@ -188,7 +188,7 @@ neodse_api --request POST -H 'Content-Type: application/json' \
 ```
 
 Store the returned token securely. Copy `service_account.id` from the
-response to assign roles with the administrator token.
+response to assign roles with the administrative service account.
 
 ```bash
 read -rp 'Account ID: ' ACCOUNT_ID
@@ -198,13 +198,13 @@ neodse_api --request PUT -H 'Content-Type: application/json' \
 ```
 
 PUT replaces the complete tenant role list. Preserve any roles you cannot
-change. DELETE revokes the membership only if you can remove every role. Use the operator token for daily work.
+change. DELETE revokes the membership only if you can remove every role. Use the operator token for automation.
 
 An administrator cannot disable, expire, demote or delete its own account;
 another administrator makes those changes.
 
 <details>
-<summary>Recover access if all administrator tokens are lost, expired or disabled</summary>
+<summary>Recover administrator access</summary>
 
 Run this on the controller host.
 
@@ -212,11 +212,11 @@ Run this on the controller host.
 sudo neodse-server recover-admin --name recovery-admin
 ```
 
-For an encrypted database, enter the passphrase when prompted. The command prints
-a new token for that administrator account and creates the account if it does not exist. Earlier
-tokens of the account stop working; other accounts and running services are
-unaffected. Store the token without recording the session, then restore the
-regular administrators and delete the recovery account.
+For encrypted storage, enter the database passphrase when prompted. Recovery
+creates or restores a local administrator, revoking that account’s credentials
+and authenticator. If local sign-in is disabled, re-enable it and restart the
+controller. Use the printed code in the password field within 30 minutes.
+Restore the regular administrators, then delete the recovery account.
 
 </details>
 
@@ -246,33 +246,35 @@ Upload JSON containing `name` and a base64-encoded `wav`. Use the returned
 ## Content and schedules
 
 First [authorize destination networks](DEPLOYMENT.md#authorize-content-networks),
-then open **Playlists** with the `content_manager` role. Select a display to
-load its current playlist or choose **New playlist**. Add up to six HTTP(S)
-pages. Drag a handle or use the arrow buttons to change the order. Each page
-keeps its duration when moved. Leave seconds blank to use **Default seconds**.
-Check the loop time and add any **Supporting web origins** before publishing.
+then select a target in the header and open **Playlists** with the
+`content_manager` role. Add up to six HTTP(S) pages. Drag a handle or use
+the arrow buttons to change the order. Each page keeps its duration when
+moved. Leave seconds blank to use **Default seconds**. Review the loop time
+and any supporting web origins before publishing. This replaces the content
+and web permissions for the selected target. Offline displays receive their
+latest saved playlist on reconnect.
 
-### Share or copy a playlist
+### Groups and publication
 
-Enter a unique name to save the playlist in the tenant library. Expand
-**Publish to screens** and review each destination before saving.
+Tenant admins can create groups, including empty ones, under **Display groups**.
+Select members when editing the group or select a group during enrollment.
+Moving a display requires confirmation. Removing a member or deleting the
+group leaves each display’s last settings in place.
 
-- **Link playlist** sends this version and future publications to that screen.
-  Editing a linked display opens the shared playlist. Review the affected screens
-  before publishing.
-- **Copy once** replaces the screen's content with an independent snapshot.
-  To copy a local playlist to another screen without changing the source,
-  choose **No change** on the source and **Copy once** on the destination.
-- **Unlink, keep current** leaves the last published version on that display.
-  Deleting a library playlist also leaves its displays playing independently.
-- To edit a linked screen independently, select **Current display · independent
-  edit** and publish only to that screen. Publishing directly, broadcasting
-  or restoring the waiting screen removes existing links on the targets.
-  Reloading pages and synchronizing playback preserve links.
+Playlists and weekly power schedules are saved independently. Publish a
+schedule under **Screen control** using the same header selector.
 
-Each screen belongs to at most one playlist. Offline screens receive their
-latest saved content on reconnect. A new publication replaces content-origin
-permissions on every destination. Display settings and power schedules stay local.
+| Target | What changes |
+| --- | --- |
+| Single display | Only that display changes. It keeps its membership. |
+| Group | The selected item replaces the current members’ settings and becomes the default for future members. |
+| Broadcast | All enrolled displays and all existing groups, even empty ones, receive the selected item. Future ungrouped displays start blank. |
+
+The latest publication of each item wins. A display joining a group inherits
+only items the group has saved, including an explicit removal. A single-display
+edit survives unrelated membership changes. If the dashboard reports different
+settings, review the target before replacing them. Live actions such as alerts
+and restarts apply only to the current targets.
 
 ### Publish through the API
 
@@ -288,9 +290,9 @@ Page origins are authorized automatically. Add API, redirect, font, script and
 CDN origins with `proxy_allow`; grants cover whole origins, not individual paths.
 Pages must work without sign-in because NeoDSE does not retain website sessions.
 
-With several pages, `interval` sets the required default of 10 to 86400 seconds.
+With several pages, `interval` sets the required default of 5 to 86400 seconds.
 Optional `durations` must contain one integer per URL in order. Use zero to
-inherit the default or 10 to 86400 seconds for an override. A single page stays
+inherit the default or 5 to 86400 seconds for an override. A single page stays
 displayed continuously and takes neither timing field.
 `start_at` is the Unix time when rotation starts, and the waiting screen remains
 until then; omit it or use `0` to start immediately. Displays rotate by
@@ -300,21 +302,17 @@ the playlist views loaded. Offline displays receive saved changes when they
 reconnect. See [UI settings](CONFIGURATION.md#ui-appearance-settings) for the
 disconnect grace period.
 
-To link two displays and send a one-time copy to a third, replace the
-sample agent IDs in this request. All three use the same start time.
+Use `GET /api/v1/tenants/{tenantId}/groups` to list groups and their revisions.
+Create one with POST and a body like `{"name":"Lobby","members":[]}`. To edit,
+PUT the name and full member list to `/groups/{groupId}?revision=N` under the
+tenant. For transfers include `"from":{"agentId":"previousGroupId"}` with the
+actual IDs. Review membership again after a 409 response.
 
-```bash
-neodse_api --request POST -H 'Content-Type: application/json' \
-  --data '{"playlist":{"name":"Operations","links":["lobby","desk"],"content":{"mode":"playlist","urls":["https://signage.example/a","https://signage.example/b"],"interval":15,"durations":[0,45]}},"copies":["hall"]}' \
-  "https://127.0.0.1:9000/api/v1/tenants/${TENANT_ID}/playlists"
-```
-
-Use GET on the same endpoint for the library. To edit, send the playlist's
-`id`, current `revision` and complete `links` with the updated name and content.
-Omitted members keep their previous content independently. Omit `copies` unless
-you want to send another copy. An empty `links` array saves a named playlist
-without linked screens. On a 409 conflict, check the name and reload the
-library before editing. Delete with `DELETE /api/v1/tenants/{tenantId}/playlists/{playlistId}?revision=N`.
+Replace `agents/{agentId}` in the playlist and schedule examples with
+`groups/{groupId}` and append `?revision=N` to the full path, or use
+`agents/broadcast` without a revision. Read the corresponding `/state` for
+saved values and the `mixed_content` and `mixed_schedule` flags. Saving a
+playlist to an empty group returns 204 without a delivery event.
 
 <details>
 <summary>Reload pages, restore the waiting screen or revoke web access</summary>
@@ -428,7 +426,7 @@ neodse_api --request POST -H 'Content-Type: application/json' \
   "https://127.0.0.1:9000/api/v1/tenants/${TENANT_ID}/agents/${AGENT_ID}/border"
 ```
 
-Like a banner, the border lasts 1–300 seconds and expires automatically. A new request
+Under **Notifications**, send a border for 1–300 seconds. The default is five seconds. A new request
 replaces its color and restarts its timer. It surrounds the full viewport without
 resizing the page or intercepting input, stays visible across playlist changes,
 and follows the banner's waiting-screen setting: it is hidden unless
@@ -497,10 +495,13 @@ content, earlier unresolved publications for it become `expired` with reason
 `accepted` with reason `applied through event <id>`. A command that reaches a
 display after its expiry is reported as `expired` and is not executed.
 
-Content and schedules survive disconnections. Banners, CEC, sound, serial and host
+Content and schedules survive disconnections. The controller stores power times
+and sends the corresponding HDMI-CEC action when each transition is due.
+If the display is offline then, it misses that action and keeps its schedule for
+future transitions. Banners, CEC, sound, serial and host
 actions need an authenticated online agent and are never replayed after an outage.
-A single offline target returns `409 agent_offline`; broadcasts record a rejection
-for each offline target.
+A single offline target returns `409 agent_offline`. Group and Broadcast commands
+record a rejection for each offline target.
 
 ### Display diagnostics
 
@@ -683,7 +684,7 @@ aside together, preserving their ownership and permissions. For the default
 paths, these are `/var/lib/neodse/controller.db` and its sidecars. Run
 `neodse-server bootstrap --encrypt-database` on a fresh controller, unlock
 the new controller, and re-enroll every display. Bootstrap generates new secrets,
-an administrator token and both listener certificates. Redistribute trust to API
+an administrator setup code and both listener certificates. Redistribute trust to API
 clients and browsers and verify the new agent listener fingerprint during enrollment.
 
 ## Certificate renewal
@@ -708,7 +709,9 @@ For a CA-issued certificate, obtain the renewed chain and matching key from your
 ## Upgrades
 
 This build requires a [fresh bootstrap](DEPLOYMENT.md#bootstrap) to create
-the controller database and TOTP encryption key. The controller rejects
+the controller database with display groups and the TOTP encryption key.
+Use `server.api_listen` for management and `server.agent_listen` for displays.
+Remove `authentication.disable_token_login` from previous configurations. The controller rejects
 databases from earlier builds, including builds with local and LDAP sign-in.
 Back up the previous installation for rollback. Recreate tenants, accounts,
 role assignments and display settings, then re-enroll each display.

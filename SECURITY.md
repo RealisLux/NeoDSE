@@ -17,8 +17,8 @@ identity. Browser state is temporary, under `/run/neodse-ui`.
 | --- | --- |
 | Dashboard | Revocable in-memory sessions, secure HttpOnly cookies, CSRF headers and idle and absolute timeouts. Local passwords use salted Argon2id. [TOTP](docs/CONFIGURATION.md#two-step-verification-totp) supports optional or required enrollment for local and directory users. Direct API bearer credentials remain single-factor. Optional LDAP uses verified TLS, direct membership by default, opt-in nested AD groups and one-minute rechecks. |
 | Operator API | HTTPS, scoped bearer tokens, optional expiry, hashed token storage and redacted mutation/denial auditing at `verbose` or `debug` |
-| Controller administration | `controller_admin` manages global identities, credentials, tenants and tenant admin grants. It can assign itself explicit tenant roles. Protect this token as a privileged credential. Root can restore access with `neodse-server recover-admin`. |
-| Tenant administration | `tenant_admin` manages display enrollment, settings, sounds and other accounts’ functional roles in one tenant. Neither administrative role grants live screen access or operator commands. |
+| Controller administration | `controller_admin` manages global identities, credentials, tenants and tenant admin grants. It can assign itself explicit tenant roles. Protect controller administrator credentials and use separate service accounts for automation. Root can restore access with `neodse-server recover-admin`. |
+| Tenant administration | `tenant_admin` manages display enrollment, groups, settings, sounds and other accounts’ functional roles in one tenant. Neither administrative role grants live screen access or operator commands. |
 | Database at rest | Default SQLite stores public-key fingerprints, token digests, playlists and operational data. Optional AES-256-XTS encryption covers SQLite, WAL and journal. A passphrase-derived Argon2id key protects the database key with AES-256-GCM. Encrypted controllers require a local root unlock. |
 | Agent messages | Enrolled P-256 client key, TLS 1.3 channel-bound keys, session IDs, sequence and expiry checks. |
 | Network | An agent-only WSS listener accepts enrollment, control and session-bound proxy streams. The management API uses a separate private listener and the content proxy binds to loopback. |
@@ -74,13 +74,13 @@ necessary for maintenance commands, as described under
 
 - Rotate service-account tokens through the API. Dashboard logout revokes only the browser session.
 - Protect LDAP group administration as a source of controller privileges. When enabling [nested AD groups](docs/CONFIGURATION.md#active-directory-nested-groups-agdlp), review who can modify each group in the chain. Once the directory reflects a membership change, it may take a minute to reach an active session, plus the next stream check. Restart the controller to invalidate all dashboard sessions immediately.
-- A local password reset ends access until the user redeems a fresh setup code. Root recovery converts the named account to a token administrator and removes its previous credentials.
+- Local password resets revoke sessions and require a new password at the next sign-in. Share temporary passwords securely. They expire after 30 minutes. Existing two-step verification still applies.
 - Replace a compromised key through **Enroll display** in the original tenant. Verify the display and choose the existing ID before approving the new key.
 - Pairing codes expire in five minutes. Check the device in person or via a trusted installer. Hostnames, versions and suggested labels are self-reported. Limit access to the device listener and set `server.disable_pairing` when provisioning is complete. The controller caps pending requests at 256 and limits both requests and administrator attempts by source address and across the controller.
 - Rotate internal service PSKs during a maintenance window and restart both peers.
 - Rotate the local VNC TLS identity using the [display configuration procedure](docs/CONFIGURATION.md#weston-drm-and-vnc-outputs); protect its private key in backups.
 - The API and agent WSS bootstrap certificates have separate keys and are valid for three years. Renew the selected pair with `neodse-server renew-certificate --listener api` or `--listener agent` as described in [certificate renewal](docs/OPERATIONS.md#certificate-renewal), then redistribute trust. Prefer an organizational CA in production.
-- If every administrator token is lost or disabled, run `neodse-server recover-admin` on the controller; it issues a new token and invalidates the earlier tokens of that account.
+- If administrator access is lost, run `neodse-server recover-admin` on the controller. It restores a local administrator with a one-time setup code and revokes that account’s previous credentials and authenticator. Re-enable local sign-in if needed.
 - Change the database passphrase with `neodse-server change-passphrase`, as described in [unlocking the controller](docs/OPERATIONS.md#unlocking-the-controller). The database key stays the same, so an older keyslot backup still opens with its old passphrase.
 
 ## Operations

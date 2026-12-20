@@ -7,6 +7,7 @@ package server
 
 import (
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"net/http"
 	"os"
@@ -89,6 +90,30 @@ func TestManagedDisplaySettings(t *testing.T) {
 	request(admin, "DELETE", path, "", 409, nil)
 	request(admin, "PUT", display, update(a, `{}`), 200, nil)
 	request(admin, "DELETE", path, "", 204, nil)
+}
+
+func TestUploadTenSecondStereoWAV(t *testing.T) {
+	s := testServerWithAgents(t, Config{}, "one")
+	admin, request := tenantAPI(t, s)
+	const size = 44100 * 4 * 10
+	wav := make([]byte, 44+size)
+	copy(wav, "RIFF")
+	copy(wav[8:], "WAVEfmt ")
+	copy(wav[36:], "data")
+	u := binary.LittleEndian
+	u.PutUint32(wav[4:], size+36)
+	u.PutUint32(wav[16:], 16)
+	u.PutUint16(wav[20:], 1)
+	u.PutUint16(wav[22:], 2)
+	u.PutUint32(wav[24:], 44100)
+	u.PutUint32(wav[28:], 44100*4)
+	u.PutUint16(wav[32:], 4)
+	u.PutUint16(wav[34:], 16)
+	u.PutUint32(wav[40:], size)
+	body := `{"name":"Stereo","wav":"` + base64.StdEncoding.EncodeToString(wav) + `"}`
+	var item store.Sound
+	request(admin, "POST", testBase+"/sounds", body, 201, &item)
+	request(admin, "GET", testBase+"/sounds/"+item.ID, "", 200, nil)
 }
 
 func TestSoundAccessRequiresAssignedLiveDevice(t *testing.T) {

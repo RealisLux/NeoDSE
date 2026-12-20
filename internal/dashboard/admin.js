@@ -45,10 +45,13 @@ function revealSecret(root, token, setup, done) {
   const field = element("input", "", "field");
   field.readOnly = true;
   field.value = token;
-  field.setAttribute("aria-label", setup ? "One-time setup code" : "New bearer token");
-  dialog.append(element("h2", setup ? "Local password setup" : "Save this token now"),
-    element("p", setup ? "Send this code securely to the user. Choose Set up a local password within 30 minutes." : "This is the only time the token will be shown."), field,
-    button("Done", () => dialog.close()));
+  field.setAttribute("aria-label", setup ? "Temporary password" : "New bearer token");
+  dialog.append(element("h2", setup ? "Temporary password" : "Save this token now"),
+    element("p", setup ? "Share this temporary password securely. Sign in within 30 minutes to choose a permanent password." : "This is the only time the token will be shown."), field,
+    button("Copy", async () => {
+      try { await navigator.clipboard.writeText(field.value); }
+      catch { field.focus(); field.select(); }
+    }), button("Done", () => dialog.close()));
   dialog.addEventListener("close", () => {
     field.value = "";
     dialog.remove();
@@ -60,7 +63,7 @@ function revealSecret(root, token, setup, done) {
 }
 
 export async function showAdministration(root, view, tenant, accountID, controllerAdmin, api, signal, reload, notify, refreshFleet) {
-  const localEnabled = Boolean(document.querySelector('#provider option[value="setup"]'));
+  const localEnabled = Boolean(document.querySelector('#provider option[value="local"]'));
   const accounts = "/api/v1/service-accounts";
   const tenants = "/api/v1/tenants";
   const members = tenant && `${tenants}/${tenant.id}/members`;
@@ -78,8 +81,8 @@ export async function showAdministration(root, view, tenant, accountID, controll
       const response = await api(path, { method, signal, body: JSON.stringify(data) });
       const result = response.status === 204 ? {} : await response.json();
       signal.throwIfAborted();
-      if (result.token || result.setup_code) {
-        revealSecret(root, result.token || result.setup_code, Boolean(result.setup_code), () => {
+      if (result.token || result.temporary_password) {
+        revealSecret(root, result.token || result.temporary_password, Boolean(result.temporary_password), () => {
           if (!signal.aborted) reload();
         });
       } else {
@@ -118,7 +121,7 @@ export async function showAdministration(root, view, tenant, accountID, controll
       const code = codeField.value.trim();
       try {
         const pending = await post("preview", { code });
-        const displays = await read(`${base}/inventory`);
+        const [displays, groups] = await Promise.all([read(base + "/inventory"), read(base + "/groups")]);
         signal.throwIfAborted();
         const review = element("form", "", "admin-editor");
         review.append(element("strong", `${pending.hostname} · ${pending.version}`),
@@ -132,9 +135,16 @@ export async function showAdministration(root, view, tenant, accountID, controll
         }
         label.append(target);
         review.append(label);
+        const groupLabel = element("label", "Display group", "form-label");
+        const group = element("select", "", "field");
+        group.add(new Option("Ungrouped", ""));
+        for (const g of groups) group.add(new Option(g.name, g.id));
+        groupLabel.append(group);
+        review.append(groupLabel);
         const name = input(review, "Friendly name (optional)", pending.friendly_name);
         name.maxLength = 32;
         target.addEventListener("change", () => {
+          groupLabel.hidden = Boolean(target.value);
           name.value = displays.find((item) => item.agent_id === target.value)?.friendly_name || pending.friendly_name || "";
         });
         review.append(element("button", "Approve enrollment", "button"), button("Use another code", enrollment));
@@ -146,6 +156,8 @@ export async function showAdministration(root, view, tenant, accountID, controll
           panel.inert = true;
           try {
             const result = await post("approve", {
+              ...(!target.value && group.value ? { group_id: group.value,
+                group_revision: groups.find((g) => g.id === group.value).revision } : {}),
               code, request_id: pending.request_id, friendly_name: name.value.trim(), replace_agent_id: target.value,
             });
             signal.throwIfAborted();
@@ -169,6 +181,18 @@ export async function showAdministration(root, view, tenant, accountID, controll
 
   const tenantAdmin = tenant?.roles.includes("tenant_admin");
 
+  function roleFields(form, names, roles, self) {
+    const fields = names.map((role) => {
+      const field = input(form, role.replaceAll("_", " "), roles.includes(role), true);
+      field.disabled = role === "tenant_admin" ? !controllerAdmin : !(self ? controllerAdmin : tenantAdmin);
+      return field;
+    });
+    return {
+      read: () => names.filter((_, i) => fields[i].checked),
+      disabled: fields.every((field) => field.disabled),
+    };
+  }
+
   function permissions(account, roles) {
     const self = account.id === accountID;
     const row = element("form", "", "admin-row permissions-row");
@@ -176,18 +200,14 @@ export async function showAdministration(root, view, tenant, accountID, controll
     const label = element("div");
     label.append(element("strong", account.name + (self ? " (you)" : "")), element("p", account.id));
     row.append(label);
-    const fields = roleNames.map((role) => {
-      const field = input(row, role.replaceAll("_", " "), roles.includes(role), true);
-      field.disabled = role === "tenant_admin" ? !controllerAdmin : !(self ? controllerAdmin : tenantAdmin);
-      return field;
-    });
+    const fields = roleFields(row, roleNames, roles, self);
     const apply = element("button", "Save", "button primary");
-    apply.disabled = fields.every((field) => field.disabled);
+    apply.disabled = fields.disabled;
     row.append(apply);
     row.addEventListener("submit", (event) => {
       event.preventDefault();
       if (apply.disabled) return;
-      const granted = roleNames.filter((_, i) => fields[i].checked);
+      const granted = fields.read();
       const path = members + "/" + account.id;
       if (granted.length) save(path, "PUT", { roles: granted });
       else if (confirm("Revoke " + account.name + "’s access to " + tenant.name + "?"))
@@ -198,19 +218,23 @@ export async function showAdministration(root, view, tenant, accountID, controll
 
   function addMember(grants) {
     const form = element("form", "", "admin-editor");
-    const id = input(form, "Existing account ID", "");
+    const dialog = element("dialog", "", "admin-secret");
+    form.append(element("h2", "Add member"), element("p", "Ask the controller administrator for the ID of a local user or API service account. Directory access follows group mappings."));
+    const id = input(form, "Account ID", "");
     id.required = true;
     id.pattern = "[0-9a-f]{32}";
-    const fields = operatorRoles.map((role) => input(form, role.replaceAll("_", " "), false, true));
+    const fields = roleFields(form, operatorRoles, [], false);
     form.append(element("button", "Add member", "button primary"));
     form.onsubmit = (event) => {
       event.preventDefault();
-      const selected = operatorRoles.filter((_, i) => fields[i].checked);
+      const selected = fields.read();
       if (!selected.length) return notify("Select at least one functional role.", true);
       if (grants.has(id.value) || id.value === accountID) return notify("This account is already listed.", true);
       save(members + "/" + id.value, "PUT", { roles: selected });
     };
-    panel.append(form);
+    form.append(button("Cancel", () => dialog.close()));
+    dialog.append(form);
+    panel.append(button("Add member", () => dialog.showModal()), dialog);
   }
 
   const editingAccounts = view === "accounts";
@@ -228,7 +252,14 @@ export async function showAdministration(root, view, tenant, accountID, controll
     description.maxLength = 1024;
     let administrator, disabled, expires, local;
     if (editingAccounts) {
-      if (!record.id && localEnabled) local = input(form, "Local user (issue password setup code)", true, true);
+      if (!record.id) {
+        local = element("select", "", "field");
+        if (localEnabled) local.add(new Option("Local user", "local"));
+        local.add(new Option("API service account", "api"));
+        const label = element("label", "Account type", "form-label");
+        label.append(local);
+        form.append(label);
+      }
       expires = input(form, "Expiry (optional, RFC 3339)", record.expires_at);
       expires.placeholder = "2030-01-01T00:00:00Z";
       administrator = input(form, "Controller admin", record.global_roles?.includes("controller_admin"), true);
@@ -245,7 +276,7 @@ export async function showAdministration(root, view, tenant, accountID, controll
         if (administrator.checked && !record.global_roles?.includes("controller_admin") &&
             !confirm("Grant controller administration? Existing tenant roles will be preserved.")) return;
         data.global_roles = administrator.checked ? ["controller_admin"] : [];
-        if (local) data.local = local.checked;
+        if (local) data.local = local.value === "local";
         data.disabled = disabled.checked;
         data.expires_at = expires.value.trim() || null;
       }
@@ -260,14 +291,14 @@ export async function showAdministration(root, view, tenant, accountID, controll
     const row = element("div", "", "admin-row");
     const info = element("div");
     const status = editingAccounts
-      ? (record.local ? "Local user" : "API token") + (record.global_roles?.includes("controller_admin") ? " · Controller admin" : "") + (record.disabled ? " · Disabled" : "")
+      ? (record.local ? "Local user" : "API service account") + (record.global_roles?.includes("controller_admin") ? " · Controller admin" : "") + (record.disabled ? " · Disabled" : "")
       : `${record.agent_count} displays`;
     info.append(element("strong", record.name), element("p", status), element("code", record.id));
     if (record.description) info.append(element("p", record.description));
     row.append(info, button("Edit", () => editor(record)));
     if (editingAccounts) {
       if (record.local && localEnabled) row.append(button("Reset password", () => {
-        if (confirm(`End all sessions for ${record.name} and issue a new setup code?`)) save(`${path}/reset-password`, "POST");
+        if (confirm(`End all sessions for ${record.name} and issue a temporary password?`)) save(`${path}/reset-password`, "POST");
       }));
       else if (!record.local) row.append(button("Rotate token", () => {
         if (confirm(`Invalidate the current token for ${record.name}?`)) save(`${path}/rotate-token`, "POST");
@@ -291,6 +322,48 @@ export async function showAdministration(root, view, tenant, accountID, controll
       return;
     }
     if (view === "enrollment") return enrollment();
+    if (view === "groups") {
+      const base = tenants + "/" + tenant.id;
+      const [groups, displays] = await Promise.all([read(base + "/groups"), read(base + "/inventory")]);
+      signal.throwIfAborted();
+      const owners = new Map(groups.flatMap((g) => g.members.map((id) => [id, g])));
+      const path = (g) => base + "/groups" + (g.id ? "/" + g.id + "?revision=" + g.revision : "");
+      function editGroup(g = {members: []}) {
+        const form = element("form", "", "admin-editor");
+        form.append(element("h2", g.id ? "Edit display group" : "Create display group"));
+        const name = input(form, "Group name", g.name);
+        name.required = true;
+        name.maxLength = 128;
+        form.append(element("p", "New members receive the saved playlist and weekly schedule. Removed members keep their current settings."));
+        const fields = displays.map((d) => {
+          const owner = owners.get(d.agent_id);
+          const label = [d.friendly_name, d.hostname, d.agent_id, owner?.name].filter(Boolean).join(" · ");
+          return [d.agent_id, input(form, label, g.members.includes(d.agent_id), true)];
+        });
+        form.append(element("button", "Save group", "button primary"), button("Cancel", reload));
+        form.onsubmit = (event) => {
+          event.preventDefault();
+          const members = fields.filter(([, field]) => field.checked).map(([id]) => id);
+          const from = Object.fromEntries(members.filter((id) => owners.has(id) && !g.members.includes(id))
+            .map((id) => [id, owners.get(id).id]));
+          if (Object.keys(from).length && !confirm("Move " + Object.keys(from).length + " displays from their current groups?")) return;
+          save(path(g), g.id ? "PUT" : "POST", { name: name.value.trim(), members, from });
+        };
+        panel.replaceChildren(form);
+        name.focus();
+      }
+      panel.append(button("Create group", () => editGroup()));
+      for (const g of groups) {
+        const row = element("div", "", "admin-row");
+        const info = element("div");
+        info.append(element("strong", g.name), element("p", g.members.length + " displays"));
+        row.append(info, button("Edit members", () => editGroup(g)), button("Delete", () => {
+          if (confirm("Delete " + g.name + "? Displays keep their current settings.")) save(path(g), "DELETE");
+        }));
+        panel.append(row);
+      }
+      return;
+    }
     if (view === "permissions") {
       if (!tenant) {
         panel.append(element("p", "Choose a tenant in the navigation menu to assign permissions."));

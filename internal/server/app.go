@@ -148,12 +148,12 @@ func (s *Server) serveHTTPS(ctx context.Context, configPath string) error {
 	s.workers.Go(func() {
 		reportCertificateExpiry(requestContext, "agent", agentTLS.Certificates[0].Leaf.NotAfter, time.Now, log.Printf)
 	})
-	listenAddresses, err := serverListenAddresses(s.config.Server.Listen)
+	listenAddresses, err := serverListenAddresses(s.config.Server.APIListen)
 	if err != nil {
 		return fmt.Errorf("API listener setup: %w", err)
 	}
 	server := &http.Server{
-		Addr: s.config.Server.Listen, Handler: s.ownHTTP(s.controllerHandler()), ErrorLog: newHTTPServerErrorLogger(),
+		Addr: s.config.Server.APIListen, Handler: s.ownHTTP(s.controllerHandler()), ErrorLog: newHTTPServerErrorLogger(),
 		BaseContext: func(net.Listener) context.Context { return requestContext },
 		ReadTimeout: 15 * time.Second, ReadHeaderTimeout: 10 * time.Second, WriteTimeout: 30 * time.Second,
 		IdleTimeout: 60 * time.Second, MaxHeaderBytes: 1 << 20,

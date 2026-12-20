@@ -47,7 +47,7 @@ type Authentication struct {
 	ControllerAdmin bool
 }
 
-// CreateAccount atomically creates an account and returns its token exactly once.
+// CreateAccount atomically creates an account and returns its initial credential once.
 func (store *Store) CreateAccount(ctx context.Context, input AccountInput, requireEmpty bool, now time.Time) (Account, string, error) {
 	identifier := identity.RandomHex(16)
 	tx, err := store.db.BeginTx(ctx, nil)
@@ -81,7 +81,7 @@ func (store *Store) CreateAccount(ctx context.Context, input AccountInput, requi
 		return Account{}, "", mapSQLError(err)
 	}
 	// Resolve the response before committing. A failed projection must not leave
-	// a bootstrap account whose one-time token can no longer be retrieved.
+	// a bootstrap account whose setup code can no longer be retrieved.
 	account, err := scanAccount(tx.QueryRowContext(ctx, accountByID, identifier))
 	if err != nil {
 		return Account{}, "", err
@@ -124,35 +124,35 @@ func (store *Store) RotateAccountToken(ctx context.Context, id string, now time.
 	return token, nil
 }
 
-// RestoreAdministrator creates the named account, or restores it, as an
-// enabled, non-expiring administrator for the controller and returns its new token
-// exactly once. Host-local recovery uses it when every administrator token has
-// been lost, disabled or has expired.
+// RestoreAdministrator replaces all credentials, including MFA, from the host console.
 func (store *Store) RestoreAdministrator(ctx context.Context, name string, now time.Time) (Account, string, error) {
 	identifier := identity.RandomHex(16)
-	tokenID, token, digest := newAccountToken()
+	code, digest, until := newSetupCode(now)
 	tx, err := store.db.BeginTx(ctx, nil)
 	if err != nil {
 		return Account{}, "", mapSQLError(err)
 	}
 	defer tx.Rollback()
 	stamp := storeTimestamp(now)
-	err = tx.QueryRowContext(ctx, `INSERT INTO service_accounts(id,name,description,controller_admin,token_id,token_hash,created_at,updated_at)
-		VALUES(?,?, 'Restored on the controller host',1,?,?,?,?)
-		ON CONFLICT(name) DO UPDATE SET controller_admin=1,token_id=excluded.token_id,token_hash=excluded.token_hash,
-			local=0,local_version=NULL,password_hash=NULL,setup_hash=NULL,setup_until=NULL,expires_at=NULL,disabled=0,updated_at=excluded.updated_at
-		RETURNING id`, identifier, name, tokenID, digest[:], stamp, stamp).Scan(&identifier)
+	err = tx.QueryRowContext(ctx, `INSERT INTO service_accounts(id,name,description,controller_admin,local,local_version,setup_hash,setup_until,created_at,updated_at)
+ VALUES(?,?, 'Restored on the controller host',1,1,?,?,?,?,?)
+ ON CONFLICT(name) DO UPDATE SET controller_admin=1,token_id=NULL,token_hash=NULL,
+ local=1,local_version=excluded.local_version,password_hash=NULL,setup_hash=excluded.setup_hash,setup_until=excluded.setup_until,expires_at=NULL,disabled=0,updated_at=excluded.updated_at
+ RETURNING id`, identifier, name, identity.RandomHex(16), digest[:], until, stamp, stamp).Scan(&identifier)
 	if err != nil {
 		return Account{}, "", mapSQLError(err)
+	}
+	if _, err = tx.ExecContext(ctx, "DELETE FROM totp WHERE account_id=?", identifier); err != nil {
+		return Account{}, "", err
 	}
 	account, err := scanAccount(tx.QueryRowContext(ctx, accountByID, identifier))
 	if err != nil {
 		return Account{}, "", err
 	}
-	if err := tx.Commit(); err != nil {
+	if err = tx.Commit(); err != nil {
 		return Account{}, "", mapSQLError(err)
 	}
-	return account, token, nil
+	return account, code, nil
 }
 
 // DeleteAccount removes an account and its tenant assignments.

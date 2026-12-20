@@ -119,3 +119,10 @@ func TestDiagnosticMessage(t *testing.T) {
 		t.Fatalf("unsafe message: %q", msg)
 	}
 }
+func TestCommandFailureDiagnostics(t *testing.T) {
+	msg := "! Command failed event_id=evt-" + strings.Repeat("b", 32) + " command=sound error=sound info: exit status 1 password=private"
+	got := DiagnosticMessage(DiagnosticMessage(msg))
+	if !strings.Contains(got, "command=sound error=sound info: exit status 1") || strings.Contains(got, "private") {
+		t.Fatal(got)
+	}
+}

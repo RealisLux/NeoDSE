@@ -46,8 +46,8 @@ func TestBootstrapListenerDefaults(t *testing.T) {
 	if key := plan.serverConfig.Authentication.TOTPKey; !validHexBytes(key, 32) || key == server.ProxyInternalPSK || plan.serverConfig.Authentication.RequireTOTP {
 		t.Fatal("bootstrap should provision an independent key for optional TOTP")
 	}
-	if server.AgentListen != "0.0.0.0:8443" || server.Listen != "127.0.0.1:9000" {
-		t.Errorf("agent listener = %q, management listener = %q", server.AgentListen, server.Listen)
+	if server.AgentListen != "0.0.0.0:8443" || server.APIListen != "127.0.0.1:9000" {
+		t.Errorf("agent listener = %q, management listener = %q", server.AgentListen, server.APIListen)
 	}
 	if proxy.Listen != "127.0.0.1:3128" || proxy.BackendURL != "https://127.0.0.1:9000" {
 		t.Errorf("proxy listener = %q, backend = %q", proxy.Listen, proxy.BackendURL)

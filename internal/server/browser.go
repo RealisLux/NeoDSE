@@ -108,9 +108,10 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	}
 	var input struct {
 		auth.Credentials
-		Action    string `json:"totp_action"`
-		Challenge string `json:"challenge"`
-		Code      string `json:"code"`
+		NewPassword string `json:"new_password"`
+		Action      string `json:"totp_action"`
+		Challenge   string `json:"challenge"`
+		Code        string `json:"code"`
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
 	if !decodeJSONBody(w, r, &input) {
@@ -121,6 +122,14 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		defer func() { <-s.loginSlots }()
 	default:
 		writeAPIError(w, 429, "login busy")
+		return
+	}
+	if input.NewPassword != "" {
+		if input.Credentials != (auth.Credentials{}) || input.Code != "" || input.Action != "" || !validHexBytes(input.Challenge, 32) || utf8.RuneCountInString(input.NewPassword) < 15 || len(input.NewPassword) > 1024 || strings.ContainsRune(input.NewPassword, 0) {
+			writeAPIError(w, 400, "choose a new password of at least 15 characters")
+			return
+		}
+		s.completePassword(w, r, input.Challenge, input.NewPassword)
 		return
 	}
 	if input.Challenge != "" || input.Code != "" {
@@ -139,26 +148,37 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 	}
-	if provider == nil || (s.config.Authentication.RequireTOTP && provider.Method().Form == "token") {
+	if provider == nil || provider.Method().Form != "password" {
 		writeAPIError(w, 401, "sign-in method unavailable")
 		return
 	}
-	form := provider.Method().Form
+
 	validAction := input.Action == "enroll" || (input.Action == "disable" && !s.config.Authentication.RequireTOTP)
-	if input.Action != "" && (form == "token" || !validAction) {
+	if input.Action != "" && !validAction {
 		writeAPIError(w, 400, "invalid authenticator action")
 		return
 	}
-	if (form != "token" && input.Username == "") || len(input.Username) > 128 || input.Password == "" || len(input.Password) > 1024 || strings.ContainsAny(input.Username, "\r\n\x00") || strings.ContainsRune(input.Password, 0) || (input.Setup != "") != (form == "setup") {
+	if input.Username == "" || len(input.Username) > 128 || input.Password == "" || len(input.Password) > 1024 || strings.ContainsAny(input.Username, "\r\n\x00") || strings.ContainsRune(input.Password, 0) {
 		writeAPIError(w, 400, "invalid login fields")
-		return
-	}
-	if form == "setup" && utf8.RuneCountInString(input.Password) < 15 {
-		writeAPIError(w, 400, "account setup requires a password of at least 15 characters")
 		return
 	}
 	now := s.now()
 	session, err := provider.Login(r.Context(), input.Credentials, now)
+	if input.Provider == "local" && errors.Is(err, store.ErrNotFound) {
+		digest := sha256.Sum256([]byte(input.Password))
+		version, e := s.store.PendingLocal(r.Context(), input.Username, digest, now)
+		if e == nil {
+			challenge := identity.RandomHex(32)
+			p := &pendingLogin{username: input.Username, provider: "local", action: input.Action, expires: now.Add(5 * time.Minute), setupVersion: version, setupDigest: digest}
+			if !s.keepChallenge(sha256.Sum256([]byte(challenge)), p) {
+				writeAPIError(w, 503, "sign in again")
+				return
+			}
+			writeJSON(w, 202, map[string]any{"challenge": challenge, "password_change_required": true})
+			return
+		}
+		err = e
+	}
 	var user auth.Identity
 	if err == nil {
 		user, err = session(r.Context(), now)
@@ -172,14 +192,46 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, 401, "invalid credentials or no access")
 		return
 	}
-	if form == "token" {
-		s.issueBrowserSession(w, r, session, user.AccountID, input.Provider, "")
-		return
-	}
 	s.startTOTP(w, r, &pendingLogin{
 		authority: session, id: user.AccountID, provider: input.Provider,
 		username: input.Username, action: input.Action, expires: s.now().Add(5 * time.Minute),
 	})
+}
+
+func (s *Server) completePassword(w http.ResponseWriter, r *http.Request, challenge, password string) {
+	key := sha256.Sum256([]byte(challenge))
+	s.browserMu.Lock()
+	p := s.pendingLogins[key]
+	delete(s.pendingLogins, key)
+	s.browserMu.Unlock()
+	now := s.now()
+	if p == nil || p.setupVersion == "" || !now.Before(p.expires) {
+		writeAPIError(w, 401, "password challenge expired, sign in again")
+		return
+	}
+	err := s.store.FinishLocal(r.Context(), p.setupVersion, password, p.setupDigest, now)
+	if err != nil {
+		if errors.Is(err, store.ErrInvalidState) {
+			writeAPIError(w, 400, "choose a different password and sign in again")
+			return
+		}
+		if errors.Is(err, store.ErrNotFound) {
+			writeAPIError(w, 401, "temporary password expired or replaced")
+			return
+		}
+		writeAPIError(w, 503, "password change unavailable")
+		return
+	}
+	p.authority = (auth.Local{Store: s.store}).Session(p.setupVersion)
+	p.setupVersion, p.setupDigest = "", [32]byte{}
+	user, err := p.authority(r.Context(), now)
+	if err != nil {
+		writeAPIError(w, 401, "sign in again")
+		return
+	}
+	p.id = user.AccountID
+	p.expires = now.Add(5 * time.Minute)
+	s.startTOTP(w, r, p)
 }
 
 func (s *Server) issueBrowserSession(w http.ResponseWriter, r *http.Request, session auth.Session, id, provider, recovery string) {

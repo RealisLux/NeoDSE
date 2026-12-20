@@ -20,14 +20,13 @@ import (
 type Method struct {
 	ID    string `json:"id"`
 	Label string `json:"label"`
-	Form  string `json:"form"` // password, setup or token
+	Form  string `json:"form"`
 }
 
 type Credentials struct {
 	Provider string `json:"provider"`
 	Username string `json:"username"`
 	Password string `json:"password"`
-	Setup    string `json:"setup_code"`
 }
 
 // Identity is an immutable snapshot. Nil Grants uses persisted memberships.
@@ -60,19 +59,13 @@ func Providers(cfg config.Authentication, db *store.Store, validRole func(string
 	if directory != nil {
 		providers = append(providers, directory)
 	}
-	if !cfg.DisableLocal {
-		providers = append(providers, Local{Store: db, Setup: true})
-	}
-	if !cfg.DisableTokenLogin && !cfg.RequireTOTP {
-		providers = append(providers, Token{Store: db})
-	}
 	if len(providers) == 0 {
 		return nil, errors.New("at least one dashboard sign-in method is required")
 	}
 	seen := map[string]bool{}
 	for _, provider := range providers {
 		method := provider.Method()
-		if method.ID == "" || seen[method.ID] || method.Label == "" || (method.Form != "password" && method.Form != "token" && method.Form != "setup") {
+		if method.ID == "" || seen[method.ID] || method.Label == "" || method.Form != "password" {
 			return nil, errors.New("invalid or duplicate sign-in method")
 		}
 		seen[method.ID] = true

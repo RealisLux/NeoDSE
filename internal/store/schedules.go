@@ -7,6 +7,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"time"
 
@@ -43,11 +44,19 @@ func (store *Store) EnabledSchedules(ctx context.Context) ([]Schedule, error) {
 
 // UpsertSchedule creates or replaces the schedule identified by its agent ID.
 func (store *Store) UpsertSchedule(ctx context.Context, schedule Schedule) error {
+	return upsertSchedule(ctx, store.db, schedule)
+}
+
+type scheduleWriter interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}
+
+func upsertSchedule(ctx context.Context, db scheduleWriter, schedule Schedule) error {
 	days, err := json.Marshal(schedule.Days)
 	if err != nil {
 		return err
 	}
-	result, err := store.db.ExecContext(ctx, `INSERT INTO schedules(tenant_id,id,agent_id,days,power_on,power_off,enabled,reminder_enabled) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(agent_id) DO UPDATE SET days=excluded.days,power_on=excluded.power_on,power_off=excluded.power_off,enabled=excluded.enabled,reminder_enabled=excluded.reminder_enabled WHERE tenant_id=excluded.tenant_id`,
+	result, err := db.ExecContext(ctx, `INSERT INTO schedules(tenant_id,id,agent_id,days,power_on,power_off,enabled,reminder_enabled) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(agent_id) DO UPDATE SET days=excluded.days,power_on=excluded.power_on,power_off=excluded.power_off,enabled=excluded.enabled,reminder_enabled=excluded.reminder_enabled WHERE tenant_id=excluded.tenant_id`,
 		schedule.TenantID, schedule.AgentID, schedule.AgentID, string(days), schedule.PowerOn, schedule.PowerOff, schedule.Enabled, schedule.ReminderEnabled)
 	return requireChanged(result, err)
 }

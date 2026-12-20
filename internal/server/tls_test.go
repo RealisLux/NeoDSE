@@ -290,7 +290,7 @@ func TestCertificateExpiryWarning(t *testing.T) {
 	reportCertificateExpiry(ctx, "agent", now.Add(-time.Hour), func() time.Time { return now }, func(format string, values ...any) {
 		reports = append(reports, fmt.Sprintf(format, values...))
 	})
-	if len(reports) != 2 || !strings.Contains(reports[0], "valid until 2029-09-01") || !strings.Contains(reports[1], "renew-certificate --listener agent") {
+	if len(reports) != 2 || !strings.Contains(reports[0], "| Agent certificate valid until 2029-09-01") || !strings.Contains(reports[1], "renew-certificate --listener agent") {
 		t.Fatalf("startup certificate reports = %q", reports)
 	}
 }

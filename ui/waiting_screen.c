@@ -37,7 +37,7 @@ static const struct
     const char* color;
 } scenes[] = {
     [SCENE_PAIRING_REQUIRED] = { "Enrollment required",
-        "Set the controller address in /etc/neodse/agent.yaml and start the agent.",
+        "Set the controller address and start the agent.",
         STATUS_COLOR_INFO },
     [SCENE_PAIRING_CHECK] = { "Checking enrollment",
         "Waiting for the controller to confirm this display.", STATUS_COLOR_INFO },

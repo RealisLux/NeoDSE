@@ -31,12 +31,13 @@ func (s *Server) registerAPIRoutes(mux *http.ServeMux) {
 	s.registerAPIPath(mux, "/api/v1/tenants/{tenantId}/inventory", map[string]apiRoute{
 		http.MethodGet: {capability: capTenant, handler: s.displayInventory},
 	})
-	s.registerAPIPath(mux, "/api/v1/tenants/{tenantId}/playlists", map[string]apiRoute{
-		http.MethodGet:  {capability: capContent, handler: s.listPlaylists},
-		http.MethodPost: {capability: capContent, handler: s.publishPlaylist},
+	s.registerAPIPath(mux, "/api/v1/tenants/{tenantId}/groups", map[string]apiRoute{
+		http.MethodGet:  {capability: capGroups, handler: s.listGroups},
+		http.MethodPost: {capability: capTenant, handler: s.writeGroup},
 	})
-	s.registerAPIPath(mux, "/api/v1/tenants/{tenantId}/playlists/{playlistId}", map[string]apiRoute{
-		http.MethodDelete: {capability: capContent, handler: s.deletePlaylist},
+	s.registerAPIPath(mux, "/api/v1/tenants/{tenantId}/groups/{groupId}", map[string]apiRoute{
+		http.MethodPut:    {capability: capTenant, handler: s.writeGroup},
+		http.MethodDelete: {capability: capTenant, handler: s.writeGroup},
 	})
 	agentMux := http.NewServeMux()
 	broadcastMux := http.NewServeMux()
@@ -79,6 +80,21 @@ func (s *Server) registerAPIRoutes(mux *http.ServeMux) {
 	})
 	s.registerActionRoutes(agentMux, "/api/v1/tenants/{tenantId}/agents/{agentId}", false)
 	s.registerActionRoutes(broadcastMux, "/api/v1/tenants/{tenantId}/agents/broadcast", true)
+	s.registerActionRoutes(mux, "/api/v1/tenants/{tenantId}/groups/{groupId}", true)
+	s.registerAPIPath(mux, "/api/v1/tenants/{tenantId}/groups/{groupId}/state", map[string]apiRoute{
+		http.MethodGet: {capability: capView, handler: s.scopeState},
+	})
+	s.registerAPIPath(mux, "/api/v1/tenants/{tenantId}/groups/{groupId}/schedules", map[string]apiRoute{
+		http.MethodPost:   {capability: capSchedules, handler: s.createScheduleRoute},
+		http.MethodDelete: {capability: capSchedules, handler: s.deleteScheduleRoute},
+	})
+	s.registerAPIPath(broadcastMux, "/api/v1/tenants/{tenantId}/agents/broadcast/state", map[string]apiRoute{
+		http.MethodGet: {capability: capView, handler: s.scopeState},
+	})
+	s.registerAPIPath(broadcastMux, "/api/v1/tenants/{tenantId}/agents/broadcast/schedules", map[string]apiRoute{
+		http.MethodPost:   {capability: capSchedules, handler: s.createScheduleRoute},
+		http.MethodDelete: {capability: capSchedules, handler: s.deleteScheduleRoute},
+	})
 	s.registerScheduleRoutes(agentMux)
 	s.registerAPIPath(mux, "/api/v1/tenants/{tenantId}/events/{eventId}", map[string]apiRoute{
 		http.MethodGet: {capability: capView, handler: s.eventStateHandler},
@@ -111,7 +127,7 @@ func (s *Server) registerAPIRoutes(mux *http.ServeMux) {
 	})
 }
 
-// registerActionRoutes gives single-agent and broadcast operations the same
+// registerActionRoutes gives individual, group and broadcast operations the same
 // methods, capability requirements, and payload handling.
 func (s *Server) registerActionRoutes(mux *http.ServeMux, prefix string, broadcast bool) {
 	action := func(path string, capability capability, handler func(http.ResponseWriter, *http.Request, string), methods ...string) {
@@ -195,6 +211,16 @@ func (s *Server) registerAPIPath(mux *http.ServeMux, pattern string, methods map
 		}
 		if !requireCapability(w, r, route.capability) {
 			return
+		}
+		if id := r.PathValue("groupId"); id != "" {
+			if !validHexBytes(id, 16) {
+				writeAPIError(w, 404, "group not found")
+				return
+			}
+			if requestScope(r).Revision <= 0 {
+				writeAPIError(w, 400, "group revision required")
+				return
+			}
 		}
 		if id := r.PathValue("accountId"); id != "" && !validHexBytes(id, 16) {
 			writeAPIError(w, http.StatusNotFound, "service account not found")

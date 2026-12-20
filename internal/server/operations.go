@@ -142,6 +142,9 @@ func (s *Server) logAPIOutcome(r *http.Request, actorID string, status int, extr
 		tenant = ""
 	}
 	attributes := []any{"tenant_id", tenant, "actor_id", actorID, "operation", r.Method, "target", r.Pattern, "agent_id", agentID, "result", result, "source_address", host, "request_id", requestID, "status", status}
+	if id := r.PathValue("groupId"); validHexBytes(id, 16) {
+		attributes = append(attributes, "group_id", id)
+	}
 	slog.Info("API audit", append(attributes, extra...)...)
 }
 

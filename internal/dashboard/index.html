@@ -41,7 +41,7 @@
         <button data-view="playlists" data-purpose="publish and synchronize playlists">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h17M3 11h9M3 17h6m6-6 7 5-7 5Z"/></svg>Playlists
         </button>
-        <button data-view="notifications" data-purpose="send banners and sound alerts">
+        <button data-view="notifications" data-purpose="send banners, borders and sounds">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 9a6 6 0 0 0-12 0c0 6-3 6-3 8h18c0-2-3-2-3-8ZM10 20q2 3 4 0"/></svg>Notifications
         </button>
         <button data-view="power" data-purpose="control screen power and schedules">
@@ -56,6 +56,7 @@
           <button data-view="accounts" data-purpose="manage global accounts">Accounts</button>
           <h2 id="tenant-title">Tenant administration</h2>
           <button data-view="permissions" data-purpose="assign tenant roles">Permissions</button>
+          <button data-view="groups" data-purpose="manage display groups">Display groups</button>
           <button data-view="inventory" data-purpose="manage enrolled displays">Display inventory</button>
           <button data-view="enrollment" data-purpose="pair a display in the selected tenant">Enroll display</button>
           <button data-view="settings" data-purpose="configure tenant defaults and individual displays">Display settings</button>
@@ -110,20 +111,18 @@
             <img src="/dashboard/fleet.svg" alt="" width="400" height="170" />
             <h2>Connect to controller</h2>
             <p>Sign in to <span id="purpose">manage your display fleet</span>.</p>
-            <label class="form-label" for="provider">Sign-in method</label>
-            <select class="field" id="provider"></select>
+            <div id="provider-line" class="hidden">
+              <label class="form-label" for="provider">Sign-in method</label>
+              <select class="field" id="provider"></select>
+            </div>
             <div id="username-line">
               <label class="form-label" for="username">Username</label>
               <input class="field" id="username" autocomplete="username" spellcheck="false" autocapitalize="none" />
             </div>
-            <div id="setup-line" class="hidden">
-              <label class="form-label" for="setup-code">One-time setup code</label>
-              <input class="field" id="setup-code" type="password" autocomplete="off" spellcheck="false" />
-            </div>
-            <label class="form-label" id="credential-label" for="token">Password</label>
-            <div class="token-line">
+            <label class="form-label" id="credential-label" for="password">Password</label>
+            <div class="password-line">
               <svg aria-hidden="true"><use href="#key"/></svg>
-              <input class="field" id="token" type="password" autocomplete="current-password" spellcheck="false"
+              <input class="field" id="password" type="password" autocomplete="current-password" spellcheck="false"
                 autocapitalize="none" placeholder="Password" />
               <button id="reveal" class="icon-button" aria-label="Show credential" aria-pressed="false">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#eye"/><path d="m3 3 18 18"/></svg>
@@ -143,8 +142,17 @@
             <small>
               <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>
               <span id="login-note">Sign out when you finish using this browser.</span>
-              <span class="hidden" id="token-note">Your token is used once to start a browser session.</span>
             </small>
+          </div>
+          <div id="password-step" class="hidden">
+            <h2>Choose a new password</h2>
+            <p>Use at least 15 characters and a different password from the temporary one.</p>
+            <label class="form-label" for="new-password">New password</label>
+            <input class="field" id="new-password" type="password" autocomplete="new-password" />
+            <label class="form-label" for="confirm-password">Confirm password</label>
+            <input class="field" id="confirm-password" type="password" autocomplete="new-password" />
+            <button class="button primary" id="change-password">Save password</button>
+            <button class="button" id="cancel-password">Back to sign in</button>
           </div>
           <div class="hidden" id="totp-step">
             <h2 id="totp-heading"></h2>
@@ -185,35 +193,14 @@
             </button>
           </div>
           <p class="panel-sub">Your selection applies across all controls.</p>
-        </dialog>
-        <div class="metrics" data-panel="fleet">
-          <article class="panel">
-            <svg aria-hidden="true"><use href="#monitor"/></svg>
-            <div>Total displays<b id="total">—</b></div>
-          </article>
-          <article class="panel">
-            <svg aria-hidden="true"><use href="#activity-icon"/></svg>
-            <div>Online now<b id="online">—</b></div>
-          </article>
-          <article class="panel">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 5q2-4 4 0l8 13q1 3-2 3H4q-3 0-2-3ZM12 10v4m0 3v.1"/></svg>
-            <div>Needs attention<b id="attention">—</b></div>
-          </article>
-          <article class="panel">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M7 6h.5M7 17h.5"/></svg>
-            <div>Controller<b id="server">—</b><span id="server-note"></span></div>
-          </article>
-        </div>
-        <div class="layout fleet" id="workspace">
           <section class="panel" id="targets" aria-label="Display selection">
             <div class="target-toggle">
               <button id="target-single" aria-pressed="true">Single display</button>
+              <button id="target-group" aria-pressed="false">Group</button>
               <button id="target-broadcast" aria-pressed="false">Broadcast</button>
             </div>
+            <div class="hidden stack-body" id="group-list"></div>
             <div id="inventory">
-              <button id="picker" aria-controls="display-list" aria-expanded="true">
-                <span>Select a display</span><svg aria-hidden="true"><use href="#chevron"/></svg>
-              </button>
               <div id="display-list">
                 <div class="search">
                   <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
@@ -242,6 +229,26 @@
               <p>Commands target every display in this tenant, regardless of search or status filters.</p>
             </div>
           </section>
+        </dialog>
+        <div class="metrics" data-panel="fleet">
+          <article class="panel">
+            <svg aria-hidden="true"><use href="#monitor"/></svg>
+            <div>Total displays<b id="total">—</b></div>
+          </article>
+          <article class="panel">
+            <svg aria-hidden="true"><use href="#activity-icon"/></svg>
+            <div>Online now<b id="online">—</b></div>
+          </article>
+          <article class="panel">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 5q2-4 4 0l8 13q1 3-2 3H4q-3 0-2-3ZM12 10v4m0 3v.1"/></svg>
+            <div>Needs attention<b id="attention">—</b></div>
+          </article>
+          <article class="panel">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M7 6h.5M7 17h.5"/></svg>
+            <div>Controller<b id="server">—</b><span id="server-note"></span></div>
+          </article>
+        </div>
+        <div class="layout fleet" id="workspace">
           <div class="tools">
             <section class="panel" data-panel="fleet">
               <div id="agent-detail">
@@ -249,7 +256,7 @@
                   <div>
                     <h2 id="selected-title">Select a display</h2>
                     <p class="panel-sub" id="selected-subtitle">
-                      Choose a display from the fleet list
+                      Choose a display in the header
                     </p>
                   </div>
                   <span class="status offline" id="selected-status"><span class="dot"></span><span class="status-label">—</span></span>
@@ -286,8 +293,8 @@
                 </div>
               </div>
               <div class="hidden panel-head" id="broadcast-detail">
-                <h2>Tenant broadcast</h2>
-                <p>Switch to a single display for live viewing and playlist details.</p>
+                <h2 id="scope-title">Tenant broadcast</h2>
+                <p>Switch to a single display for live viewing.</p>
               </div>
               <div class="operations tool-grid">
                 <button data-operation="restart" disabled>Restart UI</button>
@@ -302,26 +309,16 @@
               </div>
               <div class="stack-body">
                 <fieldset id="playlist-editor" disabled>
-                  <div id="playlist-library">
-                    <label class="form-label" for="playlist-source">Playlist library</label>
-                    <div class="form-row">
-                      <select id="playlist-source" class="field"></select>
-                      <button class="button" id="playlist-refresh">Refresh library</button>
-                      <button class="button danger hidden" id="playlist-delete">Delete playlist</button>
-                    </div>
-                    <label class="form-label" for="playlist-name">Playlist name</label>
-                    <input class="field" id="playlist-name" maxlength="128" placeholder="Leave blank for independent copies" />
-                  </div>
                   <div class="playlist-line">
                     <h2>Page order</h2>
-                    <label id="playlist-default">Default seconds <input class="field" id="interval" type="number" min="10" max="86400" value="15" required /></label>
+                    <label id="playlist-default">Default seconds <input class="field" id="interval" type="number" min="5" max="86400" value="15" required /></label>
                   </div>
                   <div id="playlist-rows"></div>
                   <template id="playlist-page">
                     <div class="playlist-page">
                       <span class="playlist-grip" draggable="true" title="Drag to reorder"></span>
                       <input class="field page-url" type="url" required placeholder="https://example.com/page" />
-                      <label class="page-time"><input class="field" type="number" min="10" max="86400" /> s</label>
+                      <label class="page-time"><input class="field" type="number" min="5" max="86400" /> s</label>
                       <div class="page-buttons">
                         <button class="icon-button" data-move="-1" title="Move up">↑</button>
                         <button class="icon-button" data-move="1" title="Move down">↓</button>
@@ -334,15 +331,10 @@
                     <span id="playlist-total" aria-live="polite"></span>
                   </div>
                   <div id="playlist-bar" aria-hidden="true"></div>
-                  <p class="caption" id="playlist-hint">Faded times use the default. Clear a duration to restore it. Each page can run for 10 to 86,400 seconds.</p>
+                  <p class="caption" id="playlist-hint">Faded times use the default. Clear a duration to restore it. Each page can run for 5 to 86,400 seconds.</p>
                   <details id="playlist-proxy">
                     <summary>Supporting web origins</summary>
                     <textarea class="field" rows="3" id="playlist-allow" aria-label="Supporting origins" placeholder="One additional HTTP(S) origin per line"></textarea>
-                  </details>
-                  <details id="playlist-targets">
-                    <summary>Publish to screens · <span id="playlist-count"></span></summary>
-                    <p class="caption">Link screens for future updates or copy just this version. Unlinked screens keep their last playlist.</p>
-                    <div id="playlist-displays"></div>
                   </details>
                   <p class="caption" id="playlist-note"></p>
                   <div class="form-row">
@@ -379,6 +371,21 @@
                   </label>
                 </div>
                 <button class="button primary" id="send-banner" disabled>Send banner</button>
+                <hr/>
+                <b class="form-label">Screen border</b>
+                <div class="schedule-grid">
+                  <label><span class="form-label">Severity</span>
+                    <select class="field" id="border-severity">
+                      <option value="info">Info</option>
+                      <option value="warning">Warning</option>
+                      <option value="critical">Critical</option>
+                    </select>
+                  </label>
+                  <label><span class="form-label">Duration (seconds)</span>
+                    <input class="field" id="border-duration" type="number" min="1" max="300" value="5" required />
+                  </label>
+                </div>
+                <button class="button primary" id="send-border" disabled>Show border</button>
                 <hr/>
                 <b class="form-label">Play a sound</b>
                 <div class="tool-grid">
@@ -428,9 +435,6 @@
                   <button data-action="display/mute" disabled>Mute</button>
                   <button data-action="display/volup" disabled>Volume up</button>
                 </div>
-                <p class="caption hidden" id="schedule-broadcast-note">
-                  Power schedules are available when a single display is selected.
-                </p>
                 <div class="schedule-config">
                   <h2>Weekly schedule</h2>
                   <p class="panel-sub" id="schedule-note">Select a display to edit its weekly schedule</p>
@@ -499,8 +503,18 @@
                   <p class="panel-sub">This browser session</p>
                 </div>
               </div>
-              <div class="stack-body activity" id="activity">
-                <div class="empty">Commands will appear here.</div>
+              <div class="stack-body">
+                <div class="log-tools">
+                  <label>Operation<select class="field" id="activity-operation"><option value="">All operations</option></select></label>
+                  <label>Status<select class="field" id="activity-status"><option value="">All statuses</option></select></label>
+                  <label>Search<input class="field" id="activity-search" type="search" placeholder="Filter activity" maxlength="128" /></label>
+                </div>
+                <div class="log-meta">
+                  <span id="activity-count" aria-live="polite"></span>
+                  <label class="switch-line"><input id="activity-follow" type="checkbox" checked /> Follow latest</label>
+                  <button class="button" id="activity-clear">Clear view</button>
+                </div>
+                <div id="activity" tabindex="0" aria-label="Activity entries"></div>
               </div>
             </section>
           </div>

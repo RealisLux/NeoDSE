@@ -65,12 +65,25 @@ func (b *testBrowser) call(method, path, body string, want int, headers ...strin
 	return w.Body.String()
 }
 
+func (b *testBrowser) change(name, code, password string) string {
+	b.t.Helper()
+	var step struct {
+		Challenge string
+		Required  bool `json:"password_change_required"`
+	}
+	raw := b.call("POST", authPath, `{"provider":"local","username":"`+name+`","password":"`+code+`"}`, 202)
+	if json.Unmarshal([]byte(raw), &step) != nil || !step.Required || len(step.Challenge) != 64 {
+		b.t.Fatal("password challenge missing")
+	}
+	return `{"challenge":"` + step.Challenge + `","new_password":"` + password + `"}`
+}
+
 func TestLocalBrowserSession(t *testing.T) {
 	s := testServerWithAgents(t, Config{}, "screen")
 	admin, request := tenantAPI(t, s)
 	var created struct {
 		Account serviceAccount `json:"service_account"`
-		Code    string         `json:"setup_code"`
+		Code    string         `json:"temporary_password"`
 		Token   string         `json:"token"`
 	}
 	request(admin, "POST", "/api/v1/service-accounts", `{"name":"operator","local":true}`, 201, &created)
@@ -85,7 +98,10 @@ func TestLocalBrowserSession(t *testing.T) {
 		t.Fatal("LDAP enabled by default")
 	}
 	login := `{"provider":"local","username":"operator","password":"a long test passphrase"}`
-	setup := `{"provider":"setup","username":"operator","password":"a long test passphrase","setup_code":"` + created.Code + `"}`
+	if len(created.Code) != 24 {
+		t.Fatal("invalid temporary password length")
+	}
+	setup := b.change("operator", created.Code, "a long test passphrase")
 	b.call("POST", authPath, setup, 403, "Origin", "https://wrong.test")
 	b.call("POST", authPath, setup, 403, "X-NeoDSE-Browser", "")
 	b.call("POST", authPath, strings.Replace(setup, "a long test passphrase", "short", 1), 400)
@@ -165,17 +181,18 @@ func TestProviderDiscoveryAndRevocation(t *testing.T) {
 	b.call("GET", "/api/v1/session", "", 401)
 }
 
-func TestBrowserTokenTimeouts(t *testing.T) {
+func TestBrowserPasswordTimeouts(t *testing.T) {
 	s := testServerWithAgents(t, Config{})
 	now := time.Now()
 	s.now = func() time.Time { return now }
-	account, token, err := s.createServiceAccount(t.Context(), serviceAccountInput{Name: "api"}, false)
+	account, token, err := s.createServiceAccount(t.Context(), serviceAccountInput{Name: "user", Local: true}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	login := `{"provider":"token","password":"` + token + `"}`
+	login := `{"provider":"local","username":"user","password":"another valid password"}`
 	b := testBrowser{t: t, mux: s.controllerHandler()}
-	b.call("POST", authPath, login, 200)
+	b.call("POST", authPath, `{"provider":"token","password":"bad"}`, 401)
+	b.call("POST", authPath, b.change("user", token, "another valid password"), 200)
 	now = now.Add(20 * time.Minute)
 	b.call("GET", "/api/v1/session", "", 200)
 	now = now.Add(10 * time.Minute)
@@ -188,8 +205,28 @@ func TestBrowserTokenTimeouts(t *testing.T) {
 	now = now.Add(20 * time.Minute)
 	b.call("GET", "/api/v1/session", "", 401)
 	b.call("POST", authPath, login, 200)
-	if _, err := s.store.RotateAccountToken(t.Context(), account.ID, now); err != nil {
+	if _, err := s.store.ResetLocal(t.Context(), account.ID, now); err != nil {
 		t.Fatal(err)
 	}
 	b.call("GET", "/api/v1/session", "", 401)
+}
+
+func TestTemporaryPasswordResetRetiresChallenge(t *testing.T) {
+	s := testServerWithAgents(t, Config{}, "screen")
+	admin, request := tenantAPI(t, s)
+	b := testBrowser{t: t, mux: s.controllerHandler()}
+	b.call("POST", authPath, `{"provider":"token","username":"admin","password":"`+admin+`"}`, 401)
+	var created struct {
+		Account serviceAccount `json:"service_account"`
+		Code    string         `json:"temporary_password"`
+	}
+	request(admin, "POST", "/api/v1/service-accounts", `{"name":"operator","local":true}`, 201, &created)
+	pending := b.change("operator", created.Code, "a long test passphrase")
+	var reset struct {
+		Code string `json:"temporary_password"`
+	}
+	request(admin, "POST", "/api/v1/service-accounts/"+created.Account.ID+"/reset-password", "", 200, &reset)
+	b.call("POST", authPath, pending, 401)
+	b.call("POST", authPath, b.change("operator", reset.Code, reset.Code), 400)
+	b.call("POST", authPath, b.change("operator", reset.Code, "a different long test password"), 200)
 }

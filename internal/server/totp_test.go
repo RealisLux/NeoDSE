@@ -78,7 +78,7 @@ func TestTOTPRequiredLocal(t *testing.T) {
 	}
 	const login = `{"provider":"local","username":"user","password":"valid password for user"}`
 	setup := func(code string) string {
-		return `{"provider":"setup","username":"user","password":"valid password for user","setup_code":"` + code + `"}`
+		return b.change("user", code, "valid password for user")
 	}
 	c := b.challenge(setup(code), true)
 	b.call("GET", "/api/v1/session", "", 401)

@@ -38,14 +38,14 @@ const (
 	MaxPlaylistStartAt = 4102444800
 	// A playlist with several pages shows each one for MinPlaylistInterval to
 	// MaxPlaylistInterval seconds; a single page never rotates and has no interval.
-	MinPlaylistInterval = 10
+	MinPlaylistInterval = 5
 	MaxPlaylistInterval = 86400
 )
 
 // Playlist interval errors are safe to return to API clients.
 var (
 	ErrSinglePageInterval = errors.New("a single-page playlist has no interval")
-	ErrPlaylistInterval   = errors.New("playlists with several pages need an interval of 10-86400 seconds")
+	ErrPlaylistInterval   = errors.New("playlists with several pages need an interval of 5-86400 seconds")
 )
 
 // ContentMode selects the durable content rendered by the UI.

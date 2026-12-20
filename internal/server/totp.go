@@ -21,6 +21,8 @@ import (
 // A pending login has no dashboard access. Retain the provider's revocable
 // authority, never the password or setup code.
 type pendingLogin struct {
+	setupVersion                   string
+	setupDigest                    [32]byte
 	authority                      auth.Session
 	id, provider, username, action string
 	expires                        time.Time
@@ -92,7 +94,7 @@ func (s *Server) completeTOTP(w http.ResponseWriter, r *http.Request, challenge,
 	delete(s.pendingLogins, key)
 	s.browserMu.Unlock()
 	now := s.now()
-	if p == nil || !now.Before(p.expires) {
+	if p == nil || p.setupVersion != "" || !now.Before(p.expires) {
 		writeAPIError(w, 401, "challenge expired, sign in again")
 		return
 	}

@@ -95,7 +95,7 @@ input.
 
 ## State and delivery
 
-SQLite stores public-key fingerprints, local password hashes, setup code, pairing code and API token digests, desired content, schedules, receipts and proxy policy. Database encryption is opt-in at bootstrap. Encrypted databases require a local root unlock after startup. Device private keys stay on displays.
+SQLite stores public-key fingerprints, local password hashes, digests for temporary passwords, pairing codes and API tokens, desired content, schedules, receipts and proxy policy. Database encryption is opt-in at bootstrap. Encrypted databases require a local root unlock after startup. Device private keys stay on displays.
 
 Agents manage sessions, hardware and the UI relay. The renderer keeps temporary
 GTK/WebKit state under private `/run/neodse-ui`. Weston and the renderer share
@@ -132,11 +132,14 @@ A timing-only update requires the previous revision of the same generation to be
 applied on the same renderer; otherwise the agent restores the full playlist.
 Newer commits clear obsolete timing-only hints.
 
-A tenant playlist has its own revision and membership. Publication commits
-the definition, links, per-display snapshots, origin permissions and event
-targets together. A one-time copy has no membership. Direct replacement or
-clearing removes membership and advances the former playlist's revision.
-Unlinking alone leaves the display snapshot and proxy policy intact.
+A display belongs to at most one tenant group. Membership changes advance
+the group revision checked on each operation. Group publication commits
+per-display snapshots, origin grants and delivery targets together with the
+group default. Weekly schedules have a separate default. A missing default
+leaves the joining display’s item unchanged, while a saved removal clears it.
+Broadcast writes every current display and existing group in one transaction.
+Single-display edits leave group defaults intact. Leaving a group retains
+the last applied configuration.
 
 Every second, the renderer checks playback against wall-clock time. It takes
 elapsed seconds modulo the sum of page durations and selects the first page
@@ -351,17 +354,18 @@ identity namespace for external subjects. A nil grant map means SQLite owns
 tenant membership. An external provider must supply a non-nil map, including
 when its only grant is controller administration.
 
-To add a password, setup or token method, implement `auth.Provider`, register it
-in `Providers` and add any configuration to `config.Authentication`. The
-dashboard discovers the available methods through `GET /api/v1/auth/session`.
-Removing a registration removes its login path. Password and setup providers
-share the controller's TOTP flow. Token providers are excluded when TOTP is
-required. Redirects would need a separate interaction flow. The controller
+To add a password method, implement `auth.Provider`, register it in `Providers`
+and add any configuration to `config.Authentication`. The dashboard discovers
+methods through `GET /api/v1/auth/session`. Temporary local credentials start
+a password change challenge before TOTP and session creation. Service tokens
+authenticate direct API calls. Redirects would need a separate interaction flow. The controller
 owns cookies, timeouts, CSRF checks, rate limits, tenant authorization and
 streaming rechecks. A failed login never falls through to another method.
 
 `POST /api/v1/auth/session` may return HTTP 202 after primary authentication.
-The client submits the opaque challenge and code to the same endpoint.
+The client submits the opaque challenge to the same endpoint. When
+`password_change_required` is true it sends `new_password` with the challenge.
+Otherwise it sends the authenticator or recovery `code`.
 Challenges expire after five minutes. The controller rechecks provider
 authority and limits attempts by source and account. Accepted 30-second
 TOTP counters advance atomically in SQLite with one interval of clock drift

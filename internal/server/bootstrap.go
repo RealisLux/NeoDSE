@@ -71,7 +71,7 @@ func bootstrapServer(ctx context.Context, args []string) (err error) {
 	defer clear(plan.agentKeyPEM)
 	published, err := writeBootstrapPlan(options, plan)
 	// Only undo files published by this attempt, and only before database creation commits.
-	// Once the database exists an operator can recover with the printed token or recover-admin.
+	// Once the database exists an operator can recover with the printed setup code or recover-admin.
 	defer func() {
 		if err == nil {
 			return
@@ -288,7 +288,7 @@ func buildBootstrapPlan(options bootstrapOptions) (bootstrapPlan, error) {
 	serverConfig.Authentication.TOTPKey = identity.RandomHex(32)
 	serverConfig.Server.AgentURL = options.endpoint
 	serverConfig.Server.AgentListen = options.agentListen
-	serverConfig.Server.Listen = "127.0.0.1:9000"
+	serverConfig.Server.APIListen = "127.0.0.1:9000"
 	serverConfig.Server.TLSCert, serverConfig.Server.TLSKey = options.certPath, options.keyPath
 	serverConfig.Server.AgentTLSCert, serverConfig.Server.AgentTLSKey = options.agentCertPath, options.agentKeyPath
 	serverConfig.Server.ProxyInternalPSK = proxyPSK
@@ -299,7 +299,7 @@ func buildBootstrapPlan(options bootstrapOptions) (bootstrapPlan, error) {
 	var proxyConfig config.Proxy
 
 	proxyConfig.Proxy.Listen = "127.0.0.1:3128"
-	proxyConfig.Proxy.BackendURL = "https://" + serverConfig.Server.Listen
+	proxyConfig.Proxy.BackendURL = "https://" + serverConfig.Server.APIListen
 	proxyConfig.Proxy.InternalPSK = proxyPSK
 	proxyConfig.Proxy.TLSCA = options.certPath
 	proxyConfig.Proxy.MaxConnections = config.DefaultProxyConnections
@@ -373,7 +373,7 @@ func initializeBootstrapAuthority(ctx context.Context, options bootstrapOptions,
 	}
 	controller := newServer(serverConfig, "bootstrap")
 	controller.store = database
-	_, token, err := controller.createServiceAccount(ctx, serviceAccountInput{Name: options.adminName, GlobalRoles: globalRoles(true)}, true)
+	_, code, err := controller.createServiceAccount(ctx, serviceAccountInput{Local: true, Name: options.adminName, GlobalRoles: globalRoles(true)}, true)
 	closeProvisioningDatabase(controller)
 	if err != nil {
 		for _, path := range []string{databasePath, databasePath + "-wal", databasePath + "-shm", databasePath + "-journal"} {
@@ -384,8 +384,8 @@ func initializeBootstrapAuthority(ctx context.Context, options bootstrapOptions,
 		}
 		return err
 	}
-	fmt.Fprintln(os.Stderr, "> Store this administrator token now; it will not be shown again.")
-	fmt.Fprintln(os.Stdout, token)
+	fmt.Fprintf(os.Stderr, "> Sign in as %q with this one-time code within 30 minutes and choose a password.\n", options.adminName)
+	fmt.Fprintln(os.Stdout, code)
 	if err := provisioning.Run("chown", "-h", "neodse-server:neodse-server", databasePath); err != nil {
 		return err
 	}

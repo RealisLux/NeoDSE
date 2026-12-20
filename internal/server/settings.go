@@ -170,12 +170,12 @@ func (s *Server) soundLibrary(w http.ResponseWriter, r *http.Request) {
 		Name string `json:"name"`
 		WAV  []byte `json:"wav"`
 	}
-	if !decodeJSONBody(w, r, &req) {
+	if !decodeLimitedBody(w, r, &req, 3) {
 		return
 	}
 	req.Name = strings.TrimSpace(req.Name)
 	if !validPairingText(req.Name, 96) || !settings.ValidWAV(req.WAV) {
-		writeAPIError(w, http.StatusBadRequest, "use a name and a mono 16-bit PCM WAV at 44100 Hz, up to five seconds")
+		writeAPIError(w, http.StatusBadRequest, "use a name and a mono or stereo 16-bit PCM WAV at 44100 Hz, up to ten seconds")
 		return
 	}
 	item, err := s.store.AddSound(r.Context(), tenant, req.Name, req.WAV)

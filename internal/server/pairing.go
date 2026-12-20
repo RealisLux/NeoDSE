@@ -146,7 +146,7 @@ func writePairingError(w http.ResponseWriter, err error) {
 	case errors.Is(err, store.ErrNotFound):
 		writeAPIError(w, http.StatusNotFound, "pairing expired, already used or unavailable")
 	case errors.Is(err, store.ErrConflict):
-		writeAPIError(w, http.StatusConflict, "device already enrolled")
+		writeAPIError(w, http.StatusConflict, "device already enrolled or group changed")
 	default:
 		writeAPIError(w, http.StatusServiceUnavailable, "pairing unavailable")
 	}
@@ -179,6 +179,8 @@ func (s *Server) approvePairing(w http.ResponseWriter, r *http.Request) {
 		Code           string `json:"code"`
 		RequestID      string `json:"request_id"`
 		FriendlyName   string `json:"friendly_name"`
+		GroupID        string `json:"group_id"`
+		GroupRevision  int64  `json:"group_revision"`
 		ReplaceAgentID string `json:"replace_agent_id"`
 	}
 	if !s.allowPairingDecision(w, r) || !decodeJSONBody(w, r, &input) {
@@ -187,6 +189,11 @@ func (s *Server) approvePairing(w http.ResponseWriter, r *http.Request) {
 	decision := store.Approval{
 		TenantID: r.PathValue("tenantId"), Code: pairingCode(input.Code), RequestID: input.RequestID,
 		FriendlyName: strings.TrimSpace(input.FriendlyName), AgentID: input.ReplaceAgentID,
+	}
+	decision.Group = store.Scope{GroupID: input.GroupID, Revision: input.GroupRevision}
+	if input.GroupID == "" && input.GroupRevision != 0 || input.GroupID != "" && (!validHexBytes(input.GroupID, 16) || input.GroupRevision <= 0 || input.ReplaceAgentID != "") {
+		writeAPIError(w, http.StatusBadRequest, "a group and its revision can only be supplied together for a new display")
+		return
 	}
 	if decision.Code == "" || !validHexBytes(decision.RequestID, 16) || !identity.ValidFriendlyName(decision.FriendlyName) || decision.AgentID != "" && !identity.ValidAgentID(decision.AgentID) {
 		writeAPIError(w, http.StatusBadRequest, "invalid pairing approval")

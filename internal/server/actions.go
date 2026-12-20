@@ -11,6 +11,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/RealisLux/NeoDSE/internal/instruction"
@@ -124,7 +125,7 @@ func (s *Server) handleBanner(w http.ResponseWriter, r *http.Request, target str
 
 // handleBorder validates and dispatches one transient screen border.
 func (s *Server) handleBorder(w http.ResponseWriter, r *http.Request, target string) {
-	var payload instruction.BorderCommand
+	payload := instruction.BorderCommand{DurationSeconds: 5}
 	if !decodeJSONBody(w, r, &payload) {
 		return
 	}
@@ -160,18 +161,20 @@ func (s *Server) dispatchSystemOperation(w http.ResponseWriter, r *http.Request,
 
 // dispatchDesiredChange commits state and event metadata before attempting delivery.
 func (s *Server) dispatchDesiredChange(w http.ResponseWriter, r *http.Request, target string, change store.DesiredChange) {
-	targets, ok := s.operationTargets(w, r, target)
-	if !ok {
+	eventID := generateEventID()
+	var records []store.DesiredRecord
+	var err error
+	if target == broadcastTarget {
+		records, err = s.store.PublishScope(r.Context(), r.PathValue("tenantId"), eventID, requestScope(r), change, s.now())
+	} else {
+		records, err = s.store.UpdateDesiredStates(r.Context(), r.PathValue("tenantId"), eventID, "http-api", []string{target}, change, s.now())
+	}
+	if err != nil {
+		scopeError(w, err)
 		return
 	}
-	eventID := generateEventID()
-	records, err := s.store.UpdateDesiredStates(r.Context(), r.PathValue("tenantId"), eventID, "http-api", targets, change, time.Now().UTC())
-	if err != nil {
-		if errors.Is(err, store.ErrConflict) {
-			writeAPIError(w, http.StatusConflict, "agent has no authoritative playlist")
-		} else {
-			writeAPIError(w, http.StatusInternalServerError, "could not persist desired state")
-		}
+	if len(records) == 0 {
+		w.WriteHeader(http.StatusNoContent)
 		return
 	}
 	// A timing-only change lets a running renderer keep its documents.
@@ -189,10 +192,6 @@ func (s *Server) dispatchDesiredChange(w http.ResponseWriter, r *http.Request, t
 
 // dispatchCommand commits one expiring command before attempting delivery.
 func (s *Server) dispatchCommand(w http.ResponseWriter, r *http.Request, target string, command instruction.Command) {
-	targets, ok := s.operationTargets(w, r, target)
-	if !ok {
-		return
-	}
 	if target != broadcastTarget {
 		if session := s.sessionFor(target); session == nil || session.tenantID != r.PathValue("tenantId") {
 			writeAPIErrorCode(w, http.StatusConflict, "agent_offline", "agent offline")
@@ -201,9 +200,15 @@ func (s *Server) dispatchCommand(w http.ResponseWriter, r *http.Request, target 
 	}
 	now := time.Now().UTC()
 	eventID := generateEventID()
-	records, err := s.store.CreateCommand(r.Context(), r.PathValue("tenantId"), eventID, "http-api", targets, command, now, now.Add(5*time.Minute))
+	var records []store.PendingCommand
+	var err error
+	if target == broadcastTarget {
+		records, err = s.store.ScopeCommand(r.Context(), r.PathValue("tenantId"), eventID, requestScope(r), command, now)
+	} else {
+		records, err = s.store.CreateCommand(r.Context(), r.PathValue("tenantId"), eventID, "http-api", []string{target}, command, now, now.Add(5*time.Minute))
+	}
 	if err != nil {
-		writeAPIError(w, http.StatusInternalServerError, "could not persist command")
+		scopeError(w, err)
 		return
 	}
 	// Durable targets belong to the committed operation, so cancellation of
@@ -214,35 +219,22 @@ func (s *Server) dispatchCommand(w http.ResponseWriter, r *http.Request, target 
 	writeQueuedEvent(w, eventID)
 }
 
-// operationTargets resolves one agent or all displays in the selected tenant.
-func (s *Server) operationTargets(w http.ResponseWriter, r *http.Request, target string) ([]string, bool) {
-	if target != broadcastTarget {
-		return []string{target}, true
-	}
-	targets, err := s.store.AgentIDs(r.Context(), r.PathValue("tenantId"))
-	if err != nil {
-		writeAPIError(w, http.StatusServiceUnavailable, "database unavailable")
-		return nil, false
-	}
-	if len(targets) == 0 {
-		writeAPIError(w, http.StatusForbidden, "tenant has no displays")
-		return nil, false
-	}
-	return targets, true
-}
-
 // decodeJSONBody enforces one strict, bounded application/json value.
 func decodeJSONBody(w http.ResponseWriter, r *http.Request, destination any) bool {
+	return decodeLimitedBody(w, r, destination, 1)
+}
+
+func decodeLimitedBody(w http.ResponseWriter, r *http.Request, destination any, mib int64) bool {
 	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || mediaType != "application/json" {
 		writeAPIError(w, http.StatusUnsupportedMediaType, "content type must be application/json")
 		return false
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+	r.Body = http.MaxBytesReader(w, r.Body, mib<<20)
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
 		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
-			writeAPIError(w, http.StatusRequestEntityTooLarge, "request body exceeds 1 MiB")
+			writeAPIError(w, http.StatusRequestEntityTooLarge, "request body exceeds "+strconv.FormatInt(mib, 10)+" MiB")
 		} else {
 			writeAPIError(w, http.StatusBadRequest, "could not read request body")
 		}

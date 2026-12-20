@@ -72,6 +72,14 @@ func (s *Server) createScheduleRoute(w http.ResponseWriter, r *http.Request) {
 	v.ID = agentID
 	v.Days = normalizeDays(v.Days)
 	v.AgentID = agentID
+	if agentID == "" {
+		if err := s.store.SetScopeSchedule(r.Context(), v.TenantID, requestScope(r), &v); err != nil {
+			scopeError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, v)
+		return
+	}
 	err := s.store.UpsertSchedule(r.Context(), v)
 	if err != nil {
 		writeAPIError(w, http.StatusInternalServerError, "could not create schedule")
@@ -83,6 +91,14 @@ func (s *Server) createScheduleRoute(w http.ResponseWriter, r *http.Request) {
 // deleteScheduleRoute removes one schedule owned by an agent.
 func (s *Server) deleteScheduleRoute(w http.ResponseWriter, r *http.Request) {
 	agentID := r.PathValue("agentId")
+	if agentID == "" {
+		if err := s.store.SetScopeSchedule(r.Context(), r.PathValue("tenantId"), requestScope(r), nil); err != nil {
+			scopeError(w, err)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
 	err := s.store.DeleteSchedule(r.Context(), r.PathValue("tenantId"), agentID, agentID)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {

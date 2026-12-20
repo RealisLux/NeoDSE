@@ -159,7 +159,7 @@ func TestServiceAccountResponses(t *testing.T) {
 
 // TestActiveAdministratorCannotRemoveItsOwnAccess keeps the signed-in
 // administrator from disabling, demoting or setting an expiry on itself, while
-// host-local recovery restores access when every administrator token is lost.
+// host-local recovery replaces credentials with a local administrator setup code.
 func TestActiveAdministratorCannotRemoveItsOwnAccess(t *testing.T) {
 	server := testServerWithAgents(t, Config{})
 	handler, token := testAPI(t, server)
@@ -201,8 +201,8 @@ func TestActiveAdministratorCannotRemoveItsOwnAccess(t *testing.T) {
 		t.Fatalf("token replaced by recovery still works: %d", response.Code)
 	}
 	token = recovered
-	if response := call(http.MethodGet, testBase+"/agents", ""); response.Code != http.StatusOK {
-		t.Fatalf("recovered token status=%d", response.Code)
+	if response := call(http.MethodGet, testBase+"/agents", ""); response.Code != http.StatusUnauthorized || !account.Local {
+		t.Fatalf("recovered code must not be a token, status=%d", response.Code)
 	}
 }
 
@@ -744,11 +744,11 @@ func TestPlaylistIntervalRules(t *testing.T) {
 	}{
 		{testBase + "/agents/display-01/playlist", single, 0, http.StatusAccepted, ""},
 		{testBase + "/agents/display-01/playlist", single, 30, http.StatusBadRequest, "single-page playlist has no interval"},
-		{testBase + "/agents/display-01/playlist", several, 0, http.StatusBadRequest, "interval of 10-86400 seconds"},
-		{testBase + "/agents/display-01/playlist", several, instruction.MinPlaylistInterval - 1, http.StatusBadRequest, "interval of 10-86400 seconds"},
+		{testBase + "/agents/display-01/playlist", several, 0, http.StatusBadRequest, "interval of 5-86400 seconds"},
+		{testBase + "/agents/display-01/playlist", several, instruction.MinPlaylistInterval - 1, http.StatusBadRequest, "interval of 5-86400 seconds"},
 		{testBase + "/agents/display-01/playlist", several, instruction.MinPlaylistInterval, http.StatusAccepted, ""},
 		{testBase + "/agents/display-01/playlist", several, instruction.MaxPlaylistInterval, http.StatusAccepted, ""},
-		{testBase + "/agents/broadcast/playlist", several, 5, http.StatusBadRequest, "interval of 10-86400 seconds"},
+		{testBase + "/agents/broadcast/playlist", several, 4, http.StatusBadRequest, "interval of 5-86400 seconds"},
 		{testBase + "/agents/broadcast/playlist", single, 30, http.StatusBadRequest, "single-page playlist has no interval"},
 	} {
 		body := fmt.Sprintf(`{"urls":[%s],"interval":%d}`, test.urls, test.interval)

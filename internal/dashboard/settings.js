@@ -33,7 +33,7 @@ const groups = {
 };
 
 async function encodeAudio(file) {
-  if (!file || file.size > 445096 || !file.size) throw new Error("Select a WAV file of up to five seconds.");
+  if (!file || file.size > 1768096 || !file.size) throw new Error("Select a WAV file of up to ten seconds.");
   const data = new Uint8Array(await file.arrayBuffer());
   let binary = "";
   for (let i = 0; i < data.length; i += 8192) binary += String.fromCharCode(...data.subarray(i, i + 8192));
@@ -71,7 +71,7 @@ export async function displayConfiguration(context) {
       release();
       const form = element("form", "", "admin-editor");
       panel.replaceChildren(element("h2", tenant.name), element("p",
-        "Upload mono 16-bit PCM WAV files at 44.1 kHz, up to five seconds each. Assign sounds in Display settings → Alerts."), form);
+        "Upload mono or stereo 16-bit PCM WAV files at 44.1 kHz, up to ten seconds each. Assign sounds in Display settings → Alerts."), form);
       const name = input(form, "Sound name");
       name.required = true;
       name.maxLength = 96;

@@ -1,5 +1,5 @@
--- Controller database with scoped roles, tenant playlists and TOTP enrollments (NDST).
-PRAGMA application_id = 0x4e445354;
+-- Controller database with scoped roles, display groups and TOTP enrollments (NDSG).
+PRAGMA application_id = 0x4e445347;
 
 CREATE TABLE tenants(
     id TEXT PRIMARY KEY CHECK(length(id)=32),
@@ -19,24 +19,32 @@ CREATE TABLE agent_credentials(
     UNIQUE(tenant_id,agent_id)
 ) STRICT;
 
-CREATE TABLE playlists(
+-- A NULL default has never been published. JSON null explicitly removes a schedule.
+CREATE TABLE display_groups(
     tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
     id TEXT NOT NULL CHECK(length(id)=32),
     name TEXT NOT NULL COLLATE NOCASE CHECK(length(name) BETWEEN 1 AND 128),
-    revision INTEGER NOT NULL CHECK(revision>0),
-    content TEXT NOT NULL,
+    revision INTEGER NOT NULL DEFAULT 1 CHECK(revision>0),
+    content TEXT CHECK(content IS NULL OR json_valid(content)),
+    schedule TEXT CHECK(schedule IS NULL OR json_valid(schedule)),
     PRIMARY KEY(tenant_id,id),
     UNIQUE(tenant_id,name)
 ) STRICT;
 
-CREATE TABLE playlist_links(
+CREATE TABLE group_members(
     tenant_id TEXT NOT NULL,
-    playlist_id TEXT NOT NULL,
+    group_id TEXT NOT NULL,
     agent_id TEXT PRIMARY KEY,
-    FOREIGN KEY(tenant_id,playlist_id) REFERENCES playlists(tenant_id,id) ON DELETE CASCADE,
+    FOREIGN KEY(tenant_id,group_id) REFERENCES display_groups(tenant_id,id) ON DELETE CASCADE,
     FOREIGN KEY(tenant_id,agent_id) REFERENCES agent_credentials(tenant_id,agent_id) ON DELETE CASCADE
 ) STRICT;
-CREATE INDEX playlist_members ON playlist_links(tenant_id,playlist_id);
+CREATE INDEX group_membership ON group_members(tenant_id,group_id);
+CREATE TRIGGER group_join AFTER INSERT ON group_members BEGIN
+    UPDATE display_groups SET revision=revision+1 WHERE tenant_id=NEW.tenant_id AND id=NEW.group_id;
+END;
+CREATE TRIGGER group_leave AFTER DELETE ON group_members BEGIN
+    UPDATE display_groups SET revision=revision+1 WHERE tenant_id=OLD.tenant_id AND id=OLD.group_id;
+END;
 
 CREATE TABLE desired_states(
     agent_id TEXT PRIMARY KEY,
@@ -54,7 +62,7 @@ CREATE TABLE desired_playlist_items(
     position INTEGER NOT NULL CHECK(position >= 0 AND position < 6),
     url TEXT NOT NULL CHECK(length(url) BETWEEN 1 AND 8192),
     -- Zero inherits the playlist interval.
-    duration_seconds INTEGER NOT NULL CHECK(duration_seconds = 0 OR duration_seconds BETWEEN 10 AND 86400),
+    duration_seconds INTEGER NOT NULL CHECK(duration_seconds = 0 OR duration_seconds BETWEEN 5 AND 86400),
     PRIMARY KEY(agent_id, position),
     FOREIGN KEY(agent_id) REFERENCES desired_states(agent_id) ON DELETE CASCADE
 ) STRICT;
@@ -251,7 +259,7 @@ CREATE TABLE sounds (
     tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
     digest TEXT NOT NULL CHECK(length(digest)=64),
     name TEXT NOT NULL,
-    wav BLOB NOT NULL CHECK(length(wav) BETWEEN 46 AND 445096),
+    wav BLOB NOT NULL CHECK(length(wav) BETWEEN 46 AND 1768096),
     PRIMARY KEY(tenant_id,digest),
     UNIQUE(tenant_id,name)
 ) STRICT;

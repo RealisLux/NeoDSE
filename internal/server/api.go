@@ -38,6 +38,7 @@ type capability string
 
 const (
 	capIdentity   capability = "identity"
+	capGroups     capability = "groups"
 	capView       capability = "view"
 	capContent    capability = "content"
 	capAlert      capability = "alert"
@@ -72,6 +73,8 @@ func (p Principal) has(c capability) bool {
 		return p.ControllerAdmin || p.Roles[RoleTenantAdmin]
 	case capSchedules:
 		return p.Roles[RoleScheduleManager]
+	case capGroups:
+		return p.has(capTenant) || p.has(capView)
 	case capView:
 		for role, assigned := range p.Roles {
 			if assigned && functionalRoles[role] {

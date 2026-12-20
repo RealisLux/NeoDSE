@@ -25,7 +25,7 @@ export function createAPI(fetcher = fetch, onUnauthorized = () => {}) {
 
   // signalFor selects the cancellation lifetime that owns an API path.
   function signalFor(path) {
-    const targetScoped = /^\/api\/v1\/tenants\/[^/]+\/(agents\/|events\/|playlists(?:\/|$))/.test(path);
+    const targetScoped = /^\/api\/v1\/tenants\/[^/]+\/(agents\/|groups\/)/.test(path);
     return targetScoped ? target.signal : session.signal;
   }
 
@@ -81,8 +81,7 @@ export function createAPI(fetcher = fetch, onUnauthorized = () => {}) {
   }
 
   // delay waits within the current target and session cancellation scopes.
-  function delay(milliseconds) {
-    const signal = target.signal;
+  function delay(milliseconds, signal = target.signal) {
     return new Promise((resolve, reject) => {
       signal.throwIfAborted();
       const timer = setTimeout(() => {

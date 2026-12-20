@@ -221,7 +221,7 @@ static void test_malformed_messages(void)
         "{\"cmd\":\"playlist\",\"urls\":[\"https://example.test/a\",\"https://example.test/"
         "b\"],\"interval\":20,\"durations\":[10]}",
         "{\"cmd\":\"playlist\",\"urls\":[\"https://example.test/a\",\"https://example.test/"
-        "b\"],\"interval\":20,\"durations\":[10,9]}",
+        "b\"],\"interval\":20,\"durations\":[10,4]}",
         "{\"cmd\":\"playlist\",\"urls\":[\"https://example.test/a\",\"https://example.test/"
         "b\"],\"interval\":20,\"durations\":[10,86401]}",
         "{\"cmd\":\"playlist\",\"urls\":[\"https://example.test/a\",\"https://example.test/"
@@ -232,10 +232,10 @@ static void test_malformed_messages(void)
         "{\"cmd\":\"playlist\",\"urls\":[\"https://example.test\"],\"interval\":30}",
         "{\"cmd\":\"playlist\",\"urls\":[\"https://example.test/a\",\"https://example.test/b\"]}",
         "{\"cmd\":\"playlist\",\"urls\":[\"https://example.test/a\",\"https://example.test/b\"],"
-        "\"interval\":9}",
+        "\"interval\":4}",
         "{\"cmd\":\"playlist\",\"urls\":[\"https://example.test/a\",\"https://example.test/b\"],"
         "\"interval\":86401}",
-        "{\"cmd\":\"playback\",\"interval\":9,\"start_at\":100}",
+        "{\"cmd\":\"playback\",\"interval\":4,\"start_at\":100}",
         "{\"cmd\":\"playlist\",\"urls\":[\"https://example.test\"],\"start_at\":4102444801}",
         "{\"cmd\":\"playlist\",\"urls\":[\"https://example.test\"],\"extra\":true}" };
     for (size_t index = 0; index < G_N_ELEMENTS(messages); index++)
@@ -345,10 +345,10 @@ static void test_valid_messages(void)
         ipc_process_message("{\"cmd\":\"restart\",\"extra\":true}", TRUE), ==, IPC_INVALID_COMMAND);
     drain_main_context();
     g_assert_cmpint(reload_calls, ==, 1);
-    g_assert_true(process("{\"cmd\":\"playback\",\"interval\":30,\"start_at\":100}"));
+    g_assert_true(process("{\"cmd\":\"playback\",\"interval\":5,\"start_at\":100}"));
     drain_main_context();
     g_assert_cmpint(playback_calls, ==, 1);
-    g_assert_cmpint(last_sync_interval, ==, 30);
+    g_assert_cmpint(last_sync_interval, ==, 5);
     g_assert_true(process("{\"cmd\":\"playback\",\"start_at\":100}"));
     drain_main_context();
     g_assert_cmpint(last_sync_interval, ==, 0);

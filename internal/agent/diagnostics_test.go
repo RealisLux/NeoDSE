@@ -39,6 +39,17 @@ func TestJournalEntry(t *testing.T) {
 	}
 }
 
+func TestJournalAudioFailure(t *testing.T) {
+	var diagnostic playerError
+	_, _ = diagnostic.Write([]byte("aplay: audio open error: Device or resource busy at /private/device"))
+	line := fmt.Sprintf(`{"_SYSTEMD_UNIT":"neodse-agent.service","PRIORITY":"6","__REALTIME_TIMESTAMP":"123","MESSAGE":"2026/12/19 22:53:36 ! Command failed event_id=evt-0123456789abcdef0123456789abcdef command=sound error=sound info: exit status 1%s"}`, diagnostic.reason())
+	entry, ok := journalEntry([]byte(line))
+	if !ok || entry.Level != "error" || !strings.HasPrefix(entry.Message, "! Command failed") ||
+		!strings.Contains(entry.Message, "Device or resource busy") || strings.Contains(entry.Message, "private") {
+		t.Fatalf("unexpected audio diagnostic: %+v", entry)
+	}
+}
+
 func TestDiagnosticsControl(t *testing.T) {
 	a, _ := newSessionAgent(t)
 	key := a.sessionKeys[keyderivation.TransportDiagnostics]

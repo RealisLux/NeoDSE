@@ -33,3 +33,28 @@ func TestWAV(t *testing.T) {
 		}
 	}
 }
+
+func TestWAVDurationAndChannels(t *testing.T) {
+	u := binary.LittleEndian
+	for _, channels := range []int{1, 2, 3} {
+		for _, frames := range []int{441000, 441001} {
+			frame := 2 * channels
+			b := make([]byte, 44+frames*frame)
+			copy(b, "RIFF")
+			u.PutUint32(b[4:], uint32(len(b)-8))
+			copy(b[8:], "WAVEfmt ")
+			u.PutUint32(b[16:], 16)
+			u.PutUint16(b[20:], 1)
+			u.PutUint16(b[22:], uint16(channels))
+			u.PutUint32(b[24:], 44100)
+			u.PutUint32(b[28:], uint32(44100*frame))
+			u.PutUint16(b[32:], uint16(frame))
+			u.PutUint16(b[34:], 16)
+			copy(b[36:], "data")
+			u.PutUint32(b[40:], uint32(frames*frame))
+			if ValidWAV(b) != (channels <= 2 && frames == 441000) {
+				t.Fatal(channels, frames)
+			}
+		}
+	}
+}

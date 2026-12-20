@@ -32,7 +32,7 @@ var maintenanceCommands = []struct{ name, summary string }{
 	{"change-passphrase", "Replace the database passphrase"},
 	{"approve-agent", "Approve a display pairing code in a tenant"},
 	{"remove-agent", "Remove a display and revoke its identity"},
-	{"recover-admin", "Issue a new administrator token"},
+	{"recover-admin", "Restore a local administrator"},
 	{"renew-certificate", "Replace a generated API or agent listener certificate"},
 }
 
@@ -195,9 +195,7 @@ func renewableCertificateAddresses(path, commonName string) ([]net.IP, error) {
 	return addresses, nil
 }
 
-// recoverAdministrator restores API administration from the controller host
-// when every administrator token has been lost, disabled or has expired. The
-// named account becomes an enabled, non-expiring administrator with a new token.
+// recoverAdministrator restores local dashboard access from the controller host.
 func recoverAdministrator(ctx context.Context, args []string) error {
 	configPath, name := config.DefaultServerPath, "recovery-admin"
 	flags := flag.NewFlagSet("recover-admin", flag.ContinueOnError)
@@ -224,13 +222,16 @@ func recoverAdministrator(ctx context.Context, args []string) error {
 	defer closeProvisioningDatabase(server)
 	storeContext, cancel := context.WithTimeout(ctx, storeOperationTimeout)
 	defer cancel()
-	account, token, err := server.store.RestoreAdministrator(storeContext, name, time.Now().UTC())
+	account, code, err := server.store.RestoreAdministrator(storeContext, name, time.Now().UTC())
 	if err != nil {
 		return fmt.Errorf("restore administrator: %w", err)
 	}
-	fmt.Fprintf(os.Stderr, "> Administrator %q restored; earlier tokens for this account no longer work.\n", account.Name)
-	fmt.Fprintln(os.Stderr, "> Store this administrator token now; it will not be shown again.")
-	fmt.Fprintln(os.Stdout, token)
+	fmt.Fprintf(os.Stderr, "> Local administrator %q restored. Previous credentials have been revoked.\n", account.Name)
+	fmt.Fprintln(os.Stderr, "> Sign in with this one-time code within 30 minutes and choose a password.")
+	if loaded.Authentication.DisableLocal {
+		fmt.Fprintln(os.Stderr, "> Enable local sign-in and restart the controller before using this code.")
+	}
+	fmt.Fprintln(os.Stdout, code)
 	return nil
 }
 

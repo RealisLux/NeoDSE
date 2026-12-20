@@ -13,8 +13,8 @@
 #include <stddef.h>
 #include <sys/types.h>
 
-/* Several pages rotate every 10-86400 seconds; a single page has interval 0. */
-#define PLAYLIST_INTERVAL_MIN 10
+/* Several pages rotate every 5-86400 seconds; a single page has interval 0. */
+#define PLAYLIST_INTERVAL_MIN 5
 #define PLAYLIST_INTERVAL_MAX 86400
 #define PLAYLIST_START_MAX ((gint64)4102444800LL)
 #define PLAYLIST_URL_MAX 8192

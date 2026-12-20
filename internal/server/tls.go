@@ -67,6 +67,13 @@ func listenerTLSConfigs(settings config.ServerSettings, configPath string) (api,
 	return api, agent, nil
 }
 
+func certificateLabel(listener string) string {
+	if listener == "api" {
+		return "API"
+	}
+	return "Agent"
+}
+
 // certificateExpiryWarning returns the journal warning for a certificate that
 // has expired or expires within the renewal window, or an empty string.
 func certificateExpiryWarning(listener string, notAfter, now time.Time) string {
@@ -74,9 +81,9 @@ func certificateExpiryWarning(listener string, notAfter, now time.Time) string {
 	expiry := notAfter.UTC().Format(time.DateOnly)
 	switch {
 	case remaining <= 0:
-		return fmt.Sprintf("! %s certificate expired on %s; for generated certificates use neodse-server renew-certificate --listener %s", listener, expiry, listener)
+		return fmt.Sprintf("! %s certificate expired on %s; for generated certificates use neodse-server renew-certificate --listener %s", certificateLabel(listener), expiry, listener)
 	case remaining <= certificateRenewalWarning:
-		return fmt.Sprintf("! %s certificate expires on %s (%d days); for generated certificates use neodse-server renew-certificate --listener %s", listener, expiry, int(remaining.Hours()/24), listener)
+		return fmt.Sprintf("! %s certificate expires on %s (%d days); for generated certificates use neodse-server renew-certificate --listener %s", certificateLabel(listener), expiry, int(remaining.Hours()/24), listener)
 	default:
 		return ""
 	}
@@ -85,7 +92,7 @@ func certificateExpiryWarning(listener string, notAfter, now time.Time) string {
 // reportCertificateExpiry logs the certificate lifetime at startup and checks
 // it daily, because a controller can run for longer than the renewal window.
 func reportCertificateExpiry(ctx context.Context, listener string, notAfter time.Time, now func() time.Time, report func(string, ...any)) {
-	report("| %s certificate valid until %s", listener, notAfter.UTC().Format(time.DateOnly))
+	report("| %s certificate valid until %s", certificateLabel(listener), notAfter.UTC().Format(time.DateOnly))
 	check := func() {
 		if warning := certificateExpiryWarning(listener, notAfter, now()); warning != "" {
 			report("%s", warning)

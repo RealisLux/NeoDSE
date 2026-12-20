@@ -11,6 +11,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
+	"encoding/base64"
 	"errors"
 	"time"
 
@@ -19,7 +20,9 @@ import (
 )
 
 func newSetupCode(now time.Time) (string, [32]byte, int64) {
-	code := "setup_" + identity.RandomHex(32)
+	raw := make([]byte, 18)
+	rand.Read(raw)
+	code := base64.RawURLEncoding.EncodeToString(raw)
 	return code, sha256.Sum256([]byte(code)), now.Add(30 * time.Minute).Unix()
 }
 
@@ -37,33 +40,40 @@ func passwordKey(password string, salt []byte) []byte {
 	return argon2.IDKey([]byte(password), salt, 3, 64*1024, 2, 32)
 }
 
-// LoginLocal consumes a setup code atomically, or verifies an existing password.
-// The caller bounds parallel Argon2 work. Never hold SQLite while deriving a key.
-func (s *Store) LoginLocal(ctx context.Context, name, password, code string, now time.Time) (string, error) {
+// PendingLocal checks a temporary password after normal password verification fails.
+func (s *Store) PendingLocal(ctx context.Context, name string, digest [32]byte, now time.Time) (string, error) {
+	var version string
+	err := s.db.QueryRowContext(ctx, `SELECT local_version FROM service_accounts WHERE name=? AND local=1 AND disabled=0 AND setup_hash=? AND setup_until>? AND (expires_at IS NULL OR expires_at>?)`, name, digest[:], now.Unix(), storeTimestamp(now)).Scan(&version)
+	return version, mapSQLError(err)
+}
+
+// FinishLocal consumes the invitation atomically, including after concurrent resets.
+func (s *Store) FinishLocal(ctx context.Context, version, password string, digest [32]byte, now time.Time) error {
+	if sha256.Sum256([]byte(password)) == digest {
+		return ErrInvalidState
+	}
+	salt := make([]byte, 16)
+	rand.Read(salt)
+	hash := append(salt, passwordKey(password, salt)...)
+	err := requireChanged(s.db.ExecContext(ctx, `UPDATE service_accounts SET password_hash=?,setup_until=NULL,setup_hash=NULL,updated_at=?
+ WHERE local_version=? AND local=1 AND setup_hash=? AND setup_until>? AND disabled=0 AND (expires_at IS NULL OR expires_at>?)`, hash, storeTimestamp(now), version, digest[:], now.Unix(), storeTimestamp(now)))
+	return mapSQLError(err)
+}
+
+// LoginLocal performs the same Argon2 work for unknown and pending accounts.
+func (s *Store) LoginLocal(ctx context.Context, name, password string, now time.Time) (string, error) {
 	var version string
 	var hash []byte
 	err := s.db.QueryRowContext(ctx, `SELECT local_version,password_hash FROM service_accounts WHERE name=? AND local=1 AND disabled=0 AND (expires_at IS NULL OR expires_at>?)`, name, storeTimestamp(now)).Scan(&version, &hash)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return "", mapSQLError(err)
 	}
-	if code != "" {
-		salt := make([]byte, 16)
-		rand.Read(salt)
-		digest := sha256.Sum256([]byte(code))
-		hash = append(salt, passwordKey(password, salt)...)
-		err = requireChanged(s.db.ExecContext(ctx, `UPDATE service_accounts SET password_hash=?,setup_until=NULL,setup_hash=NULL,updated_at=? WHERE local_version=? AND local=1 AND setup_hash=? AND setup_until>? AND disabled=0`, hash, storeTimestamp(now), version, digest[:], now.Unix()))
-		if err != nil {
-			return "", mapSQLError(err)
-		}
-	} else {
-		// Perform the same work for unknown names and pending accounts.
-		valid := err == nil && len(hash) == 48
-		if !valid {
-			hash = make([]byte, 48)
-		}
-		if !hmac.Equal(passwordKey(password, hash[:16]), hash[16:]) || !valid {
-			return "", ErrNotFound
-		}
+	valid := err == nil && len(hash) == 48
+	if !valid {
+		hash = make([]byte, 48)
+	}
+	if !hmac.Equal(passwordKey(password, hash[:16]), hash[16:]) || !valid {
+		return "", ErrNotFound
 	}
 	return version, nil
 }

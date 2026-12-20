@@ -13,6 +13,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -61,6 +62,8 @@ func streamJournal(parent context.Context) error {
 	return errors.New("display journal reader stopped")
 }
 
+var agentTimestamp = regexp.MustCompile(`^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} `)
+
 func journalEntry(line []byte) (protocol.LogEntry, bool) {
 	var row struct {
 		Unit     string `json:"_SYSTEMD_UNIT"`
@@ -87,6 +90,9 @@ func journalEntry(line []byte) (protocol.LogEntry, bool) {
 		return entry, false
 	}
 	entry.Time = stamp
+	if entry.Service == "agent" {
+		row.Message = agentTimestamp.ReplaceAllString(row.Message, "")
+	}
 	entry.Message = logging.DiagnosticMessage(row.Message)
 	// Service stdout/stderr often has the default priority even for failures.
 	lower := strings.ToLower(entry.Message)

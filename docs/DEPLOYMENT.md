@@ -8,7 +8,7 @@ For an existing installation, follow [upgrades and restoration](OPERATIONS.md#up
 Follow these phases in order:
 
 1. [Install](#install) the verified packages on the controller and displays.
-2. [Bootstrap](#bootstrap) the controller and save its first administrator token.
+2. [Bootstrap](#bootstrap) the controller and save its first administrator setup code.
 3. [Authorize content networks](#authorize-content-networks).
 4. [Enroll the displays](#provision-displays) with a short pairing code.
 5. [Verify enrollment](#verify-enrollment) before using the dashboard or API.
@@ -189,11 +189,11 @@ Use a clean host and a hostname reachable by every display. The agent listener d
 sudo neodse-server bootstrap --agent-url wss://signage.example.net:8443
 ```
 
-Save the administrator token printed once. Bootstrap generates two self-signed certificates with independent keys. The management certificate covers the loopback IP for the local proxy. The agent listener certificate covers the hostname or IP in `--agent-url`. Either listener can use a certificate from your own CA. SQLite starts unattended by default. To encrypt SQLite, supply `--encrypt-database` at bootstrap, choose a passphrase and run `sudo neodse-server unlock` after each start.
+Keep the one-time administrator code private. It expires after 30 minutes. Bootstrap generates two self-signed certificates with independent keys. The management certificate covers the loopback IP for the local proxy. The agent listener certificate covers the hostname or IP in `--agent-url`. Either listener can use a certificate from your own CA. SQLite starts unattended by default. To encrypt SQLite, supply `--encrypt-database` at bootstrap, choose a passphrase and run `sudo neodse-server unlock` after each start.
 
 **Moving from a previous release** requires a fresh controller database.
 Back up the existing deployment first. The controller rejects databases
-created before the scoped-role schema. Bootstrap a clean installation,
+created before the display group schema. Bootstrap a clean installation,
 recreate tenants and accounts, assign roles and re-enroll displays.
 Deploy the controller, agent and GTK renderer together.
 
@@ -231,7 +231,7 @@ and [content access](ARCHITECTURE.md#content-access) for the full rules.
 
 ## Provision displays
 
-At `https://127.0.0.1:9000/`, select **API token** and enter the bootstrap administrator token. For routine access, create [local users](OPERATIONS.md#dashboard) or configure [directory groups](CONFIGURATION.md#dashboard-authentication).
+At `https://127.0.0.1:9000/`, sign in as `initial-admin` (or your chosen administrator name) with the bootstrap code in the password field. Set a permanent password. For routine access, create [local users](OPERATIONS.md#dashboard) or configure [directory groups](CONFIGURATION.md#dashboard-authentication).
 Bootstrap creates a `controller_admin` account with no tenant roles. Under
 **Controller administration → Tenants**, create a tenant for each independent
 group of displays. Select a tenant in the sidebar and open **Permissions**.

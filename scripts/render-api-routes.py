@@ -13,7 +13,7 @@ import re
 ROOT = Path(__file__).resolve().parent.parent
 PREFIX = "/api/v1"
 COLORS = {
-    "Identity": "#036982", "View": "#2563eb", "Content": "#15803d", "Alert": "#7c3aed",
+    "Groups": "#4338ca", "Identity": "#036982", "View": "#2563eb", "Content": "#15803d", "Alert": "#7c3aed",
     "CEC": "#c2410c", "System": "#be123c", "Controller": "#475569",
     "Tenant": "#0f766e", "Members": "#854d0e", "Schedules": "#a21caf",
 }
@@ -84,8 +84,8 @@ def render():
     routes = registered_routes()
     seen = set()
     out = [
-        '<svg xmlns="http://www.w3.org/2000/svg" width="2400" height="2358" '
-        'viewBox="0 0 2400 2358" role="img" aria-labelledby="api-title api-desc">',
+        '<svg xmlns="http://www.w3.org/2000/svg" width="2400" height="2820" '
+        'viewBox="0 0 2400 2820" role="img" aria-labelledby="api-title api-desc">',
         '<title id="api-title">NeoDSE API routes and request flow</title>',
         '<desc id="api-desc">All control API methods grouped by capability, including '
         'screen borders, serial peripherals and supported broadcasts. The request flow '
@@ -93,7 +93,7 @@ def render():
         'Public process liveness is separate from authenticated readiness.</desc>',
         '<defs>' + ''.join(f'<g id="icon-{name}">{markup}</g>'
                           for name, markup in ICONS.items()) + '</defs>',
-        rect(0, 0, 2400, 2358, "#ffffff", radius=0),
+        rect(0, 0, 2400, 2820, "#ffffff", radius=0),
         text(24, 65, "NeoDSE API routes and request flow", 52, weight=700),
         text(26, 103, "Methods and role capabilities from internal/server/routes.go · Endpoint contracts: internal/swagger/openapi.yaml", 19, "#475569"),
     ]
@@ -105,7 +105,7 @@ def render():
             "SESSION AND MONITORING": "monitor", "CONTENT CONTROL": "content",
             "SCHEDULING": "calendar", "ADMINISTRATION": "accounts",
             "DEVICE AND HOST CONTROL": "gear", "ALERTS AND PERIPHERALS": "alert",
-            "BROADCAST": "broadcast", "TENANTS": "accounts", "ENROLLMENT": "monitor", "DISPLAY SETTINGS": "gear",
+            "DISPLAY GROUPS": "monitor", "BROADCAST": "broadcast", "TENANTS": "accounts", "ENROLLMENT": "monitor", "DISPLAY SETTINGS": "gear",
         }[title]
         out.extend((rect(x, y, 880, height, "#f8fafc", color),
                     icon(heading_icon, x + 20, y + 11, color),
@@ -143,10 +143,7 @@ def render():
         ("GET", tenant + "/system/status", "Controller database readiness"),
         ("GET", tenant + "/events/{eventId}", "Durable delivery outcomes and receipts for one tenant"),
     ])
-    y = card(24, y, "CONTENT CONTROL", "content_manager · Tenant library and individual displays", "Content", [
-        ("GET", tenant + "/playlists", "List named playlists and linked displays"),
-        ("POST", tenant + "/playlists", "Save a playlist, link displays and publish independent copies"),
-        ("DELETE", tenant + "/playlists/{playlistId}", "Remove a playlist while keeping published content"),
+    y = card(24, y, "CONTENT CONTROL", "content_manager · Individual displays", "Content", [
         ("PUT", agent + "/playlist", "Replace the saved playlist and authorize its web destinations"),
         ("DELETE", agent + "/playlist", "Clear the saved playlist and restore the waiting screen"),
         ("POST", agent + "/playlist/sync", "Update saved playlist timing"),
@@ -158,16 +155,7 @@ def render():
         ("POST", agent + "/schedules", "Create or replace the weekly schedule"),
         ("DELETE", agent + "/schedules", "Delete the weekly schedule"),
     ])
-    y = card(24, y, "ADMINISTRATION", "controller_admin manages global accounts", "Controller", [
-        ("GET", account, "List service accounts"),
-        ("POST", account, "Create an account and issue a setup code or bearer token"),
-        ("GET", account + "/{accountId}", "Read one service account"),
-        ("PUT", account + "/{accountId}", "Replace account metadata and controller roles"),
-        ("DELETE", account + "/{accountId}", "Delete the account and revoke its token"),
-        ("POST", account + "/{accountId}/reset-password", "Invalidate sessions and issue a local password setup code"),
-        ("POST", account + "/{accountId}/rotate-token", "Replace the account's bearer token"),
-    ])
-    card(24, y, "TENANTS", "controller_admin manages tenants · Both admin roles can inspect assignments", "Controller", [
+    left = card(24, y, "TENANTS", "controller_admin manages tenants · Both admin roles can inspect assignments", "Controller", [
         ("GET", "/tenants", "List accessible tenants and caller roles"),
         ("POST", "/tenants", "Create an empty tenant"),
         ("GET", tenant, "Read one accessible tenant"),
@@ -189,18 +177,41 @@ def render():
         ("POST", agent + "/sound/{profile}", "Notification audio: info / warning / critical"),
         ("POST", agent + "/serial", "Structured beacon, buzzer, relay, device-info or status action"),
     ])
-    y = card(1496, y, "BROADCAST", "Same role as the matching single-agent action · One tenant per broadcast", "Alert", [
-        ("PUT", broadcast + "/playlist", "Replace playlists across tenant displays"),
-        ("DELETE", broadcast + "/playlist", "Clear playlists across tenant displays"),
-        ("POST", broadcast + "/playlist/sync", "Synchronize saved playlist timing"),
-        ("POST", broadcast + "/playlist/reload", "Reload active playlist pages"),
-        ("POST", broadcast + "/display/{operation}", "on / off / active / mute / volup / voldown via HDMI-CEC"),
-        ("POST", broadcast + "/display/volume", "Set the absolute HDMI-CEC audio volume"),
-        ("POST", broadcast + "/banner", "Send a message banner"),
-        ("POST", broadcast + "/border", "Highlight scoped screens with a screen border"),
-        ("POST", broadcast + "/sound/{profile}", "Play info / warning / critical notification audio"),
-        ("POST", broadcast + "/serial", "Send a structured peripheral action"),
-        ("POST", broadcast + "/{operation}", "restart / reboot / shutdown; per-target outcomes"),
+
+    def operations(scope):
+        return [
+            ("GET", scope + "/state", "Inspect common settings and differences"),
+            ("POST", scope + "/schedules", "Publish weekly power times"),
+            ("DELETE", scope + "/schedules", "Remove weekly power times"),
+            ("PUT", scope + "/playlist", "Replace playlists across selected displays"),
+            ("DELETE", scope + "/playlist", "Clear playlists across selected displays"),
+            ("POST", scope + "/playlist/sync", "Synchronize saved playlist timing"),
+            ("POST", scope + "/playlist/reload", "Reload active playlist pages"),
+            ("POST", scope + "/display/{operation}", "on / off / active / mute / volup / voldown via HDMI-CEC"),
+            ("POST", scope + "/display/volume", "Set the absolute HDMI-CEC audio volume"),
+            ("POST", scope + "/banner", "Send a message banner"),
+            ("POST", scope + "/border", "Highlight scoped screens with a screen border"),
+            ("POST", scope + "/sound/{profile}", "Play info / warning / critical notification audio"),
+            ("POST", scope + "/serial", "Send a structured peripheral action"),
+            ("POST", scope + "/{operation}", "restart / reboot / shutdown; per-target outcomes"),
+        ]
+
+    group = tenant + "/groups/{groupId}"
+    card(24, left, "DISPLAY GROUPS", "Use the current revision for group actions · The matching single-display role applies", "Groups", [
+        ("GET", tenant + "/groups", "List groups, members and revisions"),
+        ("POST", tenant + "/groups", "Create a group"),
+        ("PUT", group, "Update name and membership"),
+        ("DELETE", group, "Remove a group and retain each display’s current settings"),
+    ] + operations(group))
+    y = card(1496, y, "BROADCAST", "Same role as the matching single-agent action · One tenant per broadcast", "Alert", operations(broadcast))
+    y = card(1496, y, "ADMINISTRATION", "controller_admin manages global accounts", "Controller", [
+        ("GET", account, "List service accounts"),
+        ("POST", account, "Create an account and issue a temporary password or bearer token"),
+        ("GET", account + "/{accountId}", "Read one service account"),
+        ("PUT", account + "/{accountId}", "Replace account metadata and controller roles"),
+        ("DELETE", account + "/{accountId}", "Delete the account and revoke its token"),
+        ("POST", account + "/{accountId}/reset-password", "Invalidate sessions and issue a temporary password"),
+        ("POST", account + "/{accountId}/rotate-token", "Replace the account's bearer token"),
     ])
     y = card(1496, y, "ENROLLMENT", "tenant_admin · Select the destination tenant", "Tenant", [
         ("GET", tenant + "/inventory", "List display identities and versions"),
@@ -278,13 +289,25 @@ def render():
                 text(952, 2014, "/auth/session", 18, mono=True),
                 text(952, 2046, "GET methods and resume · POST sign in", 17),
                 text(952, 2078, "DELETE revoke browser session", 17)))
-    out.append(rect(24, 2148, 2352, 166, "#eff6ff"))
+    out.extend((rect(932, 2118, 536, 382, "#eef2ff", COLORS["Groups"]),
+                icon("monitor", 952, 2137, COLORS["Groups"]),
+                text(994, 2160, "DISPLAY GROUPS", 22, COLORS["Groups"], 700),
+                text(952, 2196, "Each display can belong to one group.", 17),
+                text(952, 2230, "Use ?revision=N to confirm group membership.", 17),
+                text(952, 2270, "Playlists and weekly power schedules", 18, weight=700),
+                text(952, 2304, "The latest publication wins for each item.", 17),
+                text(952, 2340, "Single updates only the selected display.", 17),
+                text(952, 2376, "Group updates current and future members.", 17),
+                text(952, 2412, "Broadcast updates all displays and groups,", 17),
+                text(952, 2438, "including empty groups in the tenant.", 17),
+                text(952, 2474, "New ungrouped displays start blank.", 17)))
+    out.append(rect(24, 2544, 2352, 236, "#eff6ff"))
     legend = [("Identity", "authenticated account"), ("View", "any functional role"),
               ("Content", "content_manager"), ("CEC", "cec_manager"), ("Alert", "alert_operator"),
               ("System", "system_operator"), ("Schedules", "schedule_manager"), ("Controller", "controller_admin"),
-              ("Tenant", "tenant_admin"), ("Members", "membership management")]
+              ("Tenant", "tenant_admin"), ("Members", "membership management"), ("Groups", "tenant admin or functional role")]
     for index, (capability, label) in enumerate(legend):
-        x, y = 66 + (index % 5) * 460, 2198 + (index // 5) * 66
+        x, y = 66 + (index % 5) * 460, 2594 + (index // 5) * 66
         out.extend((f'<circle cx="{x}" cy="{y}" r="12" fill="{COLORS[capability]}"/>',
                     text(x + 24, y + 6, label, 19)))
     out.append('</svg>')

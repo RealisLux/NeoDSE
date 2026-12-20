@@ -46,18 +46,22 @@
     if (path === "/api/v1/auth/session") {
       if (options.method === "POST") {
         const data = JSON.parse(options.body);
+        if (data.password === "temporary")
+          return json({ challenge: "change", password_change_required: true }, 202);
+        if (data.challenge === "change")
+          return data.new_password === "new password for viewer" && !data.password ?
+            json({ csrf: "session-viewer" }) : json({ message: "invalid password" }, 400);
         if (data.totp_action === "enroll")
           return json({ challenge: "pending", totp_secret: "setup-key", qr: "data:image/png;base64," }, 202);
         if (data.challenge === "pending")
           return data.code === "012345" && !data.password ?
             json({ csrf: "session-viewer", recovery_code: "backup" }) : json({ message: "invalid code" }, 400);
-        return json({ csrf: "session-" + (data.provider === "token" ? data.password : data.username) });
+        return json({ csrf: "session-" + (data.username) });
       }
       if (options.method === "DELETE") return new Response(null, { status: 204 });
       return json({ require_totp: false, methods: [
         { id: "example", label: "Directory", form: "password" },
-        { id: "setup", label: "Setup", form: "setup" },
-        { id: "token", label: "API token", form: "token" },
+        { id: "local", label: "Local", form: "password" },
       ] });
     }
     const login = options.headers["X-NeoDSE-CSRF"].slice(8);
@@ -74,13 +78,10 @@
     if (path === "/api/v1/service-accounts")
       return options.method === "POST" ? json({ token: "secret-once" }, 201) :
         json([{ id: "operator", name: "Operator" }, { id: "account-" + login, name: "Admin", global_roles }]);
-    if (path.endsWith("/playlists")) {
-      if (options.method === "POST") {
-        playlistRequest = JSON.parse(options.body);
-        return json({ playlist: { ...playlistRequest.playlist, id: "saved", revision: 1 } });
-      }
-      return json(playlistRequest ? [{ ...playlistRequest.playlist, id: "saved", revision: 1 }] : []);
-    }
+    if (path.endsWith("/groups")) return json(login === "empty" ? [] :
+      [{ id: "lobby", name: "Lobby", revision: 2, members: ["alpha"] }]);
+    if (path.includes("/groups/")) path = path.split("?")[0];
+    if (path.endsWith("/playlist") && options.method === "PUT") playlistRequest = JSON.parse(options.body);
     if (path === "/api/v1/tenants/demo/sounds")
       return json([{ id: "bell", name: "Lobby bell", bytes: 4096 }]);
     if (path === "/api/v1/tenants/demo/display-settings" || path === "/api/v1/tenants/demo/agents/alpha/settings") {
@@ -218,13 +219,14 @@
     return entry;
   };
 
-  // login establishes a fresh dashboard session for a requested role token.
-  const login = async (token = "admin") => {
+  // login establishes a fresh dashboard session for a requested role.
+  const login = async (role = "admin") => {
     $("logout").click();
     await until(() => !$("connect").disabled, "login ready");
-    $("provider").value = "token";
+    $("provider").value = "local";
+    $("username").value = role;
     $("provider").dispatchEvent(new Event("change"));
-    $("token").value = token;
+    $("password").value = "fixture-password";
     $("connect").click();
     await until(() => !$("dashboard").classList.contains("hidden"), "login");
   };
@@ -260,21 +262,36 @@
       await test("discovered password method establishes and revokes a browser session", async () => {
         await until(() => !$("connect").disabled && $("provider").value === "example", "provider discovery");
         $("username").value = "viewer";
-        $("token").value = "test-password";
+        $("password").value = "test-password";
         $("connect").click();
         await until(() => !$("dashboard").classList.contains("hidden"), "sign in");
-        assert($("token").value === "", "password retained");
+        assert($("password").value === "", "password retained");
         $("logout").click();
         await until(() => requests.includes("DELETE /api/v1/auth/session"), "session revocation");
+      });
+      await test("temporary passwords require a new password before dashboard access", async () => {
+        await until(() => !$("connect").disabled, "ready");
+        $("provider").value = "local";
+        $("provider").dispatchEvent(new Event("change"));
+        $("username").value = "viewer";
+        $("password").value = "temporary";
+        $("connect").click();
+        await until(() => !$("password-step").classList.contains("hidden"), "password change");
+        assert(!$("password").value && $("dashboard").classList.contains("hidden"), "premature session");
+        $("new-password").value = $("confirm-password").value = "new password for viewer";
+        $("change-password").click();
+        await until(() => !$("dashboard").classList.contains("hidden"), "sign in");
+        assert(!$("new-password").value && !$("confirm-password").value, "new password retained");
+        $("logout").click();
       });
       await test("authenticator setup waits for confirmation and clears secrets", async () => {
         await until(() => !$("connect").disabled, "ready");
         $("totp-action").value = "enroll";
-        $("token").value = "test-password";
+        $("password").value = "test-password";
         $("username").value = "viewer";
         $("connect").click();
         await until(() => $("totp-secret").value === "setup-key", "enrollment");
-        assert(!$("token").value && $("dashboard").classList.contains("hidden"), "premature session");
+        assert(!$("password").value && $("dashboard").classList.contains("hidden"), "premature session");
         $("totp-code").value = "wrong";
         $("totp-verify").click();
         await until(() => !$("totp-verify").disabled && !$("totp-code").value, "retry");
@@ -301,6 +318,7 @@
         await until(() => document.querySelector('[data-id="alpha"]'), "first tenant");
         await select("alpha");
         $("target-broadcast").click();
+        await until(() => !$("playlist-editor").disabled, "broadcast state");
         $("urls").value = "https://private.example/";
         const pending = hold("PUT /api/v1/tenants/demo/agents/broadcast/playlist");
         $("publish").click();
@@ -364,7 +382,7 @@
         $("administration").querySelector("input").value = "Operator";
         $("administration").querySelector("form").requestSubmit();
         await until(() => document.querySelector(".admin-secret[open]"), "one-time token");
-        document.querySelector(".admin-secret button").click();
+        document.querySelector(".admin-secret button:last-child").click();
         await until(() => !document.querySelector(".admin-secret"), "dismiss token");
         open("permissions");
         await until(() => document.querySelector(".admin-row input"), "permission matrix");
@@ -441,7 +459,7 @@
         panel.querySelector("input").value = "K7MP-4XRT";
         panel.querySelector("form").requestSubmit();
         await until(() => panel.textContent.includes("hall-pi · v1.2"), "review display");
-        assert(panel.textContent.includes("Production") && panel.querySelectorAll("option").length === 3, "tenant destinations");
+        assert(panel.textContent.includes("Production") && panel.querySelector("select").options.length === 3 && panel.querySelectorAll("select")[1].options[1].textContent === "Lobby", "tenant destinations");
         panel.querySelector("input").value = "Hall";
         panel.querySelector("form").requestSubmit();
         await until(() => panel.textContent.includes("Hall · ID generated-id"), "approval result");
@@ -653,7 +671,7 @@
           "previous account draft retained",
         );
       });
-      await test("playlist order, durations, selection and shared editing", async () => {
+      await test("playlist order, durations and direct publication", async () => {
         await login("content_manager");
         await select("alpha");
         document.querySelector('[data-view="playlists"]').click();
@@ -670,21 +688,11 @@
         second.querySelector('[data-move="-1"]').click();
         assert($("urls").value === "https://ops.example/", "page did not move");
         assert($("playlist-total").textContent.includes("57s"), "incorrect loop duration");
-        input($("playlist-name"), "Operations");
-        $("playlist-targets").open = true;
-        const [a, b] = $("playlist-displays").querySelectorAll("select");
-        a.value = "link";
-        a.dispatchEvent(new Event("change"));
-        b.value = "copy";
-        b.dispatchEvent(new Event("change"));
+        playlistRequest = null;
         $("publish").click();
-        await until(() => $("playlist-source").value === "saved" && !$("publish").disabled, "library publication");
-        const { playlist, copies } = playlistRequest;
-        assert(playlist.content.durations.join() === "42,0" && playlist.content.urls[0] === "https://ops.example/",
+        await until(() => playlistRequest && !$("publish").disabled, "direct publication");
+        assert(playlistRequest.durations.join() === "42,0" && playlistRequest.urls[0] === "https://ops.example/",
           "duration separated from page");
-        assert(playlist.links.join() === "alpha" && copies.join() === "beta", "display assignments");
-        assert($("playlist-displays").querySelectorAll("select")[1].value === "skip", "copy retained as target");
-        rows.firstElementChild.querySelector("[data-remove]").click();
         assert($("playlist-total").textContent.includes("continuously"), "single-page timer retained");
         playlistRequest = null;
         document.querySelector('[data-view="fleet"]').click();
@@ -1163,20 +1171,32 @@
           await until(
             () =>
               $("activity")
-                .firstElementChild?.textContent.toLowerCase()
+                .lastElementChild?.textContent.toLowerCase()
                 .includes(`beta: ${state}`),
             state,
           );
         }
+      });
+      await test("activity filters and clear work across results", async () => {
+        const status = $("activity-status");
+        status.value = "Failed";
+        status.dispatchEvent(new Event("input"));
+        assert($("activity").querySelectorAll(".activity-item").length === 1, "failed delivery filter");
+        $("activity-search").value = "other display";
+        $("activity-search").dispatchEvent(new Event("input"));
+        assert($("activity-count").textContent.startsWith("0 of 5"), "search filter");
+        $("activity-clear").click();
+        assert(!status.value && !$("activity-search").value &&
+          $("activity-count").textContent.startsWith("0 of 0"), "clear activity");
       });
       await test("navigation preserves the target and drafts but releases hidden live views", async () => {
         const open = (name) => {
           const button = document.querySelector(`[data-view="${name}"]`);
           button.click();
           assert(button.getAttribute("aria-current") === "page", "missing current page");
-          assert(Boolean($("targets").getClientRects().length) === (name === "fleet"),
+          assert(!$("targets").getClientRects().length,
             `unexpected target column on ${name}`);
-          assert(Boolean($("current-target").getClientRects().length) === (name !== "fleet"),
+          assert(Boolean($("current-target").getClientRects().length),
             `unexpected header target on ${name}`);
           for (const panel of document.querySelectorAll("[data-panel]")) {
             assert(Boolean(panel.getClientRects().length) === (panel.dataset.panel === name),
@@ -1227,10 +1247,31 @@
         assert(!$("target-dialog").open && $("current-target").textContent.includes("Production"),
           "broadcast did not persist");
         document.querySelector('[data-view="fleet"]').click();
-        assert($("workspace").contains(picker) && $("broadcast-detail").getClientRects().length,
+        assert($("target-dialog").contains(picker) && $("broadcast-detail").getClientRects().length,
           "fleet did not restore the selector in broadcast mode");
         $("target-single").click();
         assert($("selected-title").textContent === "beta", "previous display lost");
+      });
+      await test("groups share a target across playlists, borders and schedules", async () => {
+        await login();
+        $("current-target").click();
+        $("target-group").click();
+        $("group-list").querySelector("button").click();
+        await until(() => !$("playlist-editor").disabled && !$("save-schedule").disabled, "group loaded");
+        assert($("current-target").textContent.includes("Lobby"), "group label");
+        $("send-border").click();
+        $("save-schedule").click();
+        $("publish").click();
+        for (const path of ["border","schedules","playlist"])
+          await until(() => requests.some((r) => r.endsWith("/groups/lobby/" + path + "?revision=2")), path);
+      });
+      await test("broadcast publishes a weekly schedule to the whole tenant", async () => {
+        await login();
+        $("current-target").click();
+        $("target-broadcast").click();
+        await until(() => !$("save-schedule").disabled, "broadcast schedule ready");
+        $("save-schedule").click();
+        await until(() => requests.includes("POST /api/v1/tenants/demo/agents/broadcast/schedules"), "broadcast schedule");
       });
       await test("search and status filters never change the command scope", async () => {
         await login();
@@ -1254,7 +1295,7 @@
         $("target-broadcast").click();
         assert(!$("inventory").getClientRects().length && $("current-target").textContent.includes("Production"),
           "broadcast scope not explicit");
-        assert(!$("save-schedule").getClientRects().length, "schedule available in broadcast");
+        await until(() => !$("save-schedule").disabled, "broadcast schedule available");
         volume.click();
         await until(() => requests.includes("POST /api/v1/tenants/demo/agents/broadcast/display/volup"), "broadcast volume command");
         $("current-target").click();
@@ -1310,7 +1351,7 @@
           () => $("dashboard").classList.contains("hidden"),
           "authorization expiry",
         );
-        assert(!$("token").value, "expired token retained in login form");
+        assert(!$("password").value, "expired password retained in login form");
         assert(
           $("selected-title").textContent === "Select a display",
           "expired account retained selection",

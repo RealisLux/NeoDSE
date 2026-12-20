@@ -68,7 +68,7 @@ starting the service. Custom identity paths are never populated automatically.
 The packaged IPC endpoint is `/run/neodse/ui.sock`. Tests and custom packaging
 can set `agent.ui_socket` to match the renderer's `NEODSE_UI_SOCKET`.
 
-The scoped-role controller requires a fresh database. Follow the
+The controller with display groups requires a fresh database. Follow the
 [deployment guide](DEPLOYMENT.md#bootstrap) to bootstrap the controller,
 configure its address and trust settings on each display, and enroll the
 displays in their tenants. Configure logging, hardware and sound in the
@@ -129,7 +129,7 @@ the display is unpaired or assigned a different ID.
 ### Sound and peripherals
 
 Upload up to 64 custom sounds per tenant under **Tenant administration → Sound library**.
-Use mono 16-bit PCM WAV files at 44.1 kHz, at most five seconds and 445096
+Use mono or stereo 16-bit PCM WAV files at 44.1 kHz, at most ten seconds and 1768096
 bytes including metadata. Preview a sound in the browser. Assign it under
 **Display settings → Alerts**. Remove all assignments before deleting a sound.
 
@@ -338,8 +338,9 @@ that page recovers or is replaced.
 
 ## Dashboard authentication
 
-The controller supports local passwords, optional LDAP and API tokens. Use
-**API token** for the first sign-in with the bootstrap credential. Create
+The dashboard supports local passwords and optional LDAP. Enter the bootstrap
+code in the local password field and choose a new password. Reserve bearer
+tokens for direct API access by separate service accounts. Create
 tenants and copy their IDs from `GET /api/v1/session` before configuring group
 grants. See [local account setup](OPERATIONS.md#dashboard).
 
@@ -356,7 +357,6 @@ authentication:
   idle_minutes: 30
   max_minutes: 480
   disable_local: false
-  disable_token_login: false
   ldap:
     enabled: true
     type: openldap
@@ -411,12 +411,10 @@ certificate and hostname. The five-second timeout covers the entire lookup.
 Restart the controller after editing authentication settings or replacing
 secrets. Verify tenant access with a mapped account and check that an unmapped
 user is denied. Confirm a working administrator login before disabling any
-method. `disable_local` hides local sign-in and setup. `disable_token_login`
-disables token sign-in on the dashboard. Direct API bearer access remains
-available for automation and recovery. At least one dashboard method must
-remain enabled. If directory access fails, a host administrator can re-enable
-token login by setting both `require_totp` and `disable_token_login` to false
-and use [administrator recovery](OPERATIONS.md#accounts-and-roles).
+method. `disable_local` hides local sign-in. Keep at least one dashboard
+method enabled. If directory access fails, a host administrator can set
+`disable_local: false`, restart the service and use
+[administrator recovery](OPERATIONS.md#accounts-and-roles).
 
 Sessions expire after 30 idle minutes or eight hours by default. Configure
 both limits in whole minutes from 1 to 1440, with the idle limit no greater
@@ -437,8 +435,7 @@ To require TOTP, first [enroll an administrator](OPERATIONS.md#dashboard)
 and verify that they can sign in. Set `authentication.require_totp: true`
 and restart. Unenrolled users must confirm a new authenticator at their
 next password sign-in. The first enrollment relies on the primary credential,
-so protect invitations and plan the rollout with users. Required mode
-disables all dashboard token sign-in, including the bootstrap token.
+so protect invitations and plan the rollout with users.
 Direct bearer API calls remain available with the token's full permissions.
 Use separate, least-privileged service accounts and protect their tokens.
 
@@ -483,7 +480,7 @@ grants it. OpenLDAP mappings reject `nested: true`.
 
 | Field | Value or behavior |
 | --- | --- |
-| `server.listen` | Private management listener, normally `127.0.0.1:9000`. |
+| `server.api_listen` | Private management listener, normally `127.0.0.1:9000`. |
 | `server.disable_pairing` | Defaults to `false`. Set to `true` to disable new pairing codes and approvals while allowing enrolled keys to reconnect. |
 | `server.agent_listen` | IP and TCP port for direct device WebSockets, normally `0.0.0.0:8443`. |
 | `server.agent_url` | WSS origin advertised to installers. Include this hostname or IP in the agent listener certificate SAN. |
@@ -494,7 +491,7 @@ grants it. OpenLDAP mappings reject `nested: true`.
 | `server.agent_tls_cert`, `server.agent_tls_key` | Required absolute paths to the agent-facing WSS certificate chain and key. Bootstrap writes `agent-listener.crt` and `agent-listener.key`. Use a distinct private key even when both certificates have the same issuer. |
 | `server.database` | SQLite path, default `/var/lib/neodse/controller.db`. |
 | `server.plaintext_database` | Defaults to true. Bootstrap with `--encrypt-database` to create an encrypted database and keyslot. Changing the setting does not convert an existing database. |
-| `server.proxy_internal_psk` | Local service credential matching `proxy.internal_psk`. |
+| `server.proxy_internal_psk` | Required shared secret matching `proxy.internal_psk`. It authenticates requests between the proxy and controller, including on loopback. |
 | `server.event_retention_days` | Event retention from 1 to 3650 days, default 30. |
 | `server.log_level` | `info`, `verbose` or `debug`. |
 
@@ -508,18 +505,18 @@ With a shared issuing CA, give the API and agent endpoint distinct DNS names and
 
 ### LAN API access
 
-The API, dashboard and Swagger UI share `server.listen` in
+The API, dashboard and Swagger UI share `server.api_listen` in
 `/etc/neodse/server.yaml`. Use a stable private IPv4 address already assigned to
 the controller. Replace these example values throughout: `192.168.50.10:9000`
 for the controller, `192.168.50.0/24` for management clients and `eth0` for the
 LAN interface.
 
-1. **Set the LAN listener.** Change only `listen` in the existing `server:`
+1. **Set the LAN listener.** Change only `api_listen` in the existing `server:`
    mapping; keep the other keys and paths:
 
    ```yaml
    server:
-     listen: 192.168.50.10:9000
+     api_listen: 192.168.50.10:9000
    ```
 
    Use a literal private IPv4 address and an explicit port. Wildcard addresses
@@ -579,7 +576,7 @@ The server retains its loopback listener on the same port. Leave
 `proxy.backend_url: https://127.0.0.1:9000` unchanged when changing only the address.
 If you change the port, update the proxy's loopback port, firewall rules and API URLs.
 
-To remove LAN access, restore `server.listen: 127.0.0.1:9000`, restart the server,
+To remove LAN access, restore `server.api_listen: 127.0.0.1:9000`, restart the server,
 run `sudo neodse-server unlock` if the database is encrypted, and follow
 [Remove LAN API access](FIREWALL.md#remove-lan-api-access) to remove the
 associated firewall rule.

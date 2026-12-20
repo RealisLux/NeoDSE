@@ -7,6 +7,7 @@ package store
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"reflect"
 	"strings"
@@ -136,7 +137,14 @@ func TestRestoreAdministratorRecoversLockedOutAuthority(t *testing.T) {
 	if _, err := store.AuthenticateAccount(ctx, strings.Split(oldToken, "_")[1], oldToken, later); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("previous token error = %v, want not found", err)
 	}
-	authentication, err := store.AuthenticateAccount(ctx, strings.Split(token, "_")[1], token, later)
+	version, err := store.PendingLocal(ctx, "admin", sha256.Sum256([]byte(token)), later)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = store.FinishLocal(ctx, version, "fresh admin password", sha256.Sum256([]byte(token)), later); err != nil {
+		t.Fatal(err)
+	}
+	authentication, err := store.LocalAuthority(ctx, version, later)
 	if err != nil || authentication.AccountID != original.ID || !authentication.ControllerAdmin {
 		t.Fatalf("restored token authentication=%#v error=%v", authentication, err)
 	}
@@ -144,7 +152,7 @@ func TestRestoreAdministratorRecoversLockedOutAuthority(t *testing.T) {
 	if err != nil || created.ID == original.ID || created.Name != "recovery-admin" {
 		t.Fatalf("created recovery account=%#v error=%v", created, err)
 	}
-	if _, err := store.AuthenticateAccount(ctx, strings.Split(createdToken, "_")[1], createdToken, later); err != nil {
+	if _, err := store.PendingLocal(ctx, "recovery-admin", sha256.Sum256([]byte(createdToken)), later); err != nil {
 		t.Fatalf("created recovery token error = %v", err)
 	}
 }
@@ -270,14 +278,19 @@ func TestLocalCredentialLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	const password = "test password for enrollment"
-	if _, err = s.LoginLocal(ctx, input.Name, password, code, now.Add(30*time.Minute)); !errors.Is(err, ErrNotFound) {
+	if _, err = s.PendingLocal(ctx, input.Name, sha256.Sum256([]byte(code)), now.Add(30*time.Minute)); !errors.Is(err, ErrNotFound) {
 		t.Fatal("expired setup code accepted", err)
 	}
 	code, err = s.ResetLocal(ctx, a.ID, now)
 	if err != nil {
 		t.Fatal(err)
 	}
-	first, err := s.LoginLocal(ctx, input.Name, password, code, now)
+	digest := sha256.Sum256([]byte(code))
+	first, err := s.PendingLocal(ctx, input.Name, digest, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = s.FinishLocal(ctx, first, password, digest, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -295,7 +308,7 @@ func TestLocalCredentialLifecycle(t *testing.T) {
 	if _, err = s.LocalAuthority(ctx, first, now); !errors.Is(err, ErrNotFound) {
 		t.Fatal("session resumed after disable")
 	}
-	second, err := s.LoginLocal(ctx, input.Name, password, "", now)
+	second, err := s.LoginLocal(ctx, input.Name, password, now)
 	if err != nil || first == second {
 		t.Fatal("could not log back in", err)
 	}
@@ -308,7 +321,7 @@ func TestLocalCredentialLifecycle(t *testing.T) {
 		t.Fatal("expiry ignored")
 	}
 	restored, token, err := s.RestoreAdministrator(ctx, input.Name, now)
-	if err != nil || restored.Local || !restored.ControllerAdmin || token == "" {
+	if err != nil || !restored.Local || !restored.ControllerAdmin || token == "" {
 		t.Fatal("root recovery failed", err)
 	}
 	if _, err = s.LocalAuthority(ctx, second, now); !errors.Is(err, ErrNotFound) {

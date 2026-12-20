@@ -63,7 +63,7 @@ func validateServiceAccountInput(input serviceAccountInput) error {
 	return nil
 }
 
-// createServiceAccount validates input and returns the one-time token from the store.
+// createServiceAccount validates input and returns the local temporary password or API service token.
 func (s *Server) createServiceAccount(ctx context.Context, input serviceAccountInput, requireEmpty bool) (serviceAccount, string, error) {
 	input.Name = strings.TrimSpace(input.Name)
 	input.Description = strings.TrimSpace(input.Description)
@@ -87,7 +87,7 @@ func (s *Server) resetLocalRoute(w http.ResponseWriter, r *http.Request) {
 		writeAccountError(w, err, "reset")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]string{"setup_code": code})
+	writeJSON(w, http.StatusOK, map[string]string{"temporary_password": code})
 }
 
 // rotateAccountRoute rotates token material without changing tenant access.
@@ -114,7 +114,7 @@ func (s *Server) listAccountsRoute(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, result)
 }
 
-// createAccountRoute creates an account and returns its token exactly once.
+// createAccountRoute returns the initial credential once, using the field for the account type.
 func (s *Server) createAccountRoute(w http.ResponseWriter, r *http.Request) {
 	var input serviceAccountInput
 	if !decodeJSONBody(w, r, &input) {
@@ -130,7 +130,7 @@ func (s *Server) createAccountRoute(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if account.Local {
-		writeJSON(w, http.StatusCreated, map[string]any{"service_account": account, "setup_code": token})
+		writeJSON(w, http.StatusCreated, map[string]any{"service_account": account, "temporary_password": token})
 		return
 	}
 	writeJSON(w, http.StatusCreated, map[string]any{"service_account": account, "token": token})

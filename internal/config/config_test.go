@@ -208,7 +208,7 @@ func TestLoadServerDefaults(t *testing.T) {
 	authSettings := "authentication:\n  totp_key: " + key + "\n"
 	base := authSettings + `
 server:
-  listen: "127.0.0.1:9000"
+  api_listen: "127.0.0.1:9000"
   tls_cert: /tmp/server.crt
   tls_key: /tmp/server.key
   proxy_internal_psk: "` + strings.Repeat("ab", 32) + `"
@@ -282,7 +282,7 @@ server:
 		}
 	}
 
-	invalid := strings.Replace(base, "  listen:", "  log_level: trace\n  listen:", 1)
+	invalid := strings.Replace(base, "  api_listen:", "  log_level: trace\n  api_listen:", 1)
 	if _, err := LoadServer(writeConfig(t, invalid)); err == nil {
 		t.Fatal("unsupported server log level was accepted")
 	}
@@ -477,7 +477,7 @@ func TestLoadServerRejectsInvalidRetentionPathsAndCredentials(t *testing.T) {
 authentication:
   totp_key: "` + strings.Repeat("cd", 32) + `"
 server:
-  listen: "127.0.0.1:9000"
+  api_listen: "127.0.0.1:9000"
   tls_cert: %q
   tls_key: %q
   database: %q

@@ -93,13 +93,12 @@ type Server struct {
 
 // Authentication configures dashboard providers, second factors and session lifetimes.
 type Authentication struct {
-	TOTPKey           string `yaml:"totp_key"`
-	RequireTOTP       bool   `yaml:"require_totp,omitempty"`
-	DisableLocal      bool   `yaml:"disable_local,omitempty"`
-	DisableTokenLogin bool   `yaml:"disable_token_login,omitempty"`
-	LDAP              LDAP   `yaml:"ldap,omitempty"`
-	IdleMinutes       int    `yaml:"idle_minutes,omitempty"`
-	MaxMinutes        int    `yaml:"max_minutes,omitempty"`
+	TOTPKey      string `yaml:"totp_key"`
+	RequireTOTP  bool   `yaml:"require_totp,omitempty"`
+	DisableLocal bool   `yaml:"disable_local,omitempty"`
+	LDAP         LDAP   `yaml:"ldap,omitempty"`
+	IdleMinutes  int    `yaml:"idle_minutes,omitempty"`
+	MaxMinutes   int    `yaml:"max_minutes,omitempty"`
 }
 
 type LDAP struct {
@@ -130,7 +129,7 @@ type ServerSettings struct {
 	AgentTLSCert      string           `yaml:"agent_tls_cert"`
 	AgentTLSKey       string           `yaml:"agent_tls_key"`
 	AgentURL          string           `yaml:"agent_url"`
-	Listen            string           `yaml:"listen"`
+	APIListen         string           `yaml:"api_listen"`
 	TLSCert           string           `yaml:"tls_cert"`
 	TLSKey            string           `yaml:"tls_key"`
 	ProxyInternalPSK  string           `yaml:"proxy_internal_psk"`
@@ -273,8 +272,8 @@ func LoadServer(path string) (Server, error) {
 	if cfg.Server.EventRetentionDays < 1 || cfg.Server.EventRetentionDays > 3650 {
 		return cfg, errors.New("event retention is outside supported bounds")
 	}
-	if _, err := privateAddrPort(cfg.Server.Listen); err != nil {
-		return cfg, fmt.Errorf("server.listen: %w", err)
+	if _, err := privateAddrPort(cfg.Server.APIListen); err != nil {
+		return cfg, fmt.Errorf("server.api_listen: %w", err)
 	}
 	tlsPaths := []string{cfg.Server.TLSCert, cfg.Server.TLSKey, cfg.Server.AgentTLSCert, cfg.Server.AgentTLSKey}
 	seen := make(map[string]bool, len(tlsPaths))

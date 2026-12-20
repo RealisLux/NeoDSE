@@ -224,7 +224,7 @@ func TestDirectoryConfiguration(t *testing.T) {
 
 func TestProviderSelection(t *testing.T) {
 	d, _ := fixture(t)
-	cfg := config.Authentication{DisableLocal: true, DisableTokenLogin: true}
+	cfg := config.Authentication{DisableLocal: true}
 	if _, err := Providers(cfg, nil, nil); err == nil {
 		t.Fatal("no sign-in method")
 	}
@@ -234,9 +234,9 @@ func TestProviderSelection(t *testing.T) {
 		t.Fatal("LDAP-only selection", err)
 	}
 	cfg.LDAP.Enabled = false
-	cfg.DisableTokenLogin = false
+	cfg.DisableLocal = false
 	p, err = Providers(cfg, nil, nil)
-	if err != nil || len(p) != 1 || p[0].Method().ID != "token" {
-		t.Fatal("token-only selection", err)
+	if err != nil || len(p) != 1 || p[0].Method().ID != "local" {
+		t.Fatal("local-only selection", err)
 	}
 }

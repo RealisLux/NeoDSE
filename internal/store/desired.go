@@ -78,11 +78,6 @@ func updateDesired(ctx context.Context, tx *sql.Tx, tenant, eventID, source stri
 			return nil, loadErr
 		}
 		if change.Content != nil {
-			// Replacing a snapshot removes any prior association. A library
-			// publication installs its new links before this transaction commits.
-			if err := detachPlaylist(ctx, tx, tenant, agentID); err != nil {
-				return nil, err
-			}
 			record.State.Content = *change.Content
 		}
 		if change.StartAt != nil {

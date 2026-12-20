@@ -64,7 +64,7 @@ permitted network. Repeat the permitted-client check after a controller reboot.
 
 ## Remove LAN API access
 
-First restore `server.listen: 127.0.0.1:9000` and restart `neodse-server`.
+First restore `server.api_listen: 127.0.0.1:9000` and restart `neodse-server`.
 If the database is encrypted, run `sudo neodse-server unlock` as described in
 [LAN API configuration](CONFIGURATION.md#lan-api-access).
 Then remove the firewall rule, using the same zone and exact rule as when you

@@ -217,6 +217,23 @@ func (a *Agent) cecAudioTargetLocked(device cecAdapter) (uint8, error) {
 	return a.cecAudioAddress, nil
 }
 
+// Capture a bounded prefix and expose only recognized ALSA diagnostics.
+type playerError struct{ buf bytes.Buffer }
+
+func (w *playerError) Write(p []byte) (int, error) {
+	_, _ = w.buf.Write(p[:min(len(p), 4096-w.buf.Len())])
+	return len(p), nil
+}
+
+func (w *playerError) reason() string {
+	for _, reason := range []string{"Permission denied", "Device or resource busy", "No such file or directory", "No such device", "Sample format non available", "Channels count non available", "Unknown PCM", "audio open error", "write error"} {
+		if strings.Contains(w.buf.String(), reason) {
+			return " (" + reason + ")"
+		}
+	}
+	return ""
+}
+
 // playSound uses only packaged files or verified in-memory WAV data.
 func (a *Agent) playSound(profile string) error {
 	v := settings.Defaults()
@@ -248,8 +265,10 @@ func (a *Agent) playSound(profile string) error {
 		// #nosec G204 -- EXC-AGENT-AUDIO-COMMAND: both executable and file are package constants.
 		cmd = exec.CommandContext(ctx, "/usr/bin/aplay", "--", file)
 	}
+	var diagnostic playerError
+	cmd.Stderr = &diagnostic
 	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("sound: %w", err)
+		return fmt.Errorf("sound %s: %w%s", profile, err, diagnostic.reason())
 	}
 	return nil
 }

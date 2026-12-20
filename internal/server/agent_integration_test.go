@@ -409,14 +409,13 @@ func TestRealAgentIntegration(t *testing.T) {
 		}
 	}
 	route := testBase + "/agents/" + cfg.Agent.ID
-	shared := `{"playlist":{"name":"Shared","links":["` + cfg.Agent.ID + `"],"content":{"mode":"playlist","urls":["https://display.example/b","https://display.example/a"],"interval":15,"durations":[42,0]}}}`
-	event := fleetRequest(t, client, api.URL, token, "POST", testBase+"/playlists", shared)
+	event := fleetRequest(t, client, api.URL, token, "PUT", route+"/playlist", `{"urls":["https://display.example/b","https://display.example/a"],"interval":15,"durations":[42,0]}`)
 	fleetWaitEvent(t, controller, failures, event, 1, "accepted")
 	ui.mu.Lock()
 	matched := slices.Equal(ui.urls, []string{"https://display.example/b", "https://display.example/a"}) && slices.Equal(ui.durations, []int{42, 0})
 	ui.mu.Unlock()
 	if !matched {
-		t.Fatal("shared playlist order or timing lost before renderer IPC")
+		t.Fatal("playlist order or timing lost before renderer IPC")
 	}
 	const firstURL = "https://display.example/first"
 	event = fleetRequest(t, client, api.URL, token, "PUT", route+"/playlist", `{"urls":["`+firstURL+`"]}`)

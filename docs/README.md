@@ -15,7 +15,7 @@ dashboard or API to manage displays in their assigned tenants.
    and architecture. [Install](DEPLOYMENT.md#install) the server package on the
    controller and a client package on each display.
 3. [Bootstrap the controller](DEPLOYMENT.md#controller), save its database
-   passphrase and administrator token, then unlock it. [Apply the controller firewall rules](FIREWALL.md#controller-traffic)
+   passphrase and administrator setup code, then unlock it. [Apply the controller firewall rules](FIREWALL.md#controller-traffic)
    and [configure each display](DEPLOYMENT.md#configure-the-display-after-installation).
 4. [Authorize the content networks](DEPLOYMENT.md#authorize-content-networks)
    that host your pages and their supporting resources.

@@ -105,6 +105,7 @@ func (s *Store) PreviewPairing(ctx context.Context, code string, now time.Time) 
 // Approval identifies both the reviewed request and its intended destination.
 type Approval struct {
 	TenantID, AgentID, Code, RequestID, FriendlyName string
+	Group                                            Scope
 	Replace                                          bool
 }
 
@@ -137,6 +138,14 @@ func (s *Store) ApprovePairing(ctx context.Context, a Approval, now time.Time) e
 	}
 	if err != nil {
 		return mapSQLError(err)
+	}
+	if !a.Replace && a.Group.GroupID != "" {
+		if _, err = a.Group.targets(ctx, tx, a.TenantID); err != nil {
+			return err
+		}
+		if _, err = joinGroup(ctx, tx, a.TenantID, a.Group.GroupID, []string{a.AgentID}, "evt-"+identity.RandomHex(16), now); err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }

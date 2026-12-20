@@ -9,7 +9,7 @@ import { operatorRoles, showAdministration } from "./admin.js";
 import { createAPI, isCancelled } from "./api.js";
 import { displayFrames } from "./display.js";
 import {
-  eventOutcomes,
+  eventOutcomes, createActivity,
   terminalOutcome,
   canOperate,
   operationLabel,
@@ -22,9 +22,18 @@ const visibleRefreshInterval = 30000;
 let tenants = [], tenant = null, controllerAdmin = false;
 let adminController;
 const tenantBase = () => `/api/v1/tenants/${encodeURIComponent(tenant.id)}`;
-const broadcastLabel = () => `${tenant.name} · ${agents.length} ${agents.length === 1 ? "display" : "displays"}`;
+let groups = [], group = null, mixedSchedule = false;
+const recipientCount = () => group ? group.members.length : agents.length;
+function targetSummary(item = group) {
+  const count = item ? item.members.length : agents.length;
+  const name = item ? item.name : tenant.name;
+  const label = name + " · " + count + (count === 1 ? " display" : " displays");
+  if (!item) return label;
+  const members = new Set(item.members);
+  return label + " · " + agents.filter((a) => members.has(a.agent_id) && online(a)).length + " online";
+}
 const displayName = (agent) => agent.friendly_name || agent.hostname || agent.agent_id;
-const confirmationTarget = () => broadcast ? broadcastLabel() : `${displayName(selected)} (${selected.agent_id}) in ${tenant.name}`;
+const confirmationTarget = () => broadcast ? targetSummary() : `${displayName(selected)} (${selected.agent_id}) in ${tenant.name}`;
 
 let roles = new Set();
 let connected = false, active = false,
@@ -52,8 +61,7 @@ const $ = (id) => document.getElementById(id);
 const api = apiClient.request;
 const diagnostics = createDiagnostics(api);
 const playlists = createPlaylistEditor({
-  api, command, notify, displayName, trackEvent, isCancelled,
-  refreshState: () => !broadcast && selected && loadState(),
+  command, notify, confirmationTarget, refreshState: () => loadState({}, true),
 });
 
 function syncDiagnostics() {
@@ -94,6 +102,7 @@ $("theme").addEventListener("click", () => {
 // The fleet and the header dialog share one search, filter and target list.
 const targetDialog = $("target-dialog");
 $("current-target").addEventListener("click", () => {
+  displayPicker(group ? "group" : broadcast ? "broadcast" : "single");
   targetDialog.showModal();
   (broadcast ? $("target-single") : $("search")).focus();
 });
@@ -121,11 +130,6 @@ function showView(next) {
   $(view === "playlists" ? "playlist-summary" : "preview").append($("content-state"));
   const fleet = view === "fleet";
   $("workspace").classList.toggle("fleet", fleet);
-  const host = fleet ? $("workspace") : targetDialog;
-  if ($("targets").parentElement !== host) {
-    if (fleet) host.prepend($("targets"));
-    else host.append($("targets"));
-  }
   if (compact.matches) setMenu(false);
   if (view !== "fleet") {
     if (displayRequest) stopDisplay();
@@ -139,15 +143,10 @@ function showView(next) {
 document.querySelectorAll("[data-view]").forEach((button) => {
   button.addEventListener("click", () => {
     showView(button.dataset.view);
-    ($("dashboard").classList.contains("hidden") ? $("token") : $("view-title")).focus();
+    ($("dashboard").classList.contains("hidden") ? $("password") : $("view-title")).focus();
   });
 });
 
-$("picker").addEventListener("click", () => {
-  const open = $("picker").getAttribute("aria-expanded") !== "true";
-  $("picker").setAttribute("aria-expanded", String(open));
-  if (open) $("search").focus();
-});
 $("search").addEventListener("input", renderAgents);
 $("filter").addEventListener("change", renderAgents);
 
@@ -198,13 +197,30 @@ function renderSelectedAgent() {
   renderStatus($("selected-status"), selected);
 }
 
-// targetPath resolves an operation against the selected display or broadcast scope.
-const targetPath = (path) =>
-  broadcast
-    ? `${tenantBase()}/agents/broadcast/${path}`
-    : selected
-      ? `${tenantBase()}/agents/${encodeURIComponent(selected.agent_id)}/${path}`
-      : null;
+// Every control uses the same target. Group requests carry the reviewed revision.
+const targetPath = (path) => group
+  ? tenantBase() + "/groups/" + group.id + "/" + path + "?revision=" + group.revision
+  : broadcast ? tenantBase() + "/agents/broadcast/" + path
+  : selected ? tenantBase() + "/agents/" + encodeURIComponent(selected.agent_id) + "/" + path : null;
+
+function displayPicker(mode) {
+  for (const option of ["single", "group", "broadcast"])
+    $("target-" + option).setAttribute("aria-pressed", String(mode === option));
+  $("inventory").classList.toggle("hidden", mode !== "single");
+  $("group-list").classList.toggle("hidden", mode !== "group");
+  $("broadcast-scope").classList.toggle("hidden", mode !== "broadcast");
+  if (mode !== "group") return;
+  $("group-list").replaceChildren();
+  if (!groups.length) $("group-list").textContent = "No display groups in this tenant.";
+  for (const item of groups) {
+    const button = document.createElement("button");
+    button.className = "button";
+    button.textContent = targetSummary(item);
+    button.setAttribute("aria-pressed", String(item.id === group?.id));
+    button.onclick = () => selectMany(item);
+    $("group-list").append(button);
+  }
+}
 
 // sentence normalizes a message for notifications and status text.
 const sentence = (value) => {
@@ -221,41 +237,29 @@ function notify(message, error = false) {
   toastTimer = setTimeout(() => (el.className = "toast"), 6200);
 }
 
-// activity prepends one bounded entry to the browser-session activity list.
-function activity(text) {
-  const box = $("activity");
-  const empty = box.querySelector(".empty");
-  if (empty) empty.remove();
-  const item = document.createElement("div");
-  item.className = "activity-item";
-  item.innerHTML = '<span class="dot"></span><div><p></p><time></time></div>';
-  item.querySelector("p").textContent = sentence(text);
-  item.querySelector("time").textContent = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-  box.prepend(item);
-  while (box.children.length > 50) box.lastElementChild.remove();
-  return item;
-}
+const historyLog = createActivity();
+const activity = historyLog.add;
 
-// trackEvent polls a controller event until every target reaches a final outcome.
-async function trackEvent(eventID, target, operation) {
-  const eventPath = `${tenantBase()}/events/${encodeURIComponent(eventID)}`;
-  const item = activity(`${operation} accepted by controller for ${target}`);
-  for (let attempt = 0; attempt < 30; attempt += 1) {
-    await apiClient.delay(2000);
+async function trackEvent(eventID, target, operation, durable) {
+  const path = tenantBase() + "/events/" + encodeURIComponent(eventID);
+  const { update, signal } = activity(operation, target, durable ? "Saved" : "Pending");
+  for (let attempt = 0; !signal.aborted; attempt++) {
+    await apiClient.delay(attempt < 30 ? 2000 : 30000, signal);
     try {
-      const event = await (await api(eventPath)).json();
+      const event = await (await api(path, { signal })).json();
       const receipts = eventOutcomes(event);
       if (!receipts.length) continue;
-      const summary = receipts
-        .map(
-          (receipt) =>
-            `${receipt.agent_id}: ${sentence(receipt.status)}${receipt.error || receipt.reason ? ` — ${sentence(receipt.error || receipt.reason)}` : ""}`,
-        )
-        .join(" · ");
-      item.querySelector("p").textContent = `${operation} · ${summary}`;
-      item.querySelector("time").textContent = time(event.updated_at);
-      if (receipts.every(terminalOutcome)) return;
-    } catch (_) {
+      const pending = receipts.some((r) => !terminalOutcome(r));
+      const uncertain = receipts.some((r) => r.status === "uncertain");
+      const failed = receipts.some((r) => ["failed", "rejected", "unsupported"].includes(r.status));
+      const expired = receipts.some((r) => r.status === "expired");
+      const status = uncertain ? "Uncertain" : pending ? (durable ? "Pending connection" : "Pending") :
+        failed ? "Failed" : expired ? "Expired" : durable ? "Applied" : "Completed";
+      update(status, receipts.map((r) => r.agent_id + ": " + sentence(r.status) +
+        (r.error || r.reason ? " — " + sentence(r.error || r.reason) : "")), event.updated_at);
+      if (!pending) return;
+    } catch (error) {
+      if (!isCancelled(error)) update("Failed", ["Tracking stopped. " + error.message]);
       return;
     }
   }
@@ -302,7 +306,6 @@ function renderAgents() {
       .filter(Boolean).join(" · ");
     renderStatus(row.querySelector(".status"), agent);
     row.addEventListener("click", () => {
-      $("picker").setAttribute("aria-expanded", "false");
       if (selected?.agent_id === agent.agent_id && pendingSelection === null) {
         refreshVisibleDetails(agent.agent_id);
         if (online(selected)) startDisplay(agent.agent_id);
@@ -310,7 +313,6 @@ function renderAgents() {
         select(agent);
       }
       if (targetDialog.open) targetDialog.close();
-      else if ($("picker").offsetWidth) $("picker").focus();
     });
     rows.append(row);
   }
@@ -341,7 +343,7 @@ function renderCECStatus(state, summary, detail) {
 // resetSchedule restores the schedule form to its unloaded defaults.
 function resetSchedule() {
   schedule = null;
-  scheduleReady = false;
+  scheduleReady = mixedSchedule = false;
   scheduleDirty = false;
   scheduleMutation = null;
   for (const id of ["power-on", "power-off"]) $(id).value = $(id).defaultValue;
@@ -356,16 +358,15 @@ function resetSchedule() {
 function clearSelectedView() {
   stopDisplay();
   resetSchedule();
-  $("picker").setAttribute("aria-expanded", "true");
   $("selected-title").textContent = "Select a display";
-  $("selected-subtitle").textContent = "Choose a display from the fleet list";
+  $("selected-subtitle").textContent = "Choose a display in the header";
   renderStatus($("selected-status"), null);
   $("content-title").textContent = "Content state";
   $("content-detail").textContent =
     "Choose a display to inspect its desired content.";
   renderCECStatus("unknown", "CEC · —", "Select a display to view its CEC status.");
   $("schedule-note").textContent =
-    "Select a display to edit its weekly schedule";
+    "Select a target to edit its weekly schedule";
   setTargetControls();
 }
 
@@ -523,16 +524,20 @@ document.addEventListener("keydown", (event) => {
 });
 
 // loadState renders the controller-authoritative content configuration.
-async function loadState(options = {}) {
-  if (!selected) return;
+async function loadState(options = {}, force = false) {
+  if (!broadcast && !selected) return;
   const revision = ++stateLoadRevision;
   try {
     const state = await (
-      await api(`${tenantBase()}/agents/${encodeURIComponent(selected.agent_id)}/state`, options)
+      await api(targetPath("state"), options)
     ).json();
     if (revision !== stateLoadRevision) return;
     const c = state.content || {};
-    if (!broadcast) playlists.loadDisplay(selected.agent_id, state);
+    playlists.loadDisplay(state, force);
+    if (broadcast) {
+      if (!scheduleDirty && !scheduleMutation) fillSchedule(state.schedule, state.mixed_schedule);
+      return;
+    }
     $("content-title").textContent =
       c.mode === "playlist"
         ? `Playlist · revision ${state.revision}`
@@ -544,6 +549,11 @@ async function loadState(options = {}) {
         : "The built-in local status page is active.";
   } catch (e) {
     if (isCancelled(e) || revision !== stateLoadRevision) return;
+    if (broadcast) {
+      $("playlist-note").textContent = "Unable to load this target. " + sentence(e.message);
+      $("schedule-note").textContent = $("playlist-note").textContent;
+      return;
+    }
     $("content-title").textContent = "Content state unavailable";
     $("content-detail").textContent = e.message;
   }
@@ -592,7 +602,10 @@ async function command(path, options = {}) {
   if (!endpoint) return null;
   const operation =
     operationLabel(path, options.method) || sentence(path.replaceAll("/", " "));
-  const target = broadcast ? broadcastLabel() : displayName(selected);
+  const target = broadcast ? targetSummary() : displayName(selected);
+  const durable = path === "playlist" || path === "playlist/sync";
+  if (broadcast && !["playlist", "display/off", "restart", "reboot", "shutdown"].includes(path) &&
+      !confirm(operation + " for " + target + "?")) return null;
   try {
     const res = await api(endpoint, options);
     const data = res.status === 204 ? {} : await res.json();
@@ -602,14 +615,15 @@ async function command(path, options = {}) {
         : `${operation} completed`,
     );
     if (data.event_id)
-      trackEvent(data.event_id, target, operation).catch((error) => {
+      trackEvent(data.event_id, target, operation, durable).catch((error) => {
         if (!isCancelled(error)) notify(error.message, true);
       });
     else
-      activity(`${operation} completed for ${target}`);
+      activity(operation, target, durable ? "Saved" : "Completed");
     return data;
   } catch (e) {
     if (isCancelled(e)) return;
+    activity(operation, target, "Failed", e.message);
     notify(`${operation} failed: ${e.message}`, true);
     return null;
   }
@@ -618,12 +632,12 @@ async function command(path, options = {}) {
 // setTargetControls applies scope, role, readiness, and connectivity constraints.
 function setTargetControls() {
   syncDiagnostics();
-  const ready = Boolean(tenant && (broadcast ? agents.length > 0 : selected && pendingSelection === null));
-  $("target-broadcast").disabled = !tenant || !agents.length;
-  $("broadcast-title").textContent = tenant ? broadcastLabel() : "";
+  const ready = Boolean(tenant && (broadcast ? Boolean(group || agents.length || groups.length) : selected && pendingSelection === null));
+  $("target-broadcast").disabled = !tenant || (!agents.length && !groups.length);
+  $("broadcast-title").textContent = tenant ? targetSummary(null) : "";
   document
     .querySelectorAll(
-      "[data-action], [data-alert], [data-operation], [data-serial-command], #reload-content, #sync-playback, #send-banner",
+      "[data-action], [data-alert], [data-operation], [data-serial-command], #reload-content, #sync-playback, #send-banner, #send-border",
     )
     .forEach((el) => {
       const action =
@@ -633,48 +647,56 @@ function setTargetControls() {
         (el.dataset.serialCommand ? "serial" : undefined) ||
         (el.id === "reload-content" || el.id === "sync-playback"
           ? "playlist"
-          : "banner");
+          : el.id === "send-border" ? "border" : "banner");
       const requiresOnline =
-        /^(display\/|sound\/|serial$|banner$|restart$|reboot$|shutdown$)/.test(
+        /^(display\/|sound\/|serial$|banner$|border$|restart$|reboot$|shutdown$)/.test(
           action,
         );
       el.disabled =
         !ready ||
         !canOperate(roles, action) ||
-        (requiresOnline && !broadcast && !online(selected));
+        (requiresOnline && (broadcast ? !recipientCount() : !online(selected)));
     });
-  playlists.scope({
-    base: tenant && roles.has("content_manager") ? tenantBase() : null,
-    target: broadcast ? "*" : selected?.agent_id,
-    agents, pending: pendingSelection !== null,
-  });
+  playlists.scope(ready && roles.has("content_manager") ? targetPath("playlist") : null);
   const scheduleDisabled =
-    !ready || broadcast || !scheduleReady || Boolean(scheduleMutation) || !roles.has("schedule_manager");
+    !ready || !scheduleReady || Boolean(scheduleMutation) || !roles.has("schedule_manager");
   $("save-schedule").disabled = scheduleDisabled;
-  $("delete-schedule").disabled = scheduleDisabled || !schedule;
+  $("delete-schedule").disabled = scheduleDisabled || (!broadcast && !schedule);
   document
     .querySelectorAll("#schedule-panel .schedule-config input")
     .forEach((input) => (input.disabled = scheduleDisabled));
-  $("target-single").setAttribute("aria-pressed", String(!broadcast));
-  $("target-broadcast").setAttribute("aria-pressed", String(broadcast));
-  $("inventory").classList.toggle("hidden", broadcast);
-  $("broadcast-scope").classList.toggle("hidden", !broadcast);
+  if (!targetDialog.open) displayPicker(group ? "group" : broadcast ? "broadcast" : "single");
+  $("scope-title").textContent = broadcast && tenant ? targetSummary() : "";
   const label = selected
     ? `${displayName(selected)} · ${selected.agent_id.slice(0, 8)} · ${online(selected) ? "Online" : "Offline"}`
     : "Select a display";
-  $("picker").querySelector("span").textContent = label;
   $("current-target").classList.toggle("broadcast", broadcast);
-  $("target-label").textContent = broadcast ? `Broadcast · ${broadcastLabel()}`
+  $("target-label").textContent = broadcast ? `${group ? "Group" : "Broadcast"} · ${targetSummary()}`
     : tenant && selected ? `${tenant.name} · ${label}` : label;
   $("current-target").title = `Change target · ${$("target-label").textContent}`;
   $("sync-playback-at").disabled = $("sync-playback").disabled;
   $("agent-detail").classList.toggle("hidden", broadcast);
   $("broadcast-detail").classList.toggle("hidden", !broadcast);
   $("content-state").classList.toggle("hidden", broadcast);
-  document
-    .querySelectorAll("#schedule-panel .schedule-config")
-    .forEach((element) => element.classList.toggle("hidden", broadcast));
-  $("schedule-broadcast-note").classList.toggle("hidden", !broadcast);
+}
+
+function fillSchedule(value, mixed = false) {
+  resetSchedule();
+  schedule = value || null;
+  mixedSchedule = !!mixed;
+  scheduleReady = true;
+  if (schedule) {
+    $("power-on").value = schedule.power_on;
+    $("power-off").value = schedule.power_off;
+    $("schedule-enabled").checked = schedule.enabled;
+    $("schedule-reminder").checked = schedule.reminder_enabled !== false;
+    document.querySelectorAll("#schedule-days input").forEach((field) => {
+      field.checked = schedule.days.includes(field.value);
+    });
+  }
+  $("schedule-note").textContent = mixed ? "Mixed schedules · Saving replaces schedules across this scope." :
+    schedule ? "Weekly schedule loaded" : "No weekly schedule configured";
+  setTargetControls();
 }
 
 // loadSchedule loads the selected display's optional weekly power schedule.
@@ -692,23 +714,7 @@ async function loadSchedule(options = {}) {
       )
     ).json();
     if (revision !== scheduleLoadRevision) return;
-    const values = Array.isArray(response) ? response : [];
-    schedule = values[0] || null;
-    scheduleReady = true;
-    if (schedule) {
-      $("power-on").value = schedule.power_on;
-      $("power-off").value = schedule.power_off;
-      $("schedule-enabled").checked = schedule.enabled;
-      $("schedule-reminder").checked = schedule.reminder_enabled !== false;
-      document
-        .querySelectorAll("#schedule-days input")
-        .forEach(
-          (input) => (input.checked = schedule.days.includes(input.value)),
-        );
-      $("schedule-note").textContent = "Weekly schedule loaded";
-    } else {
-      $("schedule-note").textContent = "No weekly schedule configured";
-    }
+    fillSchedule(response[0]);
   } catch (e) {
     if (isCancelled(e) || revision !== scheduleLoadRevision) return;
     $("schedule-note").textContent = sentence(e.message);
@@ -733,21 +739,26 @@ function saveSchedule() {
 }
 
 function deleteSchedule() {
-  if (schedule && confirm("Remove this weekly power schedule?"))
+  if ((broadcast || schedule) && confirm("Remove the weekly schedule for " + confirmationTarget() + "?"))
     return mutateSchedule({ method: "DELETE" }, "Power schedule removed");
 }
 
 async function mutateSchedule(options, message) {
-  if (!selected || broadcast || !scheduleReady || scheduleMutation) return;
+  if ((!selected && !broadcast) || !scheduleReady || scheduleMutation) return;
+  if (broadcast && options.method === "POST" &&
+      !confirm("Replace " + (mixedSchedule ? "different schedules" : "the schedule") + " for " + confirmationTarget() + "?")) return;
   const mutation = {};
   scheduleMutation = mutation;
   setTargetControls();
   try {
-    const id = selected.agent_id;
-    await api(`${tenantBase()}/agents/${encodeURIComponent(id)}/schedules`, options);
+    const id = confirmationTarget();
+    await api(targetPath("schedules"), options);
     notify(message);
-    activity(`${message} for ${id}`);
-    await loadSchedule();
+    activity(message, id, "Saved");
+    scheduleMutation = null;
+    scheduleDirty = false;
+    if (broadcast) await loadState();
+    else await loadSchedule();
   } catch (e) {
     if (isCancelled(e)) return;
     notify(e.message, true);
@@ -780,7 +791,10 @@ function clearTenant() {
   apiClient.resetTarget();
   targetDialog.close();
   tenant = null;
-  playlists.scope({ base: null, agents: [] });
+  group = null;
+  groups = [];
+  $("group-list").replaceChildren();
+  playlists.scope(null);
   roles.clear();
   diagnostics();
   pendingSelection = null;
@@ -802,12 +816,11 @@ function clearTenant() {
   $("toast").className = "toast";
   $("server").textContent = "Unknown";
   $("server-note").textContent = "Connect to inspect controller readiness";
-  $("activity").innerHTML =
-    '<div class="empty">Commands will appear here.</div>';
+  historyLog.clear();
 }
 
 const controllerViews = ["tenants", "accounts"];
-const tenantViews = ["inventory", "enrollment", "settings", "sounds"];
+const tenantViews = ["groups", "inventory", "enrollment", "settings", "sounds"];
 
 function isAdminView() {
   return controllerViews.includes(view) || tenantViews.includes(view) || view === "permissions";
@@ -851,7 +864,7 @@ function renderWorkspace() {
     : "No tenant assignments. Contact a controller admin for access.";
   $("tenant-start").classList.toggle("hidden", !tenants.length && !controllerAdmin);
   $("tenant-start").textContent = tenants.length ? "Choose tenant" : "Manage tenants";
-  $("current-target").classList.toggle("hidden", !tenant || view === "fleet" || isAdminView());
+  $("current-target").classList.toggle("hidden", !tenant || isAdminView());
 }
 
 function loadAdministration() {
@@ -928,15 +941,25 @@ async function refresh() {
     renderWorkspace();
     setTargetControls();
     if (!tenant || !canView("fleet")) return true;
-    const [agentRes, systemRes] = await Promise.all([
+    const [agentRes, systemRes, groupRes] = await Promise.all([
       api(`${tenantBase()}/agents`, options),
       api(`${tenantBase()}/system/status`, options).catch(() => null),
+      api(tenantBase() + "/groups", options),
     ]);
-    const [nextAgents, system] = await Promise.all([
-      agentRes.json(), systemRes ? systemRes.json() : null,
+    const [nextAgents, system, nextGroups] = await Promise.all([
+      agentRes.json(), systemRes ? systemRes.json() : null, groupRes.json(),
     ]);
     if (revision !== refreshRevision) return;
     agents = nextAgents;
+    groups = nextGroups;
+    if (group && !groups.some((item) => item.id === group.id && item.revision === group.revision)) {
+      apiClient.resetTarget();
+      group = selected = null;
+      broadcast = false;
+      targetDialog.close();
+      clearSelectedView();
+      notify("Group membership changed. Select the group again to review it.", true);
+    }
     $("server").textContent = system?.status === "ready" ? "Ready" : "Degraded";
     $("server-note").textContent = system
       ? `Database: ${system.database ? "ready" : "unavailable"}`
@@ -955,6 +978,7 @@ async function refresh() {
     }
     setTargetControls();
     renderAgents();
+    if (broadcast) await loadState(options);
     if (selected && !broadcast) {
       const agentID = selected.agent_id;
       await refreshVisibleDetails(agentID, options);
@@ -977,40 +1001,33 @@ async function refresh() {
     notify(e.message, true);
   }
 }
-function revealToken(visible) {
-  $("token").type = visible ? "text" : "password";
+function revealPassword(visible) {
+  $("password").type = visible ? "text" : "password";
   $("reveal").setAttribute("aria-pressed", String(visible));
 }
-$("reveal").addEventListener("click", () => revealToken($("token").type === "password"));
+$("reveal").addEventListener("click", () => revealPassword($("password").type === "password"));
 
 function showSession(connected) {
   $("setup").classList.toggle("hidden", connected);
   $("tenant-switch").classList.toggle("hidden", !connected);
   syncNavigation();
-  $("current-target").classList.toggle("hidden", !connected || !tenant || isAdminView() || view === "fleet");
+  $("current-target").classList.toggle("hidden", !connected || !tenant || isAdminView());
   for (const id of ["dashboard", "account", "refresh"]) {
     $(id).classList.toggle("hidden", !connected);
   }
 }
 
-let challenge = "", challengeTimer, enrolledSession = "";
+let challenge = "", challengeTimer, enrolledSession = "", passwordAction = "";
 
 function loginFields() {
-  const form = $("provider").selectedOptions[0]?.dataset.form;
-  const bearer = form === "token";
-  const setup = form === "setup";
-  $("totp-options").classList.toggle("hidden", bearer);
+  $("provider-line").classList.toggle("hidden", $("provider").options.length < 2);
+  $("totp-options").classList.remove("hidden");
   $("totp-action").value = "";
-  $("username-line").classList.toggle("hidden", bearer);
-  $("setup-line").classList.toggle("hidden", !setup);
-  $("login-note").classList.toggle("hidden", bearer);
-  $("token-note").classList.toggle("hidden", !bearer);
-  $("login-note").textContent = setup ? "Use at least 15 characters for your new password." : "Sign out when you finish using this browser.";
-  $("credential-label").textContent = bearer ? "Bearer token" : setup ? "New password" : "Password";
-  $("token").placeholder = bearer ? "Paste bearer token" : $("credential-label").textContent;
-  $("token").autocomplete = bearer ? "off" : setup ? "new-password" : "current-password";
-  $("token").value = $("setup-code").value = "";
-  revealToken(false);
+  $("login-note").textContent = $("provider").value === "local"
+    ? "For first sign-in, enter your temporary password or setup code."
+    : "Use your directory username and password.";
+  $("password").value = "";
+  revealPassword(false);
 }
 $("provider").addEventListener("change", loginFields);
 for (const event of ["pointerdown", "keydown", "wheel"]) {
@@ -1019,7 +1036,7 @@ for (const event of ["pointerdown", "keydown", "wheel"]) {
 
 function connecting(busy) {
   $("connect").querySelector("span").textContent = busy ? "Connecting…" : "Connect";
-  for (const id of ["connect", "provider", "username", "setup-code", "token", "reveal", "totp-action", "totp-verify", "totp-cancel", "totp-saved"]) $(id).disabled = busy;
+  for (const id of ["connect", "provider", "username", "new-password", "confirm-password", "change-password", "cancel-password", "password", "reveal", "totp-action", "totp-verify", "totp-cancel", "totp-saved"]) $(id).disabled = busy;
 }
 
 async function connect(csrf) {
@@ -1040,9 +1057,11 @@ async function connect(csrf) {
 
 function clearVerification() {
   clearTimeout(challengeTimer);
-  challenge = enrolledSession = "";
+  challenge = enrolledSession = passwordAction = "";
   $("totp-secret").value = $("totp-code").value = $("recovery-code").value = "";
   $("totp-qr").removeAttribute("src");
+  $("password-step").classList.add("hidden");
+  $("new-password").value = $("confirm-password").value = "";
   $("totp-step").classList.add("hidden");
   $("totp-backup").classList.add("hidden");
   $("login-primary").classList.remove("hidden");
@@ -1057,6 +1076,13 @@ async function signInStep(result, action) {
       }, 300000);
     }
     challenge = result.challenge;
+    if (result.password_change_required) {
+      passwordAction = action;
+      $("login-primary").classList.add("hidden");
+      $("password-step").classList.remove("hidden");
+      $("new-password").focus();
+      return;
+    }
     const enroll = Boolean(result.totp_secret);
     const disable = action === "disable";
     $("login-primary").classList.add("hidden");
@@ -1090,7 +1116,7 @@ async function signInStep(result, action) {
 
 $("totp-cancel").addEventListener("click", () => {
   clearVerification();
-  $("token").focus();
+  $("password").focus();
 });
 $("totp-code").addEventListener("keydown", (event) => {
   if (event.key === "Enter") $("totp-verify").click();
@@ -1122,36 +1148,41 @@ $("totp-saved").addEventListener("click", async () => {
 
 $("connect").addEventListener("click", async () => {
   const provider = $("provider").value;
-  const form = $("provider").selectedOptions[0]?.dataset.form;
-  const password = $("token").value;
+  const password = $("password").value;
   const username = $("username").value.trim();
-  const code = $("setup-code").value.trim();
   const action = $("totp-action").value;
-  if (!provider || !password || (form !== "token" && !username) || (form === "setup" && !code))
-    return notify("Complete the sign-in fields.", true);
+  if (!provider || !password || !username) return notify("Complete the sign-in fields.", true);
   connecting(true);
   loginFields();
   try {
-    const result = await apiClient.browserSession("POST", {
-      provider, username: form === "token" ? "" : username,
-      password: form === "token" ? password.trim() : password,
-      totp_action: action || undefined,
-      setup_code: form === "setup" ? code : undefined,
-    });
-    if (form === "setup") {
-      $("provider").selectedIndex = 0;
-      loginFields();
-    }
-    await signInStep(result, action);
+    await signInStep(await apiClient.browserSession("POST", {
+      provider, username, password, totp_action: action || undefined,
+    }), action);
   } catch (error) {
     notify(error.message, true);
   } finally {
     connecting(false);
   }
 });
-for (const id of ["username", "setup-code", "token"]) {
+$("cancel-password").onclick = clearVerification;
+$("change-password").onclick = async () => {
+  const password = $("new-password").value;
+  if (Array.from(password).length < 15) return notify("Use at least 15 characters.", true);
+  if (password !== $("confirm-password").value) return notify("Passwords do not match.", true);
+  const pending = challenge, action = passwordAction;
+  connecting(true);
+  clearVerification();
+  try {
+    await signInStep(await apiClient.browserSession("POST", { challenge: pending, new_password: password }), action);
+  } catch (error) {
+    notify(error.message, true);
+  } finally {
+    connecting(false);
+  }
+};
+for (const id of ["username", "password", "new-password", "confirm-password"]) {
   $(id).addEventListener("keydown", (event) => {
-    if (event.key === "Enter") $("connect").click();
+    if (event.key === "Enter") $(id.endsWith("-password") ? "change-password" : "connect").click();
   });
 }
 $("refresh").addEventListener("click", async () => {
@@ -1166,7 +1197,7 @@ function logout() {
   apiClient.setSession("");
   roles = new Set();
   connected = active = false;
-  $("username").value = $("setup-code").value = "";
+  $("username").value = "";
   accountID = null;
   $("account-id").textContent = "";
   clearInterval(refreshTimer);
@@ -1174,11 +1205,11 @@ function logout() {
   tenants = [];
   $("tenant-picker").replaceChildren();
   clearTenant();
-  $("token").value = "";
-  revealToken(false);
+  $("password").value = "";
+  revealPassword(false);
   showSession(false);
   showView("fleet");
-  $("token").focus();
+  $("password").focus();
   $("connection-dot").className = "dot";
   $("connection-label").textContent = "Not connected";
   $("connection-role").textContent = "Role: —";
@@ -1197,28 +1228,31 @@ $("logout").addEventListener("click", async () => {
   }
 });
 $("target-single").addEventListener("click", async () => {
+  displayPicker("single");
+  $("search").focus();
   if (!broadcast) return;
   apiClient.resetTarget();
+  group = null;
   broadcast = false;
+  resetSchedule();
   setTargetControls();
-  if (targetDialog.open) $("search").focus();
-  const stopped = stopDisplay();
-  const transition = displayGeneration;
-  await stopped;
-  if (transition !== displayGeneration || broadcast || !selected) return;
-  // Entering broadcast may have cancelled pending single-display reads.
-  refreshVisibleDetails(selected.agent_id);
-  if (online(selected)) startDisplay(selected.agent_id);
+  if (selected) await select(selected);
 });
-$("target-broadcast").addEventListener("click", async () => {
-  if (broadcast || !tenant || !agents.length) return;
+$("target-group").onclick = () => displayPicker("group");
+$("target-broadcast").onclick = () => selectMany(null);
+
+async function selectMany(next) {
+  if (!tenant || (!next && !agents.length && !groups.length)) return;
   apiClient.resetTarget();
+  group = next;
   broadcast = true;
   pendingSelection = null;
-  setTargetControls();
+  resetSchedule();
   targetDialog.close();
-  await stopDisplay();
-});
+  setTargetControls();
+  await Promise.all([stopDisplay(), loadState()]);
+}
+
 $("reload-content").addEventListener("click", () =>
   command("playlist/reload", { method: "POST" }),
 );
@@ -1229,12 +1263,12 @@ $("sync-playback").addEventListener("click", () => {
   command("playlist/sync", {
     method: "POST",
     body: JSON.stringify({ start_at: selectedTime }),
-  }).then((data) => data && !broadcast && loadState());
+  }).then((data) => data && loadState({}, true));
 });
 document.querySelectorAll("[data-action]").forEach((el) =>
   el.addEventListener("click", () => {
     const action = el.dataset.action;
-    if (action === "playlist" && !confirm("Restore the waiting screen and unlink " + confirmationTarget() + "?")) return;
+    if (action === "playlist" && !confirm("Restore the waiting screen for " + confirmationTarget() + "?")) return;
     if (
       action === "display/off" &&
       !confirm(
@@ -1245,8 +1279,7 @@ document.querySelectorAll("[data-action]").forEach((el) =>
     command(action, { method: el.dataset.method || "POST" }).then(
       (data) => {
         if (!data || action !== "playlist") return;
-        playlists.reload();
-        if (!broadcast) loadState();
+        loadState({}, true);
       },
     );
   }),
@@ -1279,6 +1312,12 @@ function limitBannerMessage(event) {
 }
 $("banner-message").addEventListener("input", limitBannerMessage);
 $("banner-message").addEventListener("compositionend", limitBannerMessage);
+$("send-border").onclick = () => {
+  const duration = $("border-duration");
+  if (duration.reportValidity()) command("border", {method: "POST", body: JSON.stringify({
+    severity: $("border-severity").value, duration_seconds: duration.valueAsNumber,
+  })});
+};
 $("send-banner").addEventListener("click", () => {
   const message = $("banner-message").value.trim(),
     duration_seconds = Number($("banner-duration").value);

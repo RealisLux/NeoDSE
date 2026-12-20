@@ -27,7 +27,7 @@ func TestDashboardRoute(t *testing.T) {
 	if got := recorder.Header().Get("Content-Security-Policy"); got != dashboardContentSecurityPolicy {
 		t.Fatalf("Content-Security-Policy = %q", got)
 	}
-	for _, value := range []string{"NeoDSE Control", "/dashboard/logo.png", "/dashboard/app.js", "token is used once to start a browser session", "Log out", "Broadcast", "Broadcast mode", "Screen control", "Notifications", "Peripheral controller", "data-serial-command", "data-cec-badge", "data-cec-detail"} {
+	for _, value := range []string{"NeoDSE Control", "/dashboard/logo.png", "/dashboard/app.js", "Choose a new password", "Log out", "Broadcast", "Broadcast mode", "Screen control", "Notifications", "Peripheral controller", "data-serial-command", "data-cec-badge", "data-cec-detail"} {
 		if !strings.Contains(recorder.Body.String(), value) {
 			t.Errorf("dashboard does not contain %q", value)
 		}
