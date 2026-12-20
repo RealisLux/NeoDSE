@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: MIT
 // Project: https://github.com/RealisLux/NeoDSE
 
+import { displayLabel, displayLabels } from "./display.js";
 import { displayConfiguration } from "./settings.js";
 import { isCancelled } from "./api.js";
 
@@ -14,6 +15,12 @@ function element(tag, text = "", className = "") {
   node.className = className;
   node.textContent = text;
   return node;
+}
+
+function identifier(label, value) {
+  const details = element("details");
+  details.append(element("summary", label), element("code", value));
+  return details;
 }
 
 function button(title, action) {
@@ -134,10 +141,8 @@ export async function showAdministration(root, view, tenant, accountID, controll
         const label = element("label", "Destination", "form-label");
         const target = element("select", "", "field");
         target.append(new Option("New display", ""));
-        for (const item of displays) {
-          const description = [item.friendly_name, item.hostname, item.agent_id].filter(Boolean).join(" · ");
-          target.append(new Option(`Replace ${description}`, item.agent_id));
-        }
+        const labels = displayLabels(displays);
+        for (const [id, label] of labels) target.append(new Option("Replace " + label, id));
         label.append(target);
         review.append(label);
         const groupLabel = element("label", "Display group", "form-label");
@@ -157,7 +162,7 @@ export async function showAdministration(root, view, tenant, accountID, controll
         review.addEventListener("submit", async (submit) => {
           submit.preventDefault();
           if (panel.inert) return;
-          if (target.value && !confirm(`Replace display ${target.value} in ${tenant.name}? The old device will lose access. Its display ID, content and schedules will be kept.`)) return;
+          if (target.value && !confirm(`Replace display ${labels.get(target.value)} in ${tenant.name}? The old device will lose access. Its display ID, content and schedules will be kept.`)) return;
           panel.inert = true;
           try {
             const result = await post("approve", {
@@ -167,7 +172,7 @@ export async function showAdministration(root, view, tenant, accountID, controll
             });
             signal.throwIfAborted();
             panel.replaceChildren(element("h2", `Enrolled in ${tenant.name}`),
-              element("p", `${result.friendly_name || pending.hostname} · ID ${result.agent_id}`),
+              element("p", displayLabel({ ...result, hostname: pending.hostname })),
               button("Enroll another display", enrollment));
             await refreshFleet();
           } catch (error) {
@@ -203,7 +208,7 @@ export async function showAdministration(root, view, tenant, accountID, controll
     const row = element("form", "", "admin-row permissions-row");
     row.setAttribute("aria-label", account.name);
     const label = element("div");
-    label.append(element("strong", account.name + (self ? " (you)" : "")), element("p", account.id));
+    label.append(element("strong", account.name + (self ? " (you)" : "")));
     row.append(label);
     const fields = roleFields(row, roleNames, roles, self);
     const apply = element("button", "Save", "button primary");
@@ -319,7 +324,7 @@ export async function showAdministration(root, view, tenant, accountID, controll
     const status = editingAccounts
       ? (record.local ? "Local user" : "API service account") + (record.global_roles?.includes("controller_admin") ? " · Controller admin" : "") + (record.disabled ? " · Disabled" : "")
       : `${record.agent_count} displays`;
-    info.append(element("strong", record.name), element("p", status), element("code", record.id));
+    info.append(element("strong", record.name), element("p", status), identifier(editingAccounts ? "Account ID" : "Tenant ID", record.id));
     if (record.description) info.append(element("p", record.description));
     row.append(info, button("Edit", () => editor(record)));
     if (editingAccounts) {
@@ -352,6 +357,7 @@ export async function showAdministration(root, view, tenant, accountID, controll
       const base = tenants + "/" + tenant.id;
       const [groups, displays] = await Promise.all([read(base + "/groups"), read(base + "/inventory")]);
       signal.throwIfAborted();
+      const labels = displayLabels(displays);
       const owners = new Map(groups.flatMap((g) => g.members.map((id) => [id, g])));
       const path = (g) => base + "/groups" + (g.id ? "/" + g.id + "?revision=" + g.revision : "");
       function editGroup(g = {members: []}) {
@@ -363,7 +369,7 @@ export async function showAdministration(root, view, tenant, accountID, controll
         form.append(element("p", "New members receive the saved playlist and weekly schedule. Removed members keep their current settings."));
         const fields = displays.map((d) => {
           const owner = owners.get(d.agent_id);
-          const label = [d.friendly_name, d.hostname, d.agent_id, owner?.name].filter(Boolean).join(" · ");
+          const label = [labels.get(d.agent_id), owner?.name].filter(Boolean).join(" · ");
           return [d.agent_id, input(form, label, g.members.includes(d.agent_id), true)];
         });
         form.append(element("button", "Save group", "button primary"), button("Cancel", reload));
@@ -412,13 +418,15 @@ export async function showAdministration(root, view, tenant, accountID, controll
       signal.throwIfAborted();
       panel.append(element("h2", tenant.name));
       if (!displays.length) panel.append(element("p", "No displays enrolled."));
+      const labels = displayLabels(displays);
       for (const display of displays) {
         const row = element("div", "", "admin-row");
         const info = element("div");
-        info.append(element("strong", display.friendly_name || display.hostname || display.agent_id),
-          element("p", [display.hostname, display.version].filter(Boolean).join(" · ")), element("code", display.agent_id));
+        const label = labels.get(display.agent_id);
+        info.append(element("strong", label), element("p", display.version),
+          identifier("Display ID", display.agent_id));
         row.append(info, button("Remove display", () => {
-          if (confirm("Remove " + display.agent_id + " from " + tenant.name + "? This revokes its key and deletes its content, settings and schedules."))
+          if (confirm("Remove " + label + " from " + tenant.name + "? This revokes its key and deletes its content, settings and schedules."))
             save(tenants + "/" + tenant.id + "/agents/" + encodeURIComponent(display.agent_id), "DELETE");
         }));
         panel.append(row);

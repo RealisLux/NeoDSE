@@ -18,7 +18,8 @@
   let nextEvent = 0;
   const events = new Map();
   const operatorExpiry = "2090-07-12T18:35:42Z";
-  let savedAccount;
+  let savedAccount, enrolled = false;
+  const profile = (username) => ({ username, provider: "local", totp_enabled: enrolled });
 
   // json creates a JSON response for the controlled browser API.
   const json = (value, status = 200) =>
@@ -53,11 +54,25 @@
         if (data.challenge === "change")
           return data.new_password === "new password for viewer" && !data.password ?
             json({ csrf: "session-viewer" }) : json({ message: "invalid password" }, 400);
-        if (data.totp_action === "enroll")
+        if (data.totp_action) {
+          if (data.username !== "viewer" || data.provider !== "local" || data.password !== "fixture-password" ||
+              options.headers["X-NeoDSE-CSRF"] !== "session-viewer") return json({ message: "wrong credentials" }, 401);
+          if (enrolled) return json({ challenge: data.totp_action }, 202);
           return json({ challenge: "pending", totp_secret: "setup-key", qr: "data:image/png;base64," }, 202);
-        if (data.challenge === "pending")
-          return data.code === "012345" && !data.password ?
-            json({ csrf: "session-viewer", recovery_code: "backup" }) : json({ message: "invalid code" }, 400);
+        }
+        if (data.challenge === "enroll" && data.code === "654321")
+          return json({ challenge: "pending", totp_secret: "new-key", qr: "data:image/png;base64," }, 202);
+        if (data.challenge === "pending") {
+          if (data.code !== "012345" || data.password) return json({ message: "invalid code" }, 400);
+          enrolled = true;
+          return json({ csrf: "session-viewer", recovery_code: "backup" });
+        }
+        if (data.challenge === "disable" || data.challenge === "signin") {
+          if (data.code !== "654321") return json({ message: "invalid code" }, 400);
+          enrolled = data.challenge !== "disable";
+          return json({ csrf: "session-viewer" });
+        }
+        if (enrolled && data.username === "viewer") return json({ challenge: "signin" }, 202);
         return json({ csrf: "session-" + (data.username) });
       }
       if (options.method === "DELETE") return new Response(null, { status: 204 });
@@ -75,7 +90,7 @@
     const tenants = login === "unassigned" ? [] : [{ id: "demo", name: "Production", roles }];
     if (login === "multi" || login === "multi-admin") tenants.push({ id: "lab", name: "Lab", roles: ["viewer"] });
     if (path === "/api/v1/session")
-      return json({ service_account_id: "account-" + login, global_roles, tenants });
+      return json({ service_account_id: "account-" + login, profile: profile(login), global_roles, tenants });
     if (path === "/api/v1/tenants") return json(tenants);
     if (path === "/api/v1/service-accounts" && options.method === "POST") {
       savedAccount = JSON.parse(options.body);
@@ -132,7 +147,7 @@
           : (hideAlpha ? ["beta"] : ["alpha", "beta"]).map((agent_id) => ({
               agent_id,
               friendly_name: agent_id === "alpha" ? "Left lobby" : "",
-              hostname: agent_id,
+              hostname: agent_id === "alpha" ? "lobby-pi" : agent_id,
               version: "v1.2",
               status: offline ? "offline" : "online",
               is_authenticated: !offline,
@@ -169,7 +184,7 @@
       diagnosticsSignal = options.signal;
       const messages = ["agent", "gtk", "weston"].map((service, i) => JSON.stringify({
         time_us: Date.now() * 1000, service, level: ["info", "warning", "error"][i],
-        message: service + " message <b>test</b>",
+        message: ["| ", "! ", ""][i] + service + " message <b>test</b> | keep!",
       })).join("\n") + "\n";
       const bytes = new TextEncoder().encode(messages);
       return new Response(new ReadableStream({ start(controller) {
@@ -294,14 +309,26 @@
         assert(!$("new-password").value && !$("confirm-password").value, "new password retained");
         $("logout").click();
       });
-      await test("authenticator setup waits for confirmation and clears secrets", async () => {
-        await until(() => !$("connect").disabled, "ready");
-        $("totp-action").value = "enroll";
-        $("password").value = "test-password";
-        $("username").value = "viewer";
-        $("connect").click();
+      await test("profile enrollment rechecks credentials and clears secrets", async () => {
+        assert(!$("totp-action"), "optional enrollment on sign-in screen");
+        await login("viewer");
+        assert($("account-name").textContent === "viewer" && !$("account").textContent.includes("Viewer"), "sidebar identity");
+        $("profile").click();
+        assert($("profile-dialog").open && $("profile-roles").textContent.includes("Viewer") &&
+          $("profile-disable").classList.contains("hidden"), "profile roles or status");
+        $("profile-password").value = "wrong";
+        $("profile-enroll").click();
+        await until(() => $("profile-error").textContent.includes("Wrong credentials"), "password check");
+        $("profile-password").value = "fixture-password";
+        $("profile-enroll").click();
         await until(() => $("totp-secret").value === "setup-key", "enrollment");
-        assert(!$("password").value && $("dashboard").classList.contains("hidden"), "premature session");
+        $("totp-cancel").click();
+        assert(!$("profile-dialog").open && !$("totp-secret").value && !$("profile-password").value, "cancel retained secrets");
+        $("profile").click();
+        $("profile-password").value = "fixture-password";
+        $("profile-enroll").click();
+        await until(() => $("totp-secret").value === "setup-key", "enrollment retry");
+        assert(!$("profile-password").value && !$("dashboard").classList.contains("hidden"), "profile sign-in state");
         $("totp-code").value = "wrong";
         $("totp-verify").click();
         await until(() => !$("totp-verify").disabled && !$("totp-code").value, "retry");
@@ -310,8 +337,39 @@
         await until(() => $("recovery-code").value === "backup", "recovery");
         assert(!$("totp-secret").value && !$("totp-qr").hasAttribute("src"), "setup key retained");
         $("totp-saved").click();
+        assert(!$("recovery-code").value && !$("profile-dialog").open, "backup retained");
+      });
+      await test("enrolled sign-in requires a code and profile can turn verification off", async () => {
+        $("logout").click();
+        await until(() => !$("connect").disabled, "login ready");
+        $("username").value = "viewer";
+        $("password").value = "fixture-password";
+        $("connect").click();
+        await until(() => $("profile-dialog").open, "login challenge");
+        assert($("dashboard").classList.contains("hidden") && !$("totp-secret").value, "premature access");
+        $("totp-code").value = "654321";
+        $("totp-verify").click();
         await until(() => !$("dashboard").classList.contains("hidden"), "verified");
-        assert(!$("recovery-code").value, "backup retained");
+        $("profile").click();
+        assert($("profile-enroll").textContent.includes("Replace") && !$("profile-disable").classList.contains("hidden"), "enrolled controls");
+        $("profile-password").value = "fixture-password";
+        $("profile-enroll").click();
+        await until(() => !$("totp-step").classList.contains("hidden"), "verify old authenticator");
+        assert(!$("totp-secret").value, "replacement key issued before verification");
+        $("totp-code").value = "654321";
+        $("totp-verify").click();
+        await until(() => $("totp-secret").value === "new-key", "replacement key");
+        $("totp-code").value = "012345";
+        $("totp-verify").click();
+        await until(() => $("recovery-code").value === "backup", "replacement recovery");
+        $("totp-saved").click();
+        $("profile").click();
+        $("profile-password").value = "fixture-password";
+        $("profile-disable").click();
+        await until(() => !$("totp-step").classList.contains("hidden"), "disable verification");
+        $("totp-code").value = "654321";
+        $("totp-verify").click();
+        await until(() => !$("profile-dialog").open && $("profile-status").textContent === "Off", "disabled");
       });
       await test("tenant switching clears private state and cancels old requests", async () => {
         const start = requests.length;
@@ -319,6 +377,8 @@
         assert($("tenant-empty").textContent.includes("No tenant assignments"), "missing empty state");
         await login("multi");
         assert($("admin-nav").classList.contains("hidden"), "operator saw administrator controls");
+        assert($("profile-roles").textContent.includes("ProductionContent manager") &&
+          $("profile-roles").textContent.includes("LabViewer"), "roles missing before tenant selection");
         assert(!requests.slice(start).some((key) => key.includes("/agents")), "unscoped agent request");
         const choose = (id) => {
           $("tenant-picker").value = id;
@@ -350,7 +410,7 @@
         const next = hold("GET /api/v1/session");
         $("refresh").click();
         await until(() => next.called, "revocation refresh");
-        next.release({ service_account_id: "account-content", global_roles: [],
+        next.release({ service_account_id: "account-content", profile: profile("content"), global_roles: [],
           tenants: [{ id: "lab", name: "Lab", roles: ["viewer"] }] });
         await until(() => !$("tenant-empty").classList.contains("hidden"), "cleared tenant");
         assert(!$("tenant-picker").value && !$("content-detail").textContent.includes("private"),
@@ -368,7 +428,7 @@
         const revoked = hold("GET /api/v1/session");
         $("refresh").click();
         await until(() => revoked.called, "controller refresh");
-        revoked.release({ service_account_id: "account-controller", global_roles: ["controller_admin"], tenants: [] });
+        revoked.release({ service_account_id: "account-controller", profile: profile("controller"), global_roles: ["controller_admin"], tenants: [] });
         await until(() => !document.querySelector(".permissions-row"), "deleted tenant still exposed permissions");
         const split = requests.length;
         await login("tenant_admin");
@@ -496,17 +556,18 @@
         assert(panel.textContent.includes("Production") && panel.querySelector("select").options.length === 3 && panel.querySelectorAll("select")[1].options[1].textContent === "Lobby", "tenant destinations");
         panel.querySelector("input").value = "Hall";
         panel.querySelector("form").requestSubmit();
-        await until(() => panel.textContent.includes("Hall · ID generated-id"), "approval result");
+        await until(() => panel.textContent.includes("Hall (hall-pi)"), "approval result");
       });
       await test("readiness and administrator controls", async () => {
         await login();
         await select("alpha");
         assert($("selected-title").textContent === "Left lobby", "friendly name missing");
         assert(
-          $("selected-subtitle").textContent.includes("alpha · v1.2 · ID alpha"),
-          "missing hostname, version or ID",
+          $("selected-subtitle").textContent.startsWith("lobby-pi · v1.2") && !$("selected-subtitle").textContent.includes("alpha"),
+          "incorrect display details",
         );
         assert($("server").textContent === "Ready", "readiness was not shown");
+        assert($("schedule-panel").textContent.includes("HDMI-CEC in Display settings → Hardware"), "screen setup guidance missing");
         assert(
           !document.querySelector('[data-operation="reboot"]').disabled,
           "administrator reboot disabled",
@@ -620,7 +681,7 @@
         await until(() => canvas.getContext("2d").getImageData(0, 0, 1, 1).data[0] > 240,
           "next JPEG drawn into the same canvas");
         assert($("screen-content").querySelector("canvas") === canvas, "frame replaced the canvas");
-        assert(canvas.getAttribute("role") === "img" && canvas.getAttribute("aria-label").includes("alpha"),
+        assert(canvas.getAttribute("role") === "img" && canvas.getAttribute("aria-label").includes("lobby-pi"),
           "live canvas lacks an accessible label");
         $("screen-content").click();
         assert($("screen").classList.contains("expanded"), "display did not expand");
@@ -715,6 +776,7 @@
           field.dispatchEvent(new Event("input", { bubbles: true }));
         };
         assert($("urls").value.includes("alpha-private"), "current playlist missing");
+        assert($("publish").textContent === "Publish to Left lobby (lobby-pi) in Production", "publish target label");
         $("playlist-add").click();
         const second = rows.lastElementChild;
         input(second.querySelector(".page-url"), "https://ops.example/");
@@ -881,7 +943,7 @@
         pending.release({ roles: ["viewer"] });
         await pause(100);
         assert(
-          $("connection-role").textContent.includes("Controller admin"),
+          $("profile-roles").textContent.includes("Controller admin"),
           "old refresh changed current roles",
         );
       });
@@ -1169,6 +1231,8 @@
         $("logs-toggle").click();
         await until(() => $("logs-list").children.length === 3, "initial diagnostic batch");
         assert(!$("logs-list").querySelector("code b"), "message became HTML");
+        for (const line of $("logs-list").querySelectorAll("code"))
+          assert(!/^[|!]/.test(line.textContent) && line.textContent.endsWith("| keep!"), "diagnostic punctuation");
         for (const [id, value] of [["service", "gtk"], ["level", "warning"], ["search", "gtk message"]]) {
           const input = $("logs-" + id);
           input.value = value;
@@ -1258,7 +1322,7 @@
         assert($("power-on").value === "09:00", "schedule draft lost");
         open("playlists");
         assert($("urls").value === "https://draft.example/", "playlist draft lost");
-        assert($("current-target").textContent.includes("alpha"), "target changed during navigation");
+        assert($("current-target").textContent.includes("lobby-pi"), "target changed during navigation");
         open("fleet");
         await until(() => $("screen-content").querySelector("canvas"), "resumed live preview");
       });
@@ -1339,7 +1403,7 @@
       });
       await test("a changed account invalidates the old workspace even with overlapping display IDs", async () => {
         await login();
-        assert($("account-id").textContent === "account-admin", "current service account missing");
+        assert($("account-name").textContent === "admin", "account name missing");
         await select("alpha");
         $("search").value = "alpha";
         $("filter").value = "online";
@@ -1352,7 +1416,7 @@
         await until(() => changed.called, "account refresh");
         changed.release({ service_account_id: "other", roles: ["administrator"] });
         await until(() => $("dashboard").classList.contains("hidden"), "changed account sign-out");
-        assert(!$("account-id").textContent && !$("urls").value && !$("search").value &&
+        assert(!$("account-name").textContent && !$("urls").value && !$("search").value &&
           $("filter").value === "all" && !$("dashboard").textContent.includes("alpha"),
           "old account details retained");
         assert($("target-broadcast").getAttribute("aria-pressed") === "false", "broadcast mode retained");
@@ -1372,7 +1436,7 @@
           "old session reopened dashboard",
         );
         assert(
-          $("connection-role").textContent === "Role: —",
+          $("profile-roles").textContent === "",
           "old roles restored after logout",
         );
       });

@@ -53,6 +53,16 @@ test("logout and credential replacement invalidate response bodies already in fl
   assert.throws(response.check, { name: "AbortError" });
 });
 
+test("logout discards a late authenticator setup response", async () => {
+  let complete;
+  const api = createAPI(() => new Promise(resolve => { complete = resolve; }));
+  api.setSession("viewer");
+  const pending = api.browserSession("POST", { totp_action: "enroll" });
+  api.setSession("");
+  complete(new Response('{"challenge":"stale","totp_secret":"setup-key"}', { status: 202 }));
+  await assert.rejects(pending, { name: "AbortError" });
+});
+
 test("HTTP failures expose structured messages without dropping authentication", async () => {
   const api = createAPI(async (_, options) => {
     assert.equal(options.mode, "same-origin");

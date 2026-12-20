@@ -69,9 +69,11 @@
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 18 18 6M7 6h11v11"/></svg>
       </a>
       <div id="account" class="hidden">
-        <span class="form-label">Account</span>
-        <b id="account-id"></b>
-        <span id="connection-role">Role: —</span>
+        <button id="profile" aria-haspopup="dialog" aria-controls="profile-dialog">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21v-2a8 6 0 0 1 16 0v2"/></svg>
+          <span><b id="account-name"></b>My profile</span>
+          <svg aria-hidden="true"><use href="#chevron"/></svg>
+        </button>
         <button id="logout">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 4H4v16h6m-1-8h13m-5-5 5 5-5 5"/></svg>Log out
         </button>
@@ -128,14 +130,6 @@
                 <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#eye"/><path d="m3 3 18 18"/></svg>
               </button>
             </div>
-            <div class="hidden" id="totp-options">
-              <label class="form-label" for="totp-action">Two-step verification</label>
-              <select class="field" id="totp-action">
-                <option value="">Sign in</option>
-                <option value="enroll">Set up or replace authenticator</option>
-                <option value="disable">Turn off two-step verification</option>
-              </select>
-            </div>
             <button class="button primary" id="connect">
               <span>Connect</span><svg aria-hidden="true"><use href="#arrow"/></svg>
             </button>
@@ -153,27 +147,6 @@
             <input class="field" id="confirm-password" type="password" autocomplete="new-password" />
             <button class="button primary" id="change-password">Save password</button>
             <button class="button" id="cancel-password">Back to sign in</button>
-          </div>
-          <div class="hidden" id="totp-step">
-            <h2 id="totp-heading"></h2>
-            <p id="totp-hint"></p>
-            <div class="hidden" id="totp-enrollment">
-              <img id="totp-qr" alt="Scan with your authenticator app" />
-              <label class="form-label" for="totp-secret">Manual setup key</label>
-              <input class="field" id="totp-secret" readonly autocomplete="off" />
-            </div>
-            <label class="form-label" for="totp-code">Verification code</label>
-            <input class="field" id="totp-code" autocomplete="one-time-code" maxlength="32"
-              autocapitalize="none" spellcheck="false" aria-describedby="totp-hint" />
-            <button class="button primary" id="totp-verify">Verify</button>
-            <button class="button" id="totp-cancel">Back to sign in</button>
-          </div>
-          <div class="hidden" id="totp-backup">
-            <h2>Save your recovery code</h2>
-            <p>Keep this code somewhere safe, separate from your phone. You’ll need it to replace a lost authenticator. It’s shown only once.</p>
-            <label class="form-label" for="recovery-code">Recovery code</label>
-            <input class="field" id="recovery-code" readonly autocomplete="off" />
-            <button class="button primary" id="totp-saved">I’ve saved my code</button>
           </div>
         </div>
       </section>
@@ -427,6 +400,7 @@
             <section class="panel hidden" data-panel="power" id="schedule-panel">
               <div class="panel-head"><h2>Screen control</h2></div>
               <div class="stack-body">
+                <p class="panel-sub">Before using screen controls or schedules, configure HDMI-CEC in <strong>Display settings → Hardware</strong>.</p>
                 <div class="tool-grid cec-controls">
                   <button data-action="display/on" disabled>Power on</button>
                   <button data-action="display/off" disabled>Power off</button>
@@ -522,6 +496,49 @@
         </div>
       </div>
     </main>
+    <dialog id="profile-dialog" aria-labelledby="profile-heading">
+      <div class="dialog-head">
+        <h2 id="profile-heading">My profile</h2>
+        <button id="close-profile" class="icon-button" aria-label="Close profile">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6"/></svg>
+        </button>
+      </div>
+      <div class="profile-body">
+        <div id="profile-settings">
+          <b id="profile-name"></b>
+          <h3>Assigned roles</h3>
+          <dl id="profile-roles"></dl>
+          <h3>Two-step verification</h3>
+          <p id="profile-status"></p>
+          <label class="form-label" for="profile-password">Current password</label>
+          <input class="field" id="profile-password" type="password" autocomplete="current-password" />
+          <div class="profile-actions">
+            <button class="button primary" id="profile-enroll">Set up authenticator</button>
+            <button class="button danger hidden" id="profile-disable">Turn off</button>
+          </div>
+        </div>
+        <div class="hidden" id="totp-step">
+          <p id="totp-hint"></p>
+          <div class="hidden" id="totp-enrollment">
+            <img id="totp-qr" alt="Scan with your authenticator app" />
+            <label class="form-label" for="totp-secret">Manual setup key</label>
+            <input class="field" id="totp-secret" readonly autocomplete="off" />
+          </div>
+          <label class="form-label" for="totp-code">Verification code</label>
+          <input class="field" id="totp-code" autocomplete="one-time-code" maxlength="32"
+            autocapitalize="none" spellcheck="false" aria-describedby="totp-hint" />
+          <button class="button primary" id="totp-verify">Verify</button>
+          <button class="button" id="totp-cancel">Back to sign in</button>
+        </div>
+        <div class="hidden" id="totp-backup">
+          <p>Keep this code somewhere safe, separate from your phone. You’ll need it to replace a lost authenticator. It’s shown only once.</p>
+          <label class="form-label" for="recovery-code">Recovery code</label>
+          <input class="field" id="recovery-code" readonly autocomplete="off" />
+          <button class="button primary" id="totp-saved">I’ve saved my code</button>
+        </div>
+        <p id="profile-error" role="alert"></p>
+      </div>
+    </dialog>
     <div class="toast" id="toast" role="status"></div>
     <script type="module" src="/dashboard/app.js"></script>
   </body>

@@ -3,6 +3,8 @@
 // SPDX-License-Identifier: MIT
 // Project: https://github.com/RealisLux/NeoDSE
 
+import { displayLabels } from "./display.js";
+
 const groups = {
   General: [
     ["log_level", "Agent logging", ["info", "verbose", "debug"]],
@@ -121,9 +123,7 @@ export async function displayConfiguration(context) {
   const destination = element("select", "", "field");
   destination.setAttribute("aria-label", "Settings for");
   destination.append(new Option("Tenant defaults", ""));
-  for (const agent of agents) {
-    destination.append(new Option([agent.friendly_name, agent.hostname, agent.agent_id].filter(Boolean).join(" · "), agent.agent_id));
-  }
+  for (const [id, label] of displayLabels(agents)) destination.append(new Option(label, id));
   const form = element("form", "", "settings-form");
   panel.append(element("h2", tenant.name), destination, form);
   let generation = 0;
@@ -239,7 +239,11 @@ export async function displayConfiguration(context) {
         signal.throwIfAborted();
         if (id) {
           const agent = agents.find((item) => item.agent_id === id);
-          destination.selectedOptions[0].textContent = [result.friendly_name, agent.hostname, id].filter(Boolean).join(" · ");
+          agent.friendly_name = result.friendly_name;
+          const labels = displayLabels(agents);
+          for (const option of destination.options) {
+            if (option.value) option.textContent = labels.get(option.value);
+          }
         }
         await render();
         notify("Settings saved");

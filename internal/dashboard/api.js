@@ -99,7 +99,10 @@ export function createAPI(fetcher = fetch, onUnauthorized = () => {}) {
   }
 
   async function browserSession(method, data) {
+    // Logout must finish even as the local session is discarded.
+    const signal = method === "POST" ? session.signal : undefined;
     const response = await fetcher("/api/v1/auth/session", {
+      signal,
       method, mode: "same-origin",
       headers: {
         "X-NeoDSE-Browser": "1",
@@ -110,6 +113,7 @@ export function createAPI(fetcher = fetch, onUnauthorized = () => {}) {
     });
     if (method === "DELETE" && [204, 401].includes(response.status)) return;
     const result = await response.json();
+    signal?.throwIfAborted();
     if (!response.ok) throw Object.assign(new Error(result.message || "Sign-in failed"), { status: response.status });
     return result;
   }

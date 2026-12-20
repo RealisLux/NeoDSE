@@ -123,6 +123,31 @@ func TestLocalBrowserSession(t *testing.T) {
 	b.call("POST", authPath, login, 401)
 }
 
+func TestLocalProfileAfterRename(t *testing.T) {
+	cfg := Config{}
+	cfg.Authentication.TOTPKey = strings.Repeat("1a", 32)
+	s := testServerWithAgents(t, cfg)
+	now := time.Now()
+	s.now = func() time.Time { return now }
+	account, temporary, err := s.store.CreateAccount(t.Context(), store.AccountInput{Name: "first", Local: true}, false, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := testBrowser{t: t, mux: s.controllerHandler()}
+	b.call("POST", authPath, b.change("first", temporary, "a long test password"), 200)
+	if _, err := s.store.ReplaceAccount(t.Context(), account.ID, store.AccountInput{Name: "renamed"}, now); err != nil {
+		t.Fatal(err)
+	}
+	var state struct{ Profile browserProfile }
+	body := b.call("GET", "/api/v1/session", "", 200)
+	if json.Unmarshal([]byte(body), &state) != nil || state.Profile.Username != "renamed" || state.Profile.Provider != "local" {
+		t.Fatal("wrong profile after rename", body)
+	}
+	const enroll = `{"provider":"local","username":"renamed","password":"a long test password","totp_action":"enroll"}`
+	b.call("POST", authPath, enroll, 401, "X-NeoDSE-CSRF", "")
+	b.confirm(b.challenge(enroll, true), now)
+}
+
 type exampleProvider struct{ current auth.Session }
 
 func (exampleProvider) Method() auth.Method {

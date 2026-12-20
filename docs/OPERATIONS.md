@@ -32,9 +32,11 @@ Open `https://127.0.0.1:9000/` on the controller, through an SSH tunnel or with
 For automation, create an **API service account** and store its bearer token
 securely. Use one account per integration. Tokens work only on direct API calls.
 
-For [two-step verification](CONFIGURATION.md#two-step-verification-totp),
-choose **Set up or replace authenticator** before you sign in with a password.
-If required, setup opens automatically. Scan the QR code with a TOTP app or
+To enable [two-step verification](CONFIGURATION.md#two-step-verification-totp),
+sign in and open **My profile** under your account name in the sidebar.
+Enter your current password and choose **Set up authenticator**. If the
+controller requires two-step verification, setup opens automatically during
+your first sign-in. Scan the QR code with a TOTP app or
 enter the manual key. Enter the six-digit code, then save the recovery code
 somewhere secure and separate from the device. Never share the QR code or key.
 If you leave after setting a local password, return using **Local account**.
@@ -43,9 +45,10 @@ On later sign-ins, enter a fresh code. Each code works once. If you lose the
 device, sign in with your password and enter the recovery code in place of
 the six digits. Confirm the new authenticator to invalidate the previous
 authenticator and recovery code. Save the new recovery code. To switch devices
-while you still have the old one, choose **Set up or replace authenticator**
-and verify the old code first. Where policy permits, **Turn off two-step
-verification** requires the current authenticator. A password reset preserves
+while you still have the old one, open **My profile**, enter your password,
+choose **Replace authenticator** and verify a fresh code from the old device.
+Where policy permits, **Turn off** requires your password and a fresh code
+from your current authenticator. A password reset preserves
 the enrollment. If both the device and recovery code are lost, contact the
 controller administrator to provision a replacement identity.
 
@@ -60,7 +63,7 @@ drafts, filters and local activity log. Previously accepted commands continue
 in their original tenant. An account without assignments can sign in and
 needs a functional role in the selected tenant to operate displays.
 
-Check the account and roles in the sidebar. On smaller screens, open
+Open **My profile** to check controller and tenant roles. On smaller screens, open
 the sidebar with the button in the upper left. Use the target selector in
 the header from any view. Search by ID, friendly name or hostname, or filter
 by connection status. Filters only change the list.

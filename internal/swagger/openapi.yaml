@@ -448,6 +448,8 @@ paths:
         bootstrap code in the password field. For password_change_required submit
         challenge and new_password. For an authenticator challenge submit challenge
         and code. Enrollment and replacement must be confirmed before sign-in.
+        For profile changes, send the current provider, username, password and
+        totp_action. Include the session's X-NeoDSE-CSRF header throughout verification.
       requestBody:
         required: true
         content:
@@ -1790,6 +1792,14 @@ components:
       required: [service_account_id, global_roles, tenants]
       properties:
         service_account_id: { type: string }
+        profile:
+          type: object
+          description: Present for authenticated browser sessions.
+          required: [username, provider, totp_enabled]
+          properties:
+            username: { type: string }
+            provider: { type: string }
+            totp_enabled: { type: boolean }
         global_roles: { type: array, uniqueItems: true, maxItems: 1, items: { type: string, enum: [controller_admin] } }
         tenants: { type: array, items: { $ref: '#/components/schemas/Tenant' } }
     APIError:

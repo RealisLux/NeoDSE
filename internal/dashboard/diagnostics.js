@@ -29,6 +29,8 @@ export function createDiagnostics(api) {
   }
 
   function append(entry) {
+    // The level column already conveys the journal's leading severity marker.
+    entry.message = entry.message.replace(/^[|!]\s+/, "");
     const node = document.createElement("div");
     node.className = "log-entry";
     node.dataset.level = entry.level;

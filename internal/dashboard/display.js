@@ -3,6 +3,27 @@
 // SPDX-License-Identifier: MIT
 // Project: https://github.com/RealisLux/NeoDSE
 
+export const displayName = (agent) => agent.friendly_name || agent.hostname || agent.agent_id;
+
+export function displayLabel(agent) {
+  const name = displayName(agent);
+  return agent.hostname && name !== agent.hostname ? name + " (" + agent.hostname + ")" : name;
+}
+
+// Duplicate names and hostnames still need an unambiguous command target.
+export function displayLabels(agents) {
+  const labels = new Map(), counts = new Map();
+  for (const agent of agents) {
+    const label = displayLabel(agent);
+    labels.set(agent.agent_id, label);
+    counts.set(label, (counts.get(label) || 0) + 1);
+  }
+  for (const [id, label] of labels) {
+    if (counts.get(label) > 1) labels.set(id, label + " · " + id);
+  }
+  return labels;
+}
+
 const maxFrameBytes = 2 * 1024 * 1024;
 
 // displayFrames handles arbitrary HTTP chunk boundaries without buffering a whole stream.

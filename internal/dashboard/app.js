@@ -7,7 +7,7 @@ import { createPlaylistEditor, playlistSummary } from "./playlists.js";
 import { createDiagnostics } from "./diagnostics.js";
 import { operatorRoles, showAdministration } from "./admin.js";
 import { createAPI, isCancelled } from "./api.js";
-import { displayFrames } from "./display.js";
+import { displayFrames, displayName, displayLabel, displayLabels } from "./display.js";
 import {
   eventOutcomes, createActivity,
   terminalOutcome,
@@ -32,8 +32,8 @@ function targetSummary(item = group) {
   const members = new Set(item.members);
   return label + " · " + agents.filter((a) => members.has(a.agent_id) && online(a)).length + " online";
 }
-const displayName = (agent) => agent.friendly_name || agent.hostname || agent.agent_id;
-const confirmationTarget = () => broadcast ? targetSummary() : `${displayName(selected)} (${selected.agent_id}) in ${tenant.name}`;
+let labels = new Map();
+const confirmationTarget = () => broadcast ? targetSummary() : `${labels.get(selected.agent_id)} in ${tenant.name}`;
 
 let roles = new Set();
 let connected = false, active = false,
@@ -183,14 +183,20 @@ const uptime = (seconds) => {
 // online requires both controller presence and an authenticated agent session.
 const online = (agent) => agent?.status === "online" && agent.is_authenticated;
 
+function displayDetails(agent) {
+  return [
+    agent.friendly_name && agent.friendly_name !== agent.hostname && (agent.hostname || "Hostname unknown"),
+    agent.version || "Version unknown",
+    labels.get(agent.agent_id) !== displayLabel(agent) && agent.agent_id,
+  ].filter(Boolean).join(" · ");
+}
+
 // renderSelectedAgent synchronizes the selected display header with fleet state.
 function renderSelectedAgent() {
   if (!selected) return;
   $("selected-title").textContent = displayName(selected);
   $("selected-subtitle").textContent = [
-    selected.friendly_name && (selected.hostname || "Hostname unknown"),
-    selected.version || "Version unknown",
-    `ID ${selected.agent_id}`,
+    displayDetails(selected),
     uptime(selected.uptime_seconds),
     `last seen ${time(selected.last_seen)}`,
   ].filter(Boolean).join(" · ");
@@ -255,7 +261,7 @@ async function trackEvent(eventID, target, operation, durable) {
       const expired = receipts.some((r) => r.status === "expired");
       const status = uncertain ? "Uncertain" : pending ? (durable ? "Pending connection" : "Pending") :
         failed ? "Failed" : expired ? "Expired" : durable ? "Applied" : "Completed";
-      update(status, receipts.map((r) => r.agent_id + ": " + sentence(r.status) +
+      update(status, receipts.map((r) => (labels.get(r.agent_id) || r.agent_id) + ": " + sentence(r.status) +
         (r.error || r.reason ? " — " + sentence(r.error || r.reason) : "")), event.updated_at);
       if (!pending) return;
     } catch (error) {
@@ -300,9 +306,8 @@ function renderAgents() {
     row.dataset.id = agent.agent_id;
     row.setAttribute("aria-pressed", String(selected?.agent_id === agent.agent_id));
     row.querySelector(".agent-name").textContent = displayName(agent);
-    row.querySelector(".agent-meta").textContent =
-      [agent.friendly_name && (agent.hostname || "Hostname unknown"), agent.version || "Version unknown", agent.agent_id.slice(0, 8)].filter(Boolean).join(" · ");
-    row.title = [agent.agent_id, agent.friendly_name, agent.hostname, agent.version, time(agent.last_seen)]
+    row.querySelector(".agent-meta").textContent = displayDetails(agent);
+    row.title = [labels.get(agent.agent_id), agent.version, time(agent.last_seen)]
       .filter(Boolean).join(" · ");
     renderStatus(row.querySelector(".status"), agent);
     row.addEventListener("click", () => {
@@ -435,7 +440,7 @@ async function startDisplay(agentID) {
       throw new Error("Invalid display stream response.");
     const canvas = document.createElement("canvas");
     canvas.setAttribute("role", "img");
-    canvas.setAttribute("aria-label", `Read-only live display for ${agentID}`);
+    canvas.setAttribute("aria-label", `Read-only live display for ${labels.get(agentID)}`);
     canvas.tabIndex = 0;
     canvas.addEventListener("keydown", (event) => {
       if (event.key === "Enter" || event.key === " ") {
@@ -518,7 +523,7 @@ function collapseDisplay() {
 $("screen-content").addEventListener("click", expandDisplay, { capture: true });
 $("close-display").addEventListener("click", collapseDisplay);
 document.addEventListener("keydown", (event) => {
-  if (event.key !== "Escape") return;
+  if (event.key !== "Escape" || profileDialog.open) return;
   if (document.body.classList.contains("menu-open")) closeMenu();
   else collapseDisplay();
 });
@@ -602,7 +607,7 @@ async function command(path, options = {}) {
   if (!endpoint) return null;
   const operation =
     operationLabel(path, options.method) || sentence(path.replaceAll("/", " "));
-  const target = broadcast ? targetSummary() : displayName(selected);
+  const target = broadcast ? targetSummary() : labels.get(selected.agent_id);
   const durable = path === "playlist" || path === "playlist/sync";
   if (broadcast && !["playlist", "display/off", "restart", "reboot", "shutdown"].includes(path) &&
       !confirm(operation + " for " + target + "?")) return null;
@@ -668,7 +673,7 @@ function setTargetControls() {
   if (!targetDialog.open) displayPicker(group ? "group" : broadcast ? "broadcast" : "single");
   $("scope-title").textContent = broadcast && tenant ? targetSummary() : "";
   const label = selected
-    ? `${displayName(selected)} · ${selected.agent_id.slice(0, 8)} · ${online(selected) ? "Online" : "Offline"}`
+    ? `${labels.get(selected.agent_id)} · ${online(selected) ? "Online" : "Offline"}`
     : "Select a display";
   $("current-target").classList.toggle("broadcast", broadcast);
   $("target-label").textContent = broadcast ? `${group ? "Group" : "Broadcast"} · ${targetSummary()}`
@@ -799,6 +804,7 @@ function clearTenant() {
   diagnostics();
   pendingSelection = null;
   agents = [];
+  labels.clear();
   selected = null;
   schedule = null;
   broadcast = false;
@@ -912,7 +918,7 @@ async function refresh() {
     }
     const initial = accountID === null;
     accountID = session.service_account_id;
-    $("account-id").textContent = accountID;
+    renderProfile(session);
     const previousAdmin = controllerAdmin;
     const previousRoles = roles;
     controllerAdmin = session.global_roles.includes("controller_admin");
@@ -925,8 +931,6 @@ async function refresh() {
     if (tenant && changed) clearTenant();
     tenant = next;
     roles = nextRoles;
-    $("connection-role").textContent = "Roles: " +
-      ([...session.global_roles, ...roles].map((role) => sentence(role.replaceAll("_", " "))).join(", ") || "—");
     $("connection-dot").className = "dot online";
     $("connection-label").textContent = "Connected securely";
     syncNavigation();
@@ -951,6 +955,7 @@ async function refresh() {
     ]);
     if (revision !== refreshRevision) return;
     agents = nextAgents;
+    labels = displayLabels(agents);
     groups = nextGroups;
     if (group && !groups.some((item) => item.id === group.id && item.revision === group.revision)) {
       apiClient.resetTarget();
@@ -1017,12 +1022,33 @@ function showSession(connected) {
   }
 }
 
-let challenge = "", challengeTimer, enrolledSession = "", passwordAction = "";
+const profileDialog = $("profile-dialog");
+let profile, requireTOTP = false;
+let challenge = "", challengeTimer, enrolledSession = "", profileAction = "";
+
+function renderProfile(session) {
+  profile = session.profile;
+  $("account-name").textContent = $("profile-name").textContent = profile.username;
+  const list = $("profile-roles");
+  list.replaceChildren();
+  function addRoles(scope, assigned) {
+    if (!assigned?.length) return;
+    const title = document.createElement("dt"), names = document.createElement("dd");
+    title.textContent = scope;
+    names.textContent = assigned.map((role) =>
+      role === "cec_manager" ? "CEC manager" : sentence(role.replaceAll("_", " "))).join(", ");
+    list.append(title, names);
+  }
+  addRoles("Controller", session.global_roles);
+  for (const item of session.tenants) addRoles(item.name, item.roles);
+  if (!list.childElementCount) list.textContent = "No roles assigned.";
+  $("profile-status").textContent = requireTOTP ? "On · Required by controller policy" : profile.totp_enabled ? "On" : "Off";
+  $("profile-enroll").textContent = profile.totp_enabled ? "Replace authenticator" : "Set up authenticator";
+  $("profile-disable").classList.toggle("hidden", requireTOTP || !profile.totp_enabled);
+}
 
 function loginFields() {
   $("provider-line").classList.toggle("hidden", $("provider").options.length < 2);
-  $("totp-options").classList.remove("hidden");
-  $("totp-action").value = "";
   $("login-note").textContent = $("provider").value === "local"
     ? "For first sign-in, enter your temporary password or setup code."
     : "Use your directory username and password.";
@@ -1036,7 +1062,12 @@ for (const event of ["pointerdown", "keydown", "wheel"]) {
 
 function connecting(busy) {
   $("connect").querySelector("span").textContent = busy ? "Connecting…" : "Connect";
-  for (const id of ["connect", "provider", "username", "new-password", "confirm-password", "change-password", "cancel-password", "password", "reveal", "totp-action", "totp-verify", "totp-cancel", "totp-saved"]) $(id).disabled = busy;
+  for (const id of [
+    "connect", "provider", "username", "password", "reveal",
+    "new-password", "confirm-password", "change-password", "cancel-password",
+    "profile-enroll", "profile-disable", "profile-password", "close-profile",
+    "totp-verify", "totp-cancel", "totp-saved",
+  ]) $(id).disabled = busy;
 }
 
 async function connect(csrf) {
@@ -1057,7 +1088,11 @@ async function connect(csrf) {
 
 function clearVerification() {
   clearTimeout(challengeTimer);
-  challenge = enrolledSession = passwordAction = "";
+  challenge = enrolledSession = profileAction = "";
+  $("profile-password").value = $("profile-error").textContent = "";
+  $("profile-heading").textContent = "My profile";
+  $("profile-settings").classList.remove("hidden");
+  $("close-profile").classList.remove("hidden");
   $("totp-secret").value = $("totp-code").value = $("recovery-code").value = "";
   $("totp-qr").removeAttribute("src");
   $("password-step").classList.add("hidden");
@@ -1067,27 +1102,71 @@ function clearVerification() {
   $("login-primary").classList.remove("hidden");
 }
 
-async function signInStep(result, action) {
+function cancelVerification() {
+  profileDialog.close();
+  clearVerification();
+  if (!connected) $("password").focus();
+}
+
+$("profile").onclick = () => {
+  clearVerification();
+  profileDialog.showModal();
+};
+$("close-profile").onclick = $("totp-cancel").onclick = cancelVerification;
+profileDialog.oncancel = (event) => {
+  event.preventDefault();
+  if (!$("close-profile").disabled && !$("recovery-code").value) cancelVerification();
+};
+
+async function changeAuthenticator(action) {
+  const password = $("profile-password").value;
+  if (!password) {
+    $("profile-error").textContent = "Enter your current password.";
+    $("profile-password").focus();
+    return;
+  }
+  $("profile-password").value = $("profile-error").textContent = "";
+  profileAction = action;
+  connecting(true);
+  try {
+    await signInStep(await apiClient.browserSession("POST", {
+      provider: profile.provider, username: profile.username, password, totp_action: action,
+    }));
+  } catch (error) {
+    if (!isCancelled(error)) $("profile-error").textContent = sentence(error.message);
+  } finally {
+    connecting(false);
+  }
+}
+$("profile-enroll").onclick = () => changeAuthenticator("enroll");
+$("profile-disable").onclick = () => changeAuthenticator("disable");
+$("profile-password").onkeydown = (event) => {
+  if (event.key === "Enter") $("profile-enroll").click();
+};
+
+async function signInStep(result) {
   if (result.challenge) {
     if (!challenge) {
       challengeTimer = setTimeout(() => {
-        clearVerification();
-        notify("Verification expired. Sign in again.", true);
+        cancelVerification();
+        notify("Verification expired. Try again.", true);
       }, 300000);
     }
     challenge = result.challenge;
     if (result.password_change_required) {
-      passwordAction = action;
       $("login-primary").classList.add("hidden");
       $("password-step").classList.remove("hidden");
       $("new-password").focus();
       return;
     }
     const enroll = Boolean(result.totp_secret);
-    const disable = action === "disable";
-    $("login-primary").classList.add("hidden");
+    const disable = profileAction === "disable";
+    $("profile-settings").classList.add("hidden");
+    $("close-profile").classList.add("hidden");
+    $("profile-error").textContent = "";
+    $("totp-cancel").textContent = connected ? "Cancel" : "Back to sign in";
     $("totp-step").classList.remove("hidden");
-    $("totp-heading").textContent = enroll ? "Set up your authenticator" :
+    $("profile-heading").textContent = enroll ? "Set up your authenticator" :
       disable ? "Turn off two-step verification" : "Two-step verification";
     $("totp-hint").textContent = enroll ?
       "Scan the QR code or enter the setup key in your authenticator app. Then enter its six-digit code." :
@@ -1099,45 +1178,63 @@ async function signInStep(result, action) {
       $("totp-qr").src = result.qr;
     }
     $("totp-code").inputMode = enroll || disable ? "numeric" : "text";
+    if (!profileDialog.open) profileDialog.showModal();
     $("totp-code").focus();
     return;
   }
   clearVerification();
+  if (connected) {
+    // The controller retires all prior cookies after a factor change.
+    apiClient.setSession(result.csrf);
+    refresh();
+  }
   if (result.recovery_code) {
-    enrolledSession = result.csrf;
-    $("login-primary").classList.add("hidden");
+    if (!connected) enrolledSession = result.csrf;
+    $("profile-settings").classList.add("hidden");
+    $("close-profile").classList.add("hidden");
+    $("profile-heading").textContent = "Save your recovery code";
     $("totp-backup").classList.remove("hidden");
     $("recovery-code").value = result.recovery_code;
+    if (!profileDialog.open) profileDialog.showModal();
     $("recovery-code").focus();
     return;
   }
-  await connect(result.csrf);
+  profileDialog.close();
+  if (connected) notify("Two-step verification turned off.");
+  else await connect(result.csrf);
 }
 
-$("totp-cancel").addEventListener("click", () => {
-  clearVerification();
-  $("password").focus();
-});
 $("totp-code").addEventListener("keydown", (event) => {
   if (event.key === "Enter") $("totp-verify").click();
 });
 $("totp-verify").addEventListener("click", async () => {
   const code = $("totp-code").value.trim();
-  if (!challenge || !code) return notify("Enter a verification code.", true);
+  if (!challenge || !code) {
+    $("profile-error").textContent = "Enter a verification code.";
+    return;
+  }
   $("totp-code").value = "";
   connecting(true);
   try {
     await signInStep(await apiClient.browserSession("POST", { challenge, code }));
   } catch (error) {
-    if (error.status !== 400) clearVerification();
-    notify(error.message, true);
+    if (isCancelled(error)) return;
+    if (error.status === 400) {
+      $("profile-error").textContent = sentence(error.message);
+      $("totp-code").focus();
+    } else {
+      cancelVerification();
+      notify(error.message, true);
+    }
   } finally {
     connecting(false);
   }
 });
 $("totp-saved").addEventListener("click", async () => {
   const csrf = enrolledSession;
+  profileDialog.close();
   clearVerification();
+  if (connected) return notify("Two-step verification enabled.");
   connecting(true);
   try {
     await connect(csrf);
@@ -1150,14 +1247,11 @@ $("connect").addEventListener("click", async () => {
   const provider = $("provider").value;
   const password = $("password").value;
   const username = $("username").value.trim();
-  const action = $("totp-action").value;
   if (!provider || !password || !username) return notify("Complete the sign-in fields.", true);
   connecting(true);
   loginFields();
   try {
-    await signInStep(await apiClient.browserSession("POST", {
-      provider, username, password, totp_action: action || undefined,
-    }), action);
+    await signInStep(await apiClient.browserSession("POST", { provider, username, password }));
   } catch (error) {
     notify(error.message, true);
   } finally {
@@ -1169,11 +1263,11 @@ $("change-password").onclick = async () => {
   const password = $("new-password").value;
   if (Array.from(password).length < 15) return notify("Use at least 15 characters.", true);
   if (password !== $("confirm-password").value) return notify("Passwords do not match.", true);
-  const pending = challenge, action = passwordAction;
+  const pending = challenge;
   connecting(true);
   clearVerification();
   try {
-    await signInStep(await apiClient.browserSession("POST", { challenge: pending, new_password: password }), action);
+    await signInStep(await apiClient.browserSession("POST", { challenge: pending, new_password: password }));
   } catch (error) {
     notify(error.message, true);
   } finally {
@@ -1199,7 +1293,11 @@ function logout() {
   connected = active = false;
   $("username").value = "";
   accountID = null;
-  $("account-id").textContent = "";
+  profileDialog.close();
+  profile = null;
+  for (const id of ["account-name", "profile-name", "profile-roles", "profile-status"]) $(id).textContent = "";
+  $("profile-enroll").textContent = "Set up authenticator";
+  $("profile-disable").classList.add("hidden");
   clearInterval(refreshTimer);
   controllerAdmin = false;
   tenants = [];
@@ -1212,7 +1310,6 @@ function logout() {
   $("password").focus();
   $("connection-dot").className = "dot";
   $("connection-label").textContent = "Not connected";
-  $("connection-role").textContent = "Role: —";
 }
 $("logout").addEventListener("click", async () => {
   const ending = connected && apiClient.browserSession("DELETE");
@@ -1370,10 +1467,7 @@ document.querySelectorAll("#schedule-panel .schedule-config input").forEach((inp
 
 connecting(true);
 apiClient.browserSession("GET").then(async (state) => {
-  if (state.require_totp) {
-    $("totp-action").options[0].textContent = "Sign in with authenticator";
-    $("totp-action").querySelector('[value="disable"]').remove();
-  }
+  requireTOTP = state.require_totp;
   for (const { id, label, form } of state.methods) {
     const option = new Option(label, id);
     option.dataset.form = form;

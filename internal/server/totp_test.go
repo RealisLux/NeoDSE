@@ -117,13 +117,29 @@ func TestTOTPOptionalProvider(t *testing.T) {
 	dormant.call("POST", authPath, externalLogin, 200)
 	b := testBrowser{t: t, mux: old.mux}
 	enroll := strings.Replace(externalLogin, "{", `{"totp_action":"enroll",`, 1)
+	b.call("POST", authPath, externalLogin, 200)
+	checkProfile := func(enabled bool) {
+		t.Helper()
+		var state struct{ Profile browserProfile }
+		body := b.call("GET", "/api/v1/session", "", 200)
+		if json.Unmarshal([]byte(body), &state) != nil || state.Profile != (browserProfile{Username: "person", Provider: "example", TOTPEnabled: enabled}) {
+			t.Fatal("wrong browser profile", body)
+		}
+	}
+	checkProfile(false)
+	b.call("POST", authPath, enroll, 401, "X-NeoDSE-CSRF", "other")
+	b.call("POST", authPath, strings.Replace(enroll, "person", "another", 1), 401)
+	b.call("POST", authPath, strings.Replace(enroll, "valid", "wrong", 1), 401)
 	c := b.challenge(enroll, true)
+	old.call("POST", authPath, c.answer(c.otp(t, now)), 401)
+	c = b.challenge(enroll, true)
 	recovery := b.confirm(c, now)
+	checkProfile(true)
 	old.call("GET", "/api/v1/session", "", 401)
 	b.call("GET", testBase+"/agents", "", 200)
 	b.call("GET", testBase+"/inventory", "", 403)
 	now = now.Add(time.Minute)
-	replace := old.challenge(enroll, false)
+	replace := old.challenge(externalLogin, false)
 	replacement := old.challenge(replace.answer(recovery), true)
 	b.call("GET", "/api/v1/session", "", 200)
 	if old.confirm(replacement, now) == recovery {
@@ -135,8 +151,14 @@ func TestTOTPOptionalProvider(t *testing.T) {
 	b.call("POST", authPath, next.answer(recovery), 400)
 	b.call("POST", authPath, next.answer(replacement.otp(t, now)), 200)
 	now = now.Add(time.Minute)
+	current := b.challenge(enroll, false)
+	updated := b.challenge(current.answer(replacement.otp(t, now)), true)
+	b.confirm(updated, now)
+	checkProfile(true)
+	now = now.Add(time.Minute)
 	disable := b.challenge(strings.Replace(externalLogin, "{", `{"totp_action":"disable",`, 1), false)
-	b.call("POST", authPath, disable.answer(replacement.otp(t, now)), 200)
+	b.call("POST", authPath, disable.answer(updated.otp(t, now)), 200)
+	checkProfile(false)
 	dormant.call("GET", "/api/v1/session", "", 401)
 	b.call("POST", authPath, externalLogin, 200)
 }

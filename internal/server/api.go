@@ -53,6 +53,7 @@ const (
 // Principal is the authenticated identity installed by middleware.
 type Principal struct {
 	authority        auth.Session
+	profile          *browserProfile
 	grants           map[string][]string
 	ServiceAccountID string
 	Roles            map[Role]bool
@@ -192,7 +193,15 @@ func (s *Server) authenticateRequest(r *http.Request) (Principal, error) {
 		browser.idle = s.now().Add(s.idleTimeout())
 		s.browserMu.Unlock()
 	}
-	return Principal{ServiceAccountID: user.AccountID, ControllerAdmin: user.ControllerAdmin, TenantID: r.PathValue("tenantId"), grants: user.Grants, authority: authority}, nil
+	p := Principal{ServiceAccountID: user.AccountID, ControllerAdmin: user.ControllerAdmin, TenantID: r.PathValue("tenantId"), grants: user.Grants, authority: authority}
+	if browser != nil {
+		profile := browser.profile
+		if user.AccountName != "" {
+			profile.Username = user.AccountName
+		}
+		p.profile = &profile
+	}
+	return p, nil
 }
 
 // loadTenant resolves permissions for exactly the tenant in the path.

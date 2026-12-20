@@ -5,7 +5,19 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import { displayFrames } from "./display.js";
+import { displayFrames, displayLabels } from "./display.js";
+
+test("display labels show IDs only for missing or duplicate names and hosts", () => {
+  const labels = displayLabels([
+    { agent_id: "1", friendly_name: "Lobby", hostname: "pi" },
+    { agent_id: "2", friendly_name: "Lobby", hostname: "other" },
+    { agent_id: "3", hostname: "hall" },
+    { agent_id: "4", hostname: "hall" },
+    { agent_id: "5" },
+    { agent_id: "6", friendly_name: "cafe", hostname: "cafe" },
+  ]);
+  assert.deepEqual([...labels.values()], ["Lobby (pi)", "Lobby (other)", "hall · 3", "hall · 4", "5", "cafe"]);
+});
 
 // framed prefixes a fixture with its network-order byte length.
 function framed(bytes) {

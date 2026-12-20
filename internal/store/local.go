@@ -81,7 +81,7 @@ func (s *Store) LoginLocal(ctx context.Context, name, password string, now time.
 // LocalAuthority loads current privileges and rejects retired credential versions.
 func (s *Store) LocalAuthority(ctx context.Context, version string, now time.Time) (Authentication, error) {
 	var a Authentication
-	err := s.db.QueryRowContext(ctx, `SELECT id,controller_admin FROM service_accounts WHERE local_version=? AND local=1 AND password_hash IS NOT NULL AND disabled=0 AND (expires_at IS NULL OR expires_at>?)`, version, storeTimestamp(now)).Scan(&a.AccountID, &a.ControllerAdmin)
+	err := s.db.QueryRowContext(ctx, `SELECT id,name,controller_admin FROM service_accounts WHERE local_version=? AND local=1 AND password_hash IS NOT NULL AND disabled=0 AND (expires_at IS NULL OR expires_at>?)`, version, storeTimestamp(now)).Scan(&a.AccountID, &a.AccountName, &a.ControllerAdmin)
 	if err != nil {
 		return Authentication{}, mapSQLError(err)
 	}

@@ -23,8 +23,15 @@ const browserCookie = "__Host-neodse"
 
 type sessionKey [32]byte
 
+type browserProfile struct {
+	Username    string `json:"username"`
+	Provider    string `json:"provider"`
+	TOTPEnabled bool   `json:"totp_enabled"`
+}
+
 type browserSession struct {
 	accountID     string
+	profile       browserProfile
 	csrf          string
 	authority     auth.Session
 	expires, idle time.Time // idle is protected by browserMu
@@ -85,7 +92,7 @@ func (s *Server) browserRoute(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, 200, map[string]any{"methods": methods, "csrf": csrf, "require_totp": s.config.Authentication.RequireTOTP})
 	case http.MethodPost:
-		s.login(w, r)
+		s.login(w, r, b)
 	case http.MethodDelete:
 		if b == nil || b.csrf != r.Header.Get("X-NeoDSE-CSRF") {
 			writeAPIError(w, 401, "unauthorized")
@@ -101,7 +108,7 @@ func setBrowserCookie(w http.ResponseWriter, value string, age int) {
 	http.SetCookie(w, &http.Cookie{Name: browserCookie, Value: value, Path: "/", Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode, MaxAge: age})
 }
 
-func (s *Server) login(w http.ResponseWriter, r *http.Request) {
+func (s *Server) login(w http.ResponseWriter, r *http.Request, b *browserSession) {
 	if !s.loginAttempts.allow(r.RemoteAddr, s.now(), 15, 120) {
 		writeAPIError(w, 429, "too many login attempts")
 		return
@@ -158,13 +165,24 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, 400, "invalid authenticator action")
 		return
 	}
+	// A profile change reauthenticates the same account, even if another
+	// tab has replaced the browser cookie since the dialog was opened.
+	var profileCSRF, profileAccount string
+	if input.Action != "" && (b != nil || r.Header.Get("X-NeoDSE-CSRF") != "") {
+		current, err := s.authenticateRequest(r)
+		if err != nil || current.profile == nil || current.profile.Provider != input.Provider || current.profile.Username != input.Username {
+			writeAPIError(w, 401, "session changed, sign in again")
+			return
+		}
+		profileCSRF, profileAccount = r.Header.Get("X-NeoDSE-CSRF"), current.ServiceAccountID
+	}
 	if input.Username == "" || len(input.Username) > 128 || input.Password == "" || len(input.Password) > 1024 || strings.ContainsAny(input.Username, "\r\n\x00") || strings.ContainsRune(input.Password, 0) {
 		writeAPIError(w, 400, "invalid login fields")
 		return
 	}
 	now := s.now()
 	session, err := provider.Login(r.Context(), input.Credentials, now)
-	if input.Provider == "local" && errors.Is(err, store.ErrNotFound) {
+	if profileCSRF == "" && input.Provider == "local" && errors.Is(err, store.ErrNotFound) {
 		digest := sha256.Sum256([]byte(input.Password))
 		version, e := s.store.PendingLocal(r.Context(), input.Username, digest, now)
 		if e == nil {
@@ -182,6 +200,9 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	var user auth.Identity
 	if err == nil {
 		user, err = session(r.Context(), now)
+		if err == nil && profileCSRF != "" && user.AccountID != profileAccount {
+			err = store.ErrNotFound
+		}
 	}
 	if err != nil {
 		if !errors.Is(err, store.ErrNotFound) {
@@ -194,7 +215,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	}
 	s.startTOTP(w, r, &pendingLogin{
 		authority: session, id: user.AccountID, provider: input.Provider,
-		username: input.Username, action: input.Action, expires: s.now().Add(5 * time.Minute),
+		username: input.Username, action: input.Action, profileCSRF: profileCSRF, expires: s.now().Add(5 * time.Minute),
 	})
 }
 
@@ -234,9 +255,10 @@ func (s *Server) completePassword(w http.ResponseWriter, r *http.Request, challe
 	s.startTOTP(w, r, p)
 }
 
-func (s *Server) issueBrowserSession(w http.ResponseWriter, r *http.Request, session auth.Session, id, provider, recovery string) {
+func (s *Server) issueBrowserSession(w http.ResponseWriter, r *http.Request, session auth.Session, p *pendingLogin, recovery string) {
 	now := s.now()
-	b := &browserSession{accountID: id, csrf: identity.RandomHex(32), authority: session}
+	b := &browserSession{accountID: p.id, csrf: identity.RandomHex(32), authority: session,
+		profile: browserProfile{Username: p.username, Provider: p.provider, TOTPEnabled: p.sealed != nil}}
 	secret := identity.RandomHex(32)
 	b.expires = now.Add(time.Duration(s.config.Authentication.MaxMinutes) * time.Minute)
 	b.idle = now.Add(s.idleTimeout())
@@ -255,7 +277,7 @@ func (s *Server) issueBrowserSession(w http.ResponseWriter, r *http.Request, ses
 	s.browsers[sha256.Sum256([]byte(secret))] = b
 	s.browserMu.Unlock()
 	setBrowserCookie(w, secret, 0)
-	s.logAPIOutcome(r, id, 200, "provider", provider)
+	s.logAPIOutcome(r, p.id, 200, "provider", p.provider)
 	result := map[string]string{"csrf": b.csrf}
 	if recovery != "" {
 		result["recovery_code"] = recovery

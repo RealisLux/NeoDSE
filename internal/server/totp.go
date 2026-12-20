@@ -25,6 +25,7 @@ type pendingLogin struct {
 	setupDigest                    [32]byte
 	authority                      auth.Session
 	id, provider, username, action string
+	profileCSRF                    string
 	expires                        time.Time
 	sealed                         []byte
 	newSecret                      string
@@ -97,6 +98,13 @@ func (s *Server) completeTOTP(w http.ResponseWriter, r *http.Request, challenge,
 	if p == nil || p.setupVersion != "" || !now.Before(p.expires) {
 		writeAPIError(w, 401, "challenge expired, sign in again")
 		return
+	}
+	if p.profileCSRF != "" {
+		b := s.browserSession(cookieKey(r))
+		if b == nil || b.csrf != p.profileCSRF || r.Header.Get("X-NeoDSE-CSRF") != p.profileCSRF {
+			writeAPIError(w, 401, "session changed, sign in again")
+			return
+		}
 	}
 	if !s.totpAttempts.allow(p.id, now, 5, 120) {
 		writeAPIError(w, 429, "too many attempts, sign in again in a minute")
@@ -201,5 +209,5 @@ func (s *Server) finishLogin(w http.ResponseWriter, r *http.Request, p *pendingL
 		}
 		return user, nil
 	}
-	s.issueBrowserSession(w, r, bound, id, p.provider, recovery)
+	s.issueBrowserSession(w, r, bound, p, recovery)
 }

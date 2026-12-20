@@ -41,9 +41,10 @@ type AccountInput struct {
 	Disabled        bool
 }
 
-// Authentication is the global identity returned after token verification.
+// Authentication is the global identity returned after credential verification.
 type Authentication struct {
 	AccountID       string
+	AccountName     string // Current sign-in name for local users.
 	ControllerAdmin bool
 }
 

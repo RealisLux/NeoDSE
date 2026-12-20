@@ -49,7 +49,11 @@ func (s *Server) sessionRoute(w http.ResponseWriter, r *http.Request) {
 		writeTenantError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"service_account_id": p.ServiceAccountID, "global_roles": globalRoles(p.ControllerAdmin), "tenants": tenants})
+	result := map[string]any{"service_account_id": p.ServiceAccountID, "global_roles": globalRoles(p.ControllerAdmin), "tenants": tenants}
+	if p.profile != nil {
+		result["profile"] = p.profile
+	}
+	writeJSON(w, http.StatusOK, result)
 }
 
 func (s *Server) listTenants(w http.ResponseWriter, r *http.Request) {

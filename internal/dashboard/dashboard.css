@@ -120,14 +120,16 @@ aside button:hover, aside a:hover, .icon-button:hover { background: var(--canvas
 nav [aria-current] { background: var(--tint); color: var(--accent); font-weight: 650; }
 #account {
   border-top: 1px solid var(--line);
-  padding: 18px 12px 0;
+  padding: 8px 0 0;
   margin-top: 10px;
   font-size: 12px;
   color: var(--muted);
   overflow-wrap: anywhere;
 }
-#account-id { display: block; color: var(--ink); margin-bottom: 3px; }
-#logout { margin: 12px -12px 0; font-size: 14px; }
+#account-name { display: block; font-size: 14px; color: var(--ink); }
+#profile span { color: var(--muted); }
+#profile svg:last-child { margin-left: auto; width: 15px; }
+#logout { font-size: 14px; }
 header {
   display: flex;
   align-items: center;
@@ -242,7 +244,7 @@ textarea { resize: vertical; }
 button.danger, .tool-grid button.danger { color: var(--danger); }
 #refresh { padding: 7px 11px; min-height: 36px; }
 #refresh svg { width: 16px; }
-#totp-qr { width: min(100%, 288px); padding: 16px; background: white; }
+#totp-qr { display: block; margin: 12px auto; width: min(100%, 288px); padding: 16px; background: white; }
 #recovery-code, #totp-secret { font-family: monospace; font-size: 13px; }
 #connect, #totp-verify, #totp-saved {
   width: 100%;
@@ -367,7 +369,7 @@ article b { display: block; font-size: 25px; letter-spacing: -.035em; color: var
 #current-target svg:last-child { transform: rotate(90deg); width: 15px; }
 #current-target:not(.hidden) + .connection { margin-left: 0; }
 #target-label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-#target-dialog {
+#target-dialog, #profile-dialog {
   color: var(--ink);
   background: var(--card);
   width: min(440px, calc(100vw - 28px));
@@ -377,8 +379,17 @@ article b { display: block; font-size: 25px; letter-spacing: -.035em; color: var
   box-shadow: 0 18px 60px #10193533;
   max-height: calc(100dvh - 36px);
 }
-#target-dialog::backdrop { background: #0c163675; }
-body:has(#target-dialog[open]) { overflow: hidden; }
+#target-dialog::backdrop, #profile-dialog::backdrop { background: #0c163675; }
+body:has(dialog[open]) { overflow: hidden; }
+.profile-body { padding: 12px 20px 22px; overflow-wrap: anywhere; }
+.profile-body h3 { margin: 18px 0 6px; padding-top: 16px; border-top: 1px solid var(--line); font-size: 14px; }
+.profile-body p, #profile-roles dd { color: var(--muted); }
+#profile-roles { margin: 0; }
+#profile-roles dt { margin-top: 8px; font-weight: 500; }
+#profile-roles dd { margin: 0; }
+.profile-body .form-label, .profile-actions { margin-top: 16px; }
+.profile-actions { display: flex; flex-wrap: wrap; gap: 10px; }
+#profile-error:not(:empty) { color: var(--danger); margin-top: 12px; }
 .dialog-head { display: flex; align-items: center; justify-content: space-between; padding: 14px 14px 0 20px; }
 #target-dialog > p { margin: 0 20px; }
 #target-dialog #targets { position: static; border: none; box-shadow: none; }
@@ -681,6 +692,7 @@ input[type="checkbox"] { accent-color: var(--accent); width: 16px; height: 16px;
 .admin-row, .admin-check { display: flex; align-items: center; gap: 8px; }
 .admin-row { flex-wrap: wrap; gap: 14px; border-top: 1px solid var(--line); padding-top: 16px; }
 .admin-row > :first-child { flex: 1 1 180px; min-width: 0; }
+.admin-row summary { cursor: pointer; font-size: 12px; color: var(--muted); }
 .admin-row p, .admin-row code { color: var(--muted); margin: 5px 0; overflow-wrap: anywhere; }
 .permissions-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(157px, 1fr)); }
 .permissions-row > div { grid-column: 1 / -1; }
@@ -748,6 +760,7 @@ input[type="checkbox"] { accent-color: var(--accent); width: 16px; height: 16px;
 .page-buttons { gap: 1px; }
 .page-buttons button { font-size: 19px; }
 #playlist-bar { display: flex; height: 7px; gap: 3px; border-radius: 5px; overflow: hidden; }
+#publish { max-width: 100%; overflow-wrap: anywhere; }
 #playlist-editor details { border-top: 1px solid var(--line); margin-top: 14px; padding-top: 14px; }
 #playlist-editor summary { font-weight: 600; cursor: pointer; }
 #playlist-allow { margin-top: 10px; }
