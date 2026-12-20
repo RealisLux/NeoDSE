@@ -442,14 +442,18 @@ paths:
     post:
       security: []
       tags: [Server states]
-      summary: Start a dashboard session using a discovered method
+      summary: Sign in or manage dashboard credentials
       description: >-
         Sign in with a local or directory password. Enter the temporary password or
         bootstrap code in the password field. For password_change_required submit
         challenge and new_password. For an authenticator challenge submit challenge
         and code. Enrollment and replacement must be confirmed before sign-in.
-        For profile changes, send the current provider, username, password and
+        For authenticator changes, send the current provider, username, password and
         totp_action. Include the session's X-NeoDSE-CSRF header throughout verification.
+        To change a local password, send only current_password and new_password with
+        the authenticated browser cookie and its X-NeoDSE-CSRF header. The new
+        password must differ and contain at least 15 characters and at most 1024
+        UTF-8 bytes. Success ends every session for the account and preserves TOTP.
       requestBody:
         required: true
         content:
@@ -464,6 +468,12 @@ paths:
                     username: { type: string }
                     password: { type: string, format: password, writeOnly: true }
                     totp_action: { type: string, enum: [enroll, disable] }
+                - type: object
+                  additionalProperties: false
+                  required: [current_password, new_password]
+                  properties:
+                    current_password: { type: string, format: password, writeOnly: true }
+                    new_password: { type: string, format: password, minLength: 15, writeOnly: true }
                 - type: object
                   additionalProperties: false
                   required: [challenge, new_password]
@@ -499,7 +509,8 @@ paths:
                   password_change_required: { type: boolean }
                   totp_secret: { type: string, description: Base32 manual key for new enrollment only }
                   qr: { type: string, description: PNG data URL for new enrollment only }
-        '400': { description: Invalid login fields or incorrect verification code }
+        '204': { description: Local password changed and all sessions revoked }
+        '400': { description: "Invalid login fields, password change or verification code" }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '413': { description: Login body exceeds 16 KiB }

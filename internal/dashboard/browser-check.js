@@ -19,7 +19,7 @@
   const events = new Map();
   const operatorExpiry = "2090-07-12T18:35:42Z";
   let savedAccount, enrolled = false;
-  const profile = (username) => ({ username, provider: "local", totp_enabled: enrolled });
+  const profile = (username) => ({ username, provider: username === "directory" ? "example" : "local", totp_enabled: enrolled });
 
   // json creates a JSON response for the controlled browser API.
   const json = (value, status = 200) =>
@@ -49,6 +49,12 @@
     if (path === "/api/v1/auth/session") {
       if (options.method === "POST") {
         const data = JSON.parse(options.body);
+        if (data.current_password) {
+          if (options.headers["X-NeoDSE-CSRF"] !== "session-viewer" || Object.keys(data).length !== 2 ||
+              data.new_password !== "replacement password") return json({ message: "invalid request" }, 400);
+          if (data.current_password !== "fixture-password") return json({ message: "current password is incorrect" }, 400);
+          return new Response(null, { status: 204 });
+        }
         if (data.password === "temporary")
           return json({ challenge: "change", password_change_required: true }, 202);
         if (data.challenge === "change")
@@ -286,11 +292,15 @@
     try {
       await test("discovered password method establishes and revokes a browser session", async () => {
         await until(() => !$("connect").disabled && $("provider").value === "example", "provider discovery");
-        $("username").value = "viewer";
+        $("username").value = "directory";
         $("password").value = "test-password";
         $("connect").click();
         await until(() => !$("dashboard").classList.contains("hidden"), "sign in");
         assert($("password").value === "", "password retained");
+        $("profile").click();
+        assert(!$("profile-change-password").getClientRects().length && $("profile-directory").getClientRects().length,
+          "directory user offered local password change");
+        $("close-profile").click();
         $("logout").click();
         await until(() => requests.includes("DELETE /api/v1/auth/session"), "session revocation");
       });
@@ -308,6 +318,44 @@
         await until(() => !$("dashboard").classList.contains("hidden"), "sign in");
         assert(!$("new-password").value && !$("confirm-password").value, "new password retained");
         $("logout").click();
+      });
+      await test("local profile password validation, retry, cancellation and sign-out", async () => {
+        await login("viewer");
+        $("profile").click();
+        assert($("profile-change-password").getClientRects().length, "missing password control");
+        $("profile-change-password").click();
+        const fields = ["current-password", "profile-new-password", "profile-confirm-password"].map($);
+        const fill = (current, next, repeat = next) => {
+          fields[0].value = current;
+          fields[1].value = next;
+          fields[2].value = repeat;
+        };
+        const cleared = () => fields.every((field) => !field.value);
+        fill("fixture-password", "replacement password");
+        $("profile-cancel-password").click();
+        assert(cleared() && $("profile-settings").getClientRects().length, "cancel retained passwords");
+        $("profile-change-password").click();
+        const start = requests.length;
+        for (const [password, repeat, message] of [
+          ["short", "short", "15 characters"],
+          ["é".repeat(513), "é".repeat(513), "1024 bytes"],
+          ["fixture-password", "fixture-password", "different"],
+          ["replacement password", "other", "do not match"],
+        ]) {
+          fill("fixture-password", password, repeat);
+          $("profile-save-password").click();
+          assert($("profile-error").textContent.includes(message), "missing validation for " + message);
+        }
+        assert(!requests.slice(start).includes("POST /api/v1/auth/session"), "submitted invalid password");
+        fill("wrong", "replacement password");
+        $("profile-save-password").click();
+        await until(() => $("profile-error").textContent.includes("incorrect"), "current password check");
+        assert(cleared() && $("profile-dialog").open, "failed change retained credentials or closed profile");
+        fill("fixture-password", "replacement password");
+        $("profile-save-password").click();
+        await until(() => $("dashboard").classList.contains("hidden"), "password change sign-out");
+        assert(cleared() && !$("profile-dialog").open && $("toast").textContent.includes("Password changed"),
+          "missing password change confirmation or cleanup");
       });
       await test("profile enrollment rechecks credentials and clears secrets", async () => {
         assert(!$("totp-action"), "optional enrollment on sign-in screen");

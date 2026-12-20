@@ -123,6 +123,49 @@ func TestLocalBrowserSession(t *testing.T) {
 	b.call("POST", authPath, login, 401)
 }
 
+func TestProfilePasswordChange(t *testing.T) {
+	cfg := Config{}
+	cfg.Authentication.TOTPKey = strings.Repeat("1a", 32)
+	cfg.Authentication.RequireTOTP = true
+	s := testServerWithAgents(t, cfg)
+	now := time.Now()
+	s.now = func() time.Time { return now }
+	_, temporary, err := s.store.CreateAccount(t.Context(), store.AccountInput{Name: "user", Local: true}, false, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := testBrowser{t: t, mux: s.controllerHandler()}
+	other := testBrowser{t: t, mux: b.mux}
+	const login = `{"provider":"local","username":"user","password":"current password"}`
+	const change = `{"current_password":"current password","new_password":"different password"}`
+	b.call("POST", authPath, change, 401)
+	c := b.challenge(b.change("user", temporary, "current password"), true)
+	b.confirm(c, now)
+	now = now.Add(time.Minute)
+	signIn := other.challenge(login, false)
+	other.call("POST", authPath, signIn.answer(c.otp(t, now)), 200)
+	pending := other.challenge(login, false)
+	b.call("POST", authPath, change, 401, "X-NeoDSE-CSRF", other.csrf)
+	b.call("POST", authPath, change, 403, "Origin", "https://wrong.test")
+	b.call("POST", authPath, change, 403, "Authorization", "Bearer invalid")
+	b.call("POST", authPath, strings.Replace(change, "{", `{"username":"other",`, 1), 400)
+	b.call("POST", authPath, strings.Replace(change, "{", `{"challenge":"`+pending.Challenge+`",`, 1), 400)
+	for _, invalid := range []string{"current password", strings.Repeat("é", 14), strings.Repeat("a", 1025)} {
+		b.call("POST", authPath, strings.Replace(change, "different password", invalid, 1), 400)
+	}
+	b.call("POST", authPath, strings.Replace(change, "current password", "wrong", 1), 400)
+	b.call("GET", "/api/v1/session", "", 200)
+	now = now.Add(time.Minute)
+	b.call("POST", authPath, change, 204)
+	b.call("GET", "/api/v1/session", "", 401)
+	other.call("GET", "/api/v1/session", "", 401)
+	other.call("POST", authPath, pending.answer(c.otp(t, now)), 401)
+	b.call("POST", authPath, login, 401)
+	fresh := b.challenge(strings.Replace(login, "current password", "different password", 1), false)
+	b.call("POST", authPath, fresh.answer(c.otp(t, now)), 200)
+	b.call("GET", "/api/v1/session", "", 200)
+}
+
 func TestLocalProfileAfterRename(t *testing.T) {
 	cfg := Config{}
 	cfg.Authentication.TOTPKey = strings.Repeat("1a", 32)
@@ -178,6 +221,7 @@ func TestProviderDiscoveryAndRevocation(t *testing.T) {
 	login := `{"provider":"example","username":"person","password":"valid"}`
 	b.call("POST", authPath, strings.Replace(login, "example", "local", 1), 401)
 	b.call("POST", authPath, login, 200)
+	b.call("POST", authPath, `{"current_password":"valid","new_password":"different password"}`, 403)
 	visible := b.call("GET", "/api/v1/session", "", 200)
 	if strings.Contains(visible, other) || !strings.Contains(visible, testTenant) {
 		t.Fatal(visible)

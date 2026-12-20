@@ -40,6 +40,12 @@ func passwordKey(password string, salt []byte) []byte {
 	return argon2.IDKey([]byte(password), salt, 3, 64*1024, 2, 32)
 }
 
+func newPasswordHash(password string) []byte {
+	salt := make([]byte, 16)
+	rand.Read(salt)
+	return append(salt, passwordKey(password, salt)...)
+}
+
 // PendingLocal checks a temporary password after normal password verification fails.
 func (s *Store) PendingLocal(ctx context.Context, name string, digest [32]byte, now time.Time) (string, error) {
 	var version string
@@ -52,11 +58,19 @@ func (s *Store) FinishLocal(ctx context.Context, version, password string, diges
 	if sha256.Sum256([]byte(password)) == digest {
 		return ErrInvalidState
 	}
-	salt := make([]byte, 16)
-	rand.Read(salt)
-	hash := append(salt, passwordKey(password, salt)...)
+	hash := newPasswordHash(password)
 	err := requireChanged(s.db.ExecContext(ctx, `UPDATE service_accounts SET password_hash=?,setup_until=NULL,setup_hash=NULL,updated_at=?
  WHERE local_version=? AND local=1 AND setup_hash=? AND setup_until>? AND disabled=0 AND (expires_at IS NULL OR expires_at>?)`, hash, storeTimestamp(now), version, digest[:], now.Unix(), storeTimestamp(now)))
+	return mapSQLError(err)
+}
+
+// ChangeLocalPassword replaces only the credential verified by LoginLocal.
+// A concurrent reset or change retires that version and wins the update.
+func (s *Store) ChangeLocalPassword(ctx context.Context, id, version, password string, now time.Time) error {
+	hash := newPasswordHash(password)
+	err := requireChanged(s.db.ExecContext(ctx, `UPDATE service_accounts SET password_hash=?,local_version=?,updated_at=?
+ WHERE id=? AND local_version=? AND local=1 AND password_hash IS NOT NULL AND disabled=0 AND (expires_at IS NULL OR expires_at>?)`,
+		hash, identity.RandomHex(16), storeTimestamp(now), id, version, storeTimestamp(now)))
 	return mapSQLError(err)
 }
 

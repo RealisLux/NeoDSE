@@ -1023,12 +1023,15 @@ function showSession(connected) {
 }
 
 const profileDialog = $("profile-dialog");
+const passwordForm = $("profile-password-form");
 let profile, requireTOTP = false;
 let challenge = "", challengeTimer, enrolledSession = "", profileAction = "";
 
 function renderProfile(session) {
   profile = session.profile;
   $("account-name").textContent = $("profile-name").textContent = profile.username;
+  $("profile-change-password").classList.toggle("hidden", profile.provider !== "local");
+  $("profile-directory").classList.toggle("hidden", profile.provider === "local");
   const list = $("profile-roles");
   list.replaceChildren();
   function addRoles(scope, assigned) {
@@ -1066,6 +1069,7 @@ function connecting(busy) {
     "connect", "provider", "username", "password", "reveal",
     "new-password", "confirm-password", "change-password", "cancel-password",
     "profile-enroll", "profile-disable", "profile-password", "close-profile",
+    "current-password", "profile-new-password", "profile-confirm-password", "profile-save-password", "profile-cancel-password",
     "totp-verify", "totp-cancel", "totp-saved",
   ]) $(id).disabled = busy;
 }
@@ -1091,6 +1095,8 @@ function clearVerification() {
   challenge = enrolledSession = profileAction = "";
   $("profile-password").value = $("profile-error").textContent = "";
   $("profile-heading").textContent = "My profile";
+  passwordForm.reset();
+  passwordForm.classList.add("hidden");
   $("profile-settings").classList.remove("hidden");
   $("close-profile").classList.remove("hidden");
   $("totp-secret").value = $("totp-code").value = $("recovery-code").value = "";
@@ -1116,6 +1122,53 @@ $("close-profile").onclick = $("totp-cancel").onclick = cancelVerification;
 profileDialog.oncancel = (event) => {
   event.preventDefault();
   if (!$("close-profile").disabled && !$("recovery-code").value) cancelVerification();
+};
+
+function newPasswordError(password, confirmation) {
+  if (Array.from(password).length < 15) return "Use at least 15 characters.";
+  if (new TextEncoder().encode(password).length > 1024 || password.includes("\0"))
+    return "Use at most 1024 bytes and no null characters.";
+  if (password !== confirmation) return "Passwords do not match.";
+  return "";
+}
+
+$("profile-change-password").onclick = () => {
+  clearVerification();
+  $("profile-heading").textContent = "Change password";
+  $("profile-settings").classList.add("hidden");
+  passwordForm.classList.remove("hidden");
+  $("current-password").focus();
+};
+$("profile-cancel-password").onclick = () => {
+  clearVerification();
+  $("profile-change-password").focus();
+};
+passwordForm.onsubmit = async (event) => {
+  event.preventDefault();
+  const current = $("current-password").value, next = $("profile-new-password").value;
+  const error = $("profile-error");
+  error.textContent = current === next ? "Choose a different password." :
+    newPasswordError(next, $("profile-confirm-password").value);
+  if (error.textContent) return;
+  passwordForm.reset();
+  connecting(true);
+  try {
+    await apiClient.browserSession("POST", { current_password: current, new_password: next });
+    logout();
+    notify("Password changed. Sign in with your new password.");
+  } catch (failure) {
+    if (isCancelled(failure)) return;
+    if (failure.status === 401) {
+      logout();
+      notify(failure.message, true);
+    } else {
+      error.textContent = sentence(failure.message);
+    }
+  } finally {
+    connecting(false);
+    if (connected) $("current-password").focus();
+    else $("username").focus();
+  }
 };
 
 async function changeAuthenticator(action) {
@@ -1261,8 +1314,8 @@ $("connect").addEventListener("click", async () => {
 $("cancel-password").onclick = clearVerification;
 $("change-password").onclick = async () => {
   const password = $("new-password").value;
-  if (Array.from(password).length < 15) return notify("Use at least 15 characters.", true);
-  if (password !== $("confirm-password").value) return notify("Passwords do not match.", true);
+  const error = newPasswordError(password, $("confirm-password").value);
+  if (error) return notify(error, true);
   const pending = challenge;
   connecting(true);
   clearVerification();

@@ -32,6 +32,13 @@ Open `https://127.0.0.1:9000/` on the controller, through an SSH tunnel or with
 For automation, create an **API service account** and store its bearer token
 securely. Use one account per integration. Tokens work only on direct API calls.
 
+To change a local password, save any drafts and open **My profile → Change
+password**. Enter your current password, then type and confirm a different
+password of at least 15 characters. **Save and sign out** ends all sessions
+for your account. Sign in again with your new password and your existing
+authenticator if enrolled. For LDAP/AD accounts, change your password
+through your directory service.
+
 To enable [two-step verification](CONFIGURATION.md#two-step-verification-totp),
 sign in and open **My profile** under your account name in the sidebar.
 Enter your current password and choose **Set up authenticator**. If the

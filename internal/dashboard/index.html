@@ -506,6 +506,10 @@
       <div class="profile-body">
         <div id="profile-settings">
           <b id="profile-name"></b>
+          <div class="profile-actions">
+            <button class="button hidden" id="profile-change-password">Change password</button>
+            <p class="hidden" id="profile-directory">Manage your password through your directory service.</p>
+          </div>
           <h3>Assigned roles</h3>
           <dl id="profile-roles"></dl>
           <h3>Two-step verification</h3>
@@ -517,6 +521,19 @@
             <button class="button danger hidden" id="profile-disable">Turn off</button>
           </div>
         </div>
+        <form class="hidden" id="profile-password-form">
+          <p>Use at least 15 characters and choose a different password. Saving will sign you out on all devices, including this one.</p>
+          <label class="form-label" for="current-password">Current password</label>
+          <input class="field" id="current-password" type="password" autocomplete="current-password" required />
+          <label class="form-label" for="profile-new-password">New password</label>
+          <input class="field" id="profile-new-password" type="password" autocomplete="new-password" required />
+          <label class="form-label" for="profile-confirm-password">Confirm new password</label>
+          <input class="field" id="profile-confirm-password" type="password" autocomplete="new-password" required />
+          <div class="profile-actions">
+            <button class="button primary" type="submit" id="profile-save-password">Save and sign out</button>
+            <button class="button" type="button" id="profile-cancel-password">Cancel</button>
+          </div>
+        </form>
         <div class="hidden" id="totp-step">
           <p id="totp-hint"></p>
           <div class="hidden" id="totp-enrollment">

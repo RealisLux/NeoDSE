@@ -366,6 +366,12 @@ streaming rechecks. A failed login never falls through to another method.
 The client submits the opaque challenge to the same endpoint. When
 `password_change_required` is true it sends `new_password` with the challenge.
 Otherwise it sends the authenticator or recovery `code`.
+An authenticated local user can instead submit `current_password` and
+`new_password` with the session cookie and CSRF nonce. The controller checks
+the current password and replaces the credential only if its version still
+matches. This revokes all sessions and pending logins for that account
+and leaves the authenticator enrollment intact.
+
 Challenges expire after five minutes. The controller rechecks provider
 authority and limits attempts by source and account. Accepted 30-second
 TOTP counters advance atomically in SQLite with one interval of clock drift

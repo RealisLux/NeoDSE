@@ -115,10 +115,11 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request, b *browserSession
 	}
 	var input struct {
 		auth.Credentials
-		NewPassword string `json:"new_password"`
-		Action      string `json:"totp_action"`
-		Challenge   string `json:"challenge"`
-		Code        string `json:"code"`
+		CurrentPassword string `json:"current_password"`
+		NewPassword     string `json:"new_password"`
+		Action          string `json:"totp_action"`
+		Challenge       string `json:"challenge"`
+		Code            string `json:"code"`
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
 	if !decodeJSONBody(w, r, &input) {
@@ -131,12 +132,27 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request, b *browserSession
 		writeAPIError(w, 429, "login busy")
 		return
 	}
-	if input.NewPassword != "" {
-		if input.Credentials != (auth.Credentials{}) || input.Code != "" || input.Action != "" || !validHexBytes(input.Challenge, 32) || utf8.RuneCountInString(input.NewPassword) < 15 || len(input.NewPassword) > 1024 || strings.ContainsRune(input.NewPassword, 0) {
+	if input.NewPassword != "" || input.CurrentPassword != "" {
+		if input.Credentials != (auth.Credentials{}) || input.Code != "" || input.Action != "" {
+			writeAPIError(w, 400, "invalid password change fields")
+			return
+		}
+		if len(input.NewPassword) > 1024 || strings.ContainsRune(input.NewPassword, 0) {
+			writeAPIError(w, 400, "use at most 1024 bytes and no null characters")
+			return
+		}
+		if utf8.RuneCountInString(input.NewPassword) < 15 {
 			writeAPIError(w, 400, "choose a new password of at least 15 characters")
 			return
 		}
-		s.completePassword(w, r, input.Challenge, input.NewPassword)
+		switch {
+		case input.CurrentPassword == "" && validHexBytes(input.Challenge, 32):
+			s.completePassword(w, r, input.Challenge, input.NewPassword)
+		case input.Challenge == "" && input.CurrentPassword != "" && len(input.CurrentPassword) <= 1024 && !strings.ContainsRune(input.CurrentPassword, 0):
+			s.changePassword(w, r, input.CurrentPassword, input.NewPassword)
+		default:
+			writeAPIError(w, 400, "invalid password change fields")
+		}
 		return
 	}
 	if input.Challenge != "" || input.Code != "" {
@@ -217,6 +233,53 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request, b *browserSession
 		authority: session, id: user.AccountID, provider: input.Provider,
 		username: input.Username, action: input.Action, profileCSRF: profileCSRF, expires: s.now().Add(5 * time.Minute),
 	})
+}
+
+// changePassword uses the authenticated profile as the only account selector.
+func (s *Server) changePassword(w http.ResponseWriter, r *http.Request, current, next string) {
+	p, err := s.authenticateRequest(r)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		writeAPIError(w, 503, "password change unavailable")
+		return
+	}
+	if err != nil || p.profile == nil {
+		writeAPIError(w, 401, "session expired, sign in again")
+		return
+	}
+	if p.profile.Provider != "local" {
+		writeAPIError(w, 403, "change your password through your directory service")
+		return
+	}
+	if current == next {
+		writeAPIError(w, 400, "choose a different password")
+		return
+	}
+	ctx := r.Context()
+	version, err := s.store.LoginLocal(ctx, p.profile.Username, current, s.now())
+	if errors.Is(err, store.ErrNotFound) {
+		s.logAPIOutcome(r, p.ServiceAccountID, 400, "action", "change_password")
+		writeAPIError(w, 400, "current password is incorrect")
+		return
+	}
+	if err == nil {
+		// Recheck the session after the potentially slow password verification.
+		_, err = p.authority(ctx, s.now())
+	}
+	if err == nil {
+		err = s.store.ChangeLocalPassword(ctx, p.ServiceAccountID, version, next, s.now())
+	}
+	if errors.Is(err, store.ErrNotFound) {
+		writeAPIError(w, 401, "session changed, sign in again")
+		return
+	}
+	if err != nil {
+		writeAPIError(w, 503, "password change unavailable")
+		return
+	}
+	s.retireLogins(p.ServiceAccountID)
+	setBrowserCookie(w, "", -1)
+	s.logAPIOutcome(r, p.ServiceAccountID, 204, "action", "change_password")
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *Server) completePassword(w http.ResponseWriter, r *http.Request, challenge, password string) {

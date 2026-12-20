@@ -327,4 +327,7 @@ func TestLocalCredentialLifecycle(t *testing.T) {
 	if _, err = s.LocalAuthority(ctx, second, now); !errors.Is(err, ErrNotFound) {
 		t.Fatal("recovery kept old authority")
 	}
+	if err = s.ChangeLocalPassword(ctx, a.ID, second, "stale password change", now); !errors.Is(err, ErrNotFound) {
+		t.Fatal("stale password change overwrote recovery", err)
+	}
 }
