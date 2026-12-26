@@ -38,7 +38,7 @@ func TestDiagnosticsAccess(t *testing.T) {
 	}{
 		{path, "", 401}, {path, viewer, 403}, {path + "?unit=other", admin, 400},
 		{"/api/v1/tenants/" + other + "/agents/agent/diagnostics", admin, 404},
-		{testBase + "/agents/broadcast/diagnostics", admin, 405},
+		{testBase + "/agents/broadcast/diagnostics", admin, 404},
 	} {
 		request := httptest.NewRequest("GET", tc.path, nil)
 		request.Header.Set("Authorization", "Bearer "+tc.token)
@@ -53,7 +53,7 @@ func TestDiagnosticsAccess(t *testing.T) {
 func TestDiagnosticsRelay(t *testing.T) {
 	s := testServerWithAgents(t, Config{}, "agent")
 	handler, admin := testAPI(t, s)
-	account, token, err := testOperator(t, s, "support", RoleSystemOperator)
+	account, token, err := testOperator(t, s, "support", RoleSupport)
 	if err != nil {
 		t.Fatal(err)
 	}

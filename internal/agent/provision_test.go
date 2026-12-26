@@ -7,6 +7,7 @@ package agent
 
 import (
 	"bytes"
+	"context"
 	"crypto/tls"
 	"encoding/pem"
 	"errors"
@@ -17,6 +18,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/RealisLux/NeoDSE/internal/config"
 	"github.com/RealisLux/NeoDSE/internal/device"
@@ -196,7 +199,7 @@ func TestFirstStartEnrollment(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	client, err := device.Client(cfg.Agent)
+	client, _, err := device.Client(cfg.Agent)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -205,4 +208,65 @@ func TestFirstStartEnrollment(t *testing.T) {
 	if err != nil || !reply.Disabled {
 		t.Fatal("enrollment did not reach the controller", err)
 	}
+}
+
+// Advance from a fresh certificate through the renewal window without
+// depending on the host clock or service accounts.
+func TestAgentIdentityRenewal(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "agent.yaml")
+		cert, key := config.AgentIdentityPaths(path)
+		cfg := config.AgentSettings{TLSCert: cert, TLSKey: key}
+		prepare := func() {
+			t.Helper()
+			err := prepareAgentIdentity(path, cfg, func(path string, data []byte, mode os.FileMode, _, _ string) error {
+				return provisioning.AtomicCreateOwned(path, data, mode, os.Geteuid(), os.Getegid())
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		prepare()
+		original, err := os.ReadFile(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		first, err := device.LoadKeyPair(cert, original)
+		if err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(time.Until(first.Leaf.NotAfter) - renewIdentityBefore - time.Hour)
+		prepare()
+		before, err := device.LoadKeyPair(cert, original)
+		if err != nil || !first.Leaf.Equal(before.Leaf) {
+			t.Fatal("premature renewal", err)
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		a := &Agent{}
+		a.watchIdentity(ctx, first.Leaf.NotAfter, true, cancel)
+		if ctx.Err() == nil {
+			t.Fatal("packaged agent did not restart for renewal")
+		}
+		restart := func() { t.Fatal("restart loop or external renewal") }
+		a.watchIdentity(t.Context(), first.Leaf.NotAfter, true, restart)
+		a.watchIdentity(t.Context(), first.Leaf.NotAfter, false, restart)
+		prepare()
+		current, err := device.LoadKeyPair(cert, original)
+		if err != nil || !current.Leaf.NotAfter.After(first.Leaf.NotAfter) ||
+			!bytes.Equal(first.Leaf.RawSubjectPublicKeyInfo, current.Leaf.RawSubjectPublicKeyInfo) {
+			t.Fatal("renewal failed to extend the original enrollment", err)
+		}
+		other, err := device.NewPrivateKey()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(key, other, 0600); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(time.Until(current.Leaf.NotAfter))
+		if err := prepareAgentIdentity(path, cfg, nil); err == nil {
+			t.Fatal("renewed with a mismatched key")
+		}
+	})
 }

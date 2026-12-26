@@ -23,11 +23,11 @@ func TestBorderRoutes(t *testing.T) {
 	var delivered []instruction.Command
 	s.sendOverride = func(agentID string, frame protocol.Frame) error {
 		if agentID != "display-01" || frame.Type != "command" {
-			t.Fatalf("unexpected delivery %s %s", agentID, frame.Type)
+			t.Errorf("unexpected delivery %s %s", agentID, frame.Type)
 		}
 		var command protocol.Command
 		if err := protocol.Decode(frame.Payload, &command); err != nil {
-			t.Fatal(err)
+			return err
 		}
 		delivered = append(delivered, command.Command)
 		return nil
@@ -65,6 +65,7 @@ func TestBorderRoutes(t *testing.T) {
 		request.Header.Set("Content-Type", "application/json")
 		response := httptest.NewRecorder()
 		handler.ServeHTTP(response, request)
+		s.dispatch.workers.Wait()
 		if response.Code != test.status {
 			t.Fatalf("%s %s body=%s: status=%d response=%s", test.method, test.target, test.body, response.Code, response.Body.String())
 		}
@@ -83,13 +84,15 @@ func TestBorderRoutes(t *testing.T) {
 	request.Header.Set("Content-Type", "application/json")
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
+	s.dispatch.workers.Wait()
 	if response.Code != http.StatusAccepted || !strings.Contains(response.Body.String(), "event_id") {
-		t.Fatalf("transport failure response: %d %s", response.Code, response.Body.String())
+		t.Errorf("transport failure response: %d %s", response.Code, response.Body.String())
 	}
 	s.clearSessions()
 	request.Body = io.NopCloser(strings.NewReader(`{"severity":"warning","duration_seconds":30}`))
 	response = httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
+	s.dispatch.workers.Wait()
 	if response.Code != http.StatusConflict {
 		t.Fatalf("offline border status=%d response=%s", response.Code, response.Body.String())
 	}

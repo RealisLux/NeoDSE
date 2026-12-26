@@ -48,6 +48,8 @@ require_total proxyauth 90
 require_total replay 95
 require_total netlimit 90
 require_total provisioning 65
+require_total destination 95
+require_total auth 80
 require_total proxy 74
 require_total device 80
 require_total agent 30

@@ -9,6 +9,7 @@ import (
 	"maps"
 	"net/http"
 	"slices"
+	"strings"
 
 	"github.com/RealisLux/NeoDSE/internal/identity"
 )
@@ -26,7 +27,7 @@ func (s *Server) registerAPIRoutes(mux *http.ServeMux) {
 		http.MethodGet: {capability: capIdentity, handler: s.sessionRoute},
 	})
 	s.registerAPIPath(mux, "/api/v1/tenants/{tenantId}/agents", map[string]apiRoute{
-		http.MethodGet: {capability: capView, handler: s.listAgents},
+		http.MethodGet: {capability: capTargets, handler: s.listAgents},
 	})
 	s.registerAPIPath(mux, "/api/v1/tenants/{tenantId}/inventory", map[string]apiRoute{
 		http.MethodGet: {capability: capTenant, handler: s.displayInventory},
@@ -44,20 +45,20 @@ func (s *Server) registerAPIRoutes(mux *http.ServeMux) {
 	mux.Handle("/api/v1/tenants/{tenantId}/agents/broadcast/", broadcastMux)
 	mux.Handle("/api/v1/tenants/{tenantId}/agents/", agentMux)
 	s.registerAPIPath(agentMux, "/api/v1/tenants/{tenantId}/agents/{agentId}", map[string]apiRoute{
-		http.MethodGet:    {capability: capView, handler: s.getAgentRoute},
+		http.MethodGet:    {capability: capTargets, handler: s.getAgentRoute},
 		http.MethodDelete: {capability: capTenant, handler: s.removeDisplay},
 	})
 	s.registerAPIPath(agentMux, "/api/v1/tenants/{tenantId}/agents/{agentId}/state", map[string]apiRoute{
-		http.MethodGet: {capability: capView, handler: s.getAgentStateRoute},
+		http.MethodGet: {capability: capContent, handler: s.getAgentStateRoute},
 	})
 	s.registerAPIPath(agentMux, "/api/v1/tenants/{tenantId}/agents/{agentId}/proxy/revoke", map[string]apiRoute{
 		http.MethodPost: {capability: capContent, handler: s.revokeWebRoute},
 	})
 	s.registerAPIPath(agentMux, "/api/v1/tenants/{tenantId}/agents/{agentId}/display/status", map[string]apiRoute{
-		http.MethodGet: {capability: capView, handler: s.getDisplayStatusRoute},
+		http.MethodGet: {capability: capTargets, handler: s.getDisplayStatusRoute},
 	})
 	s.registerAPIPath(agentMux, "/api/v1/tenants/{tenantId}/agents/{agentId}/diagnostics", map[string]apiRoute{
-		http.MethodGet: {capability: capSystem, handler: s.diagnosticStreamRoute},
+		http.MethodGet: {capability: capSupport, handler: s.diagnosticStreamRoute},
 	})
 	s.registerAPIPath(agentMux, "/api/v1/tenants/{tenantId}/agents/{agentId}/display/stream", map[string]apiRoute{
 		http.MethodGet: {capability: capView, handler: s.displayStreamRoute},
@@ -82,25 +83,16 @@ func (s *Server) registerAPIRoutes(mux *http.ServeMux) {
 	s.registerActionRoutes(broadcastMux, "/api/v1/tenants/{tenantId}/agents/broadcast", true)
 	s.registerActionRoutes(mux, "/api/v1/tenants/{tenantId}/groups/{groupId}", true)
 	s.registerAPIPath(mux, "/api/v1/tenants/{tenantId}/groups/{groupId}/state", map[string]apiRoute{
-		http.MethodGet: {capability: capView, handler: s.scopeState},
-	})
-	s.registerAPIPath(mux, "/api/v1/tenants/{tenantId}/groups/{groupId}/schedules", map[string]apiRoute{
-		http.MethodPost:   {capability: capSchedules, handler: s.createScheduleRoute},
-		http.MethodDelete: {capability: capSchedules, handler: s.deleteScheduleRoute},
+		http.MethodGet: {capability: capScope, handler: s.scopeState},
 	})
 	s.registerAPIPath(broadcastMux, "/api/v1/tenants/{tenantId}/agents/broadcast/state", map[string]apiRoute{
-		http.MethodGet: {capability: capView, handler: s.scopeState},
+		http.MethodGet: {capability: capScope, handler: s.scopeState},
 	})
-	s.registerAPIPath(broadcastMux, "/api/v1/tenants/{tenantId}/agents/broadcast/schedules", map[string]apiRoute{
-		http.MethodPost:   {capability: capSchedules, handler: s.createScheduleRoute},
-		http.MethodDelete: {capability: capSchedules, handler: s.deleteScheduleRoute},
-	})
-	s.registerScheduleRoutes(agentMux)
 	s.registerAPIPath(mux, "/api/v1/tenants/{tenantId}/events/{eventId}", map[string]apiRoute{
-		http.MethodGet: {capability: capView, handler: s.eventStateHandler},
+		http.MethodGet: {capability: capTargets, handler: s.eventStateHandler},
 	})
 	s.registerAPIPath(mux, "/api/v1/tenants/{tenantId}/system/status", map[string]apiRoute{
-		http.MethodGet: {capability: capView, handler: s.systemStatusHandler},
+		http.MethodGet: {capability: capTargets, handler: s.systemStatusHandler},
 	})
 	s.registerAccountRoutes(mux)
 	s.registerAPIPath(mux, "/api/v1/tenants", map[string]apiRoute{
@@ -153,16 +145,17 @@ func (s *Server) registerActionRoutes(mux *http.ServeMux, prefix string, broadca
 	action("/serial", capAlert, s.handleSerial, http.MethodPost)
 	action("/banner", capAlert, s.handleBanner, http.MethodPost)
 	action("/border", capAlert, s.handleBorder, http.MethodPost)
-	action("/{operation}", capSystem, s.dispatchSystemOperation, http.MethodPost)
-}
-
-// registerScheduleRoutes installs one schedule resource for each agent.
-func (s *Server) registerScheduleRoutes(mux *http.ServeMux) {
-	s.registerAPIPath(mux, "/api/v1/tenants/{tenantId}/agents/{agentId}/schedules", map[string]apiRoute{
-		http.MethodGet:    {capability: capView, handler: s.listSchedulesRoute},
-		http.MethodPost:   {capability: capSchedules, handler: s.createScheduleRoute},
-		http.MethodDelete: {capability: capSchedules, handler: s.deleteScheduleRoute},
-	})
+	if !strings.HasSuffix(prefix, "/broadcast") {
+		action("/{operation}", capSystem, s.dispatchSystemOperation, http.MethodPost)
+	}
+	routes := map[string]apiRoute{
+		http.MethodPut:    {capability: capSchedules, handler: s.writeSchedule},
+		http.MethodDelete: {capability: capSchedules, handler: s.writeSchedule},
+	}
+	if !broadcast {
+		routes[http.MethodGet] = apiRoute{capability: capSchedules, handler: s.getScheduleRoute}
+	}
+	s.registerAPIPath(mux, prefix+"/schedule", routes)
 }
 
 // registerAccountRoutes installs administrator-only service-account routes.

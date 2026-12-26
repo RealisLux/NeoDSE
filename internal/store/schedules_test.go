@@ -19,8 +19,8 @@ func TestScheduleTransitionIsAtomicAndIdempotent(t *testing.T) {
 	store := openTestStore(t)
 	putTestAgent(t, store, "display-01")
 	ctx := context.Background()
-	schedule := Schedule{TenantID: testTenant, ID: "display-01", AgentID: "display-01", Days: []string{"monday"}, PowerOn: "08:00", PowerOff: "18:00", Enabled: true}
-	if err := store.UpsertSchedule(ctx, schedule); err != nil {
+	schedule := Schedule{TenantID: testTenant, AgentID: "display-01", Days: []string{"monday"}, PowerOn: "08:00", PowerOff: "18:00", Enabled: true}
+	if err := store.SetSchedule(ctx, testTenant, Scope{}, schedule.AgentID, &schedule, ""); err != nil {
 		t.Fatal(err)
 	}
 	now := time.Date(2026, 8, 31, 8, 0, 0, 0, time.UTC)
@@ -42,8 +42,8 @@ func TestScheduleWarningIsAtomicAndIdempotent(t *testing.T) {
 	store := openTestStore(t)
 	putTestAgent(t, store, "display-01")
 	ctx := context.Background()
-	schedule := Schedule{TenantID: testTenant, ID: "display-01", AgentID: "display-01", Days: []string{"monday"}, PowerOn: "08:00", PowerOff: "18:00", Enabled: true}
-	if err := store.UpsertSchedule(ctx, schedule); err != nil {
+	schedule := Schedule{TenantID: testTenant, AgentID: "display-01", Days: []string{"monday"}, PowerOn: "08:00", PowerOff: "18:00", Enabled: true}
+	if err := store.SetSchedule(ctx, testTenant, Scope{}, schedule.AgentID, &schedule, ""); err != nil {
 		t.Fatal(err)
 	}
 	now := time.Date(2026, 8, 31, 17, 55, 0, 0, time.UTC)
@@ -53,9 +53,9 @@ func TestScheduleWarningIsAtomicAndIdempotent(t *testing.T) {
 	if err != nil || record.Command != command || !record.ExpiresAt.Equal(expiresAt) {
 		t.Fatalf("ApplyScheduledWarning() record=%#v error=%v", record, err)
 	}
-	pending, err := store.PendingCommands(ctx, testTenant, schedule.AgentID, now, 10)
-	if err != nil || len(pending) != 1 || pending[0].Command != command {
-		t.Fatalf("PendingCommands()=%#v error=%v", pending, err)
+	pending, err := store.EventAt(ctx, testTenant, "event-warning", now)
+	if err != nil || pending.Deliveries[0].Status != "queued" {
+		t.Fatalf("EventAt()=%#v error=%v", pending, err)
 	}
 	_, err = store.ApplyScheduledWarning(ctx, schedule, "2026-08-31T18:00-warning", "event-repeat", command, now, expiresAt)
 	if !errors.Is(err, ErrConflict) {
@@ -64,8 +64,8 @@ func TestScheduleWarningIsAtomicAndIdempotent(t *testing.T) {
 	if _, eventErr := store.Event(ctx, testTenant, "event-repeat"); !errors.Is(eventErr, ErrNotFound) {
 		t.Fatalf("repeated warning persisted an event: %v", eventErr)
 	}
-	stale, err := store.PendingCommands(ctx, testTenant, schedule.AgentID, expiresAt, 10)
-	if err != nil || len(stale) != 0 {
+	stale, err := store.EventAt(ctx, testTenant, "event-warning", expiresAt)
+	if err != nil || stale.Deliveries[0].Status != "expired" {
 		t.Fatalf("expired warning commands=%#v error=%v", stale, err)
 	}
 }
@@ -75,8 +75,8 @@ func TestScheduleWarningRollbackDoesNotClaimOccurrence(t *testing.T) {
 	store := openTestStore(t)
 	putTestAgent(t, store, "display-01")
 	ctx := context.Background()
-	schedule := Schedule{TenantID: testTenant, ID: "display-01", AgentID: "display-01", Days: []string{"monday"}, PowerOn: "08:00", PowerOff: "18:00", Enabled: true}
-	if err := store.UpsertSchedule(ctx, schedule); err != nil {
+	schedule := Schedule{TenantID: testTenant, AgentID: "display-01", Days: []string{"monday"}, PowerOn: "08:00", PowerOff: "18:00", Enabled: true}
+	if err := store.SetSchedule(ctx, testTenant, Scope{}, schedule.AgentID, &schedule, ""); err != nil {
 		t.Fatal(err)
 	}
 	now := time.Date(2026, 8, 31, 17, 55, 0, 0, time.UTC)
@@ -87,8 +87,8 @@ func TestScheduleWarningRollbackDoesNotClaimOccurrence(t *testing.T) {
 	if _, err := store.ApplyScheduledWarning(ctx, schedule, "2026-08-31T18:00-warning", "event-existing", command, now, now.Add(time.Minute)); err == nil {
 		t.Fatal("warning with duplicate event unexpectedly succeeded")
 	}
-	all, err := store.Schedules(ctx, testTenant, schedule.AgentID)
-	if err != nil || len(all) != 1 || all[0].LastWarningOccurrence != "" {
+	all, err := store.Schedule(ctx, testTenant, schedule.AgentID)
+	if err != nil || all == nil || all.LastWarningOccurrence != "" {
 		t.Fatalf("rolled-back warning schedule=%#v error=%v", all, err)
 	}
 }
@@ -99,16 +99,16 @@ func TestScheduledOperationsRejectInvalidInputs(t *testing.T) {
 	ctx := context.Background()
 	now := time.Now().UTC()
 	banner := instruction.NewCommand(instruction.BannerCommand{Message: "Maintenance", Severity: instruction.BannerWarning, DurationSeconds: 30})
-	if _, err := store.ApplyScheduledWarning(ctx, Schedule{TenantID: testTenant, ID: "schedule-1", AgentID: "display-01"}, "occurrence", "", banner, now, now.Add(time.Minute)); !errors.Is(err, ErrInvalidState) {
+	if _, err := store.ApplyScheduledWarning(ctx, Schedule{TenantID: testTenant, AgentID: "display-01"}, "occurrence", "", banner, now, now.Add(time.Minute)); !errors.Is(err, ErrInvalidState) {
 		t.Fatalf("missing warning event ID error = %v, want invalid state", err)
 	}
-	if _, err := store.ApplyScheduledWarning(ctx, Schedule{TenantID: testTenant, ID: "schedule-1", AgentID: "display-01"}, "occurrence", "event-warning", instruction.NewCommand(instruction.RestartCommand{}), now, now.Add(time.Minute)); !errors.Is(err, ErrInvalidState) {
+	if _, err := store.ApplyScheduledWarning(ctx, Schedule{TenantID: testTenant, AgentID: "display-01"}, "occurrence", "event-warning", instruction.NewCommand(instruction.RestartCommand{}), now, now.Add(time.Minute)); !errors.Is(err, ErrInvalidState) {
 		t.Fatalf("invalid warning command error = %v, want invalid state", err)
 	}
-	if _, err := store.ApplyScheduledDisplay(ctx, Schedule{TenantID: testTenant, ID: "schedule-1", AgentID: "display-01"}, "on", "occurrence", "event-display", instruction.DisplayOperation("invalid"), now); !errors.Is(err, ErrInvalidState) {
+	if _, err := store.ApplyScheduledDisplay(ctx, Schedule{TenantID: testTenant, AgentID: "display-01"}, "on", "occurrence", "event-display", instruction.DisplayOperation("invalid"), now); !errors.Is(err, ErrInvalidState) {
 		t.Fatalf("invalid display mode error = %v, want invalid state", err)
 	}
-	if _, err := store.ApplyScheduledDisplay(ctx, Schedule{TenantID: testTenant, ID: "schedule-1", AgentID: "display-01"}, "warning", "occurrence", "event-display", instruction.DisplayOn, now); !errors.Is(err, ErrInvalidState) {
+	if _, err := store.ApplyScheduledDisplay(ctx, Schedule{TenantID: testTenant, AgentID: "display-01"}, "warning", "occurrence", "event-display", instruction.DisplayOn, now); !errors.Is(err, ErrInvalidState) {
 		t.Fatalf("invalid display occurrence kind error = %v, want invalid state", err)
 	}
 	if _, err := store.Event(ctx, testTenant, "event-warning"); !errors.Is(err, ErrNotFound) {
@@ -121,13 +121,13 @@ func TestScheduleCRUDAndOccurrenceKinds(t *testing.T) {
 	store := openTestStore(t)
 	putTestAgent(t, store, "display-01")
 	ctx := context.Background()
-	schedule := Schedule{TenantID: testTenant, ID: "display-01", AgentID: "display-01", Days: []string{"monday", "friday"}, PowerOn: "08:00", PowerOff: "18:00", Enabled: true}
-	if err := store.UpsertSchedule(ctx, schedule); err != nil {
+	schedule := Schedule{TenantID: testTenant, AgentID: "display-01", Days: []string{"monday", "friday"}, PowerOn: "08:00", PowerOff: "18:00", Enabled: true}
+	if err := store.SetSchedule(ctx, testTenant, Scope{}, schedule.AgentID, &schedule, ""); err != nil {
 		t.Fatal(err)
 	}
-	all, err := store.Schedules(ctx, testTenant, "display-01")
-	if err != nil || len(all) != 1 || len(all[0].Days) != 2 {
-		t.Fatalf("Schedules()=%#v error=%v", all, err)
+	all, err := store.Schedule(ctx, testTenant, "display-01")
+	if err != nil || all == nil || len(all.Days) != 2 {
+		t.Fatalf("Schedule()=%#v error=%v", all, err)
 	}
 	enabled, err := store.EnabledSchedules(ctx)
 	if err != nil || len(enabled) != 1 {
@@ -140,45 +140,45 @@ func TestScheduleCRUDAndOccurrenceKinds(t *testing.T) {
 		t.Fatal(err)
 	}
 	schedule.PowerOn = "09:00"
-	if err := store.UpsertSchedule(ctx, schedule); err != nil {
+	if err := store.SetSchedule(ctx, testTenant, Scope{}, schedule.AgentID, &schedule, ""); err != nil {
 		t.Fatal(err)
 	}
-	all, err = store.Schedules(ctx, testTenant, "display-01")
-	if err != nil || len(all) != 1 || all[0].LastOffOccurrence != "occurrence-1" || all[0].LastWarningOccurrence != "warning-1" {
-		t.Fatalf("UpsertSchedule() checkpoints=%#v error=%v", all, err)
+	all, err = store.Schedule(ctx, testTenant, "display-01")
+	if err != nil || all == nil || all.LastOffOccurrence != "occurrence-1" || all.LastWarningOccurrence != "warning-1" {
+		t.Fatalf("SetSchedule() checkpoints=%#v error=%v", all, err)
 	}
 	schedule.Enabled = false
-	if err := store.UpsertSchedule(ctx, schedule); err != nil {
+	if err := store.SetSchedule(ctx, testTenant, Scope{}, schedule.AgentID, &schedule, ""); err != nil {
 		t.Fatal(err)
 	}
 	enabled, err = store.EnabledSchedules(ctx)
 	if err != nil || len(enabled) != 0 {
 		t.Fatalf("disabled schedule remains enabled: %#v, %v", enabled, err)
 	}
-	if err := store.DeleteSchedule(ctx, testTenant, schedule.AgentID, schedule.ID); err != nil {
+	if err := store.SetSchedule(ctx, testTenant, Scope{}, schedule.AgentID, nil, ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.DeleteSchedule(ctx, testTenant, schedule.AgentID, schedule.ID); !errors.Is(err, ErrNotFound) {
+	if err := store.SetSchedule(ctx, testTenant, Scope{}, schedule.AgentID, nil, "none"); err != nil {
 		t.Fatalf("second delete error=%v", err)
 	}
 }
 
-// TestUpsertScheduleCreatesAndReplaces verifies agent-owned schedules replace by agent ID.
-func TestUpsertScheduleCreatesAndReplaces(t *testing.T) {
+// TestSetScheduleCreatesAndReplaces verifies agent-owned schedules replace by agent ID.
+func TestSetScheduleCreatesAndReplaces(t *testing.T) {
 	store := openTestStore(t)
 	putTestAgent(t, store, "display-01")
 	ctx := context.Background()
 	job := Schedule{TenantID: testTenant, AgentID: "display-01", Days: []string{"monday"}, PowerOn: "08:00", PowerOff: "18:00", Enabled: true}
-	if err := store.UpsertSchedule(ctx, job); err != nil {
+	if err := store.SetSchedule(ctx, testTenant, Scope{}, job.AgentID, &job, ""); err != nil {
 		t.Fatal(err)
 	}
 	job.PowerOn = "09:00"
-	if err := store.UpsertSchedule(ctx, job); err != nil {
+	if err := store.SetSchedule(ctx, testTenant, Scope{}, job.AgentID, &job, ""); err != nil {
 		t.Fatal(err)
 	}
-	all, err := store.Schedules(ctx, testTenant, "display-01")
-	if err != nil || len(all) != 1 || all[0].PowerOn != "09:00" {
-		t.Fatalf("Schedules()=%#v error=%v", all, err)
+	all, err := store.Schedule(ctx, testTenant, "display-01")
+	if err != nil || all == nil || all.PowerOn != "09:00" {
+		t.Fatalf("Schedule()=%#v error=%v", all, err)
 	}
 }
 
@@ -187,8 +187,8 @@ func TestScheduleEditsPreserveExecutedOccurrences(t *testing.T) {
 	database := openTestStore(t)
 	putTestAgent(t, database, "display-01")
 	ctx := context.Background()
-	job := Schedule{TenantID: testTenant, ID: "display-01", AgentID: "display-01", Days: []string{"monday"}, PowerOn: "08:00", PowerOff: "18:00", Enabled: true}
-	if err := database.UpsertSchedule(ctx, job); err != nil {
+	job := Schedule{TenantID: testTenant, AgentID: "display-01", Days: []string{"monday"}, PowerOn: "08:00", PowerOff: "18:00", Enabled: true}
+	if err := database.SetSchedule(ctx, testTenant, Scope{}, job.AgentID, &job, ""); err != nil {
 		t.Fatal(err)
 	}
 	now := time.Date(2026, 8, 31, 8, 0, 0, 0, time.UTC)
@@ -199,13 +199,13 @@ func TestScheduleEditsPreserveExecutedOccurrences(t *testing.T) {
 	job.Enabled = false
 	for _, enabled := range []bool{false, true} {
 		job.Enabled = enabled
-		err := database.UpsertSchedule(ctx, job)
+		err := database.SetSchedule(ctx, testTenant, Scope{}, job.AgentID, &job, "")
 		if err != nil {
 			t.Fatal(err)
 		}
 	}
-	all, err := database.Schedules(ctx, testTenant, job.AgentID)
-	if err != nil || len(all) != 1 || all[0].LastOnOccurrence != occurrence {
+	all, err := database.Schedule(ctx, testTenant, job.AgentID)
+	if err != nil || all == nil || all.LastOnOccurrence != occurrence {
 		t.Fatalf("saved schedule lost occurrence: %#v, %v", all, err)
 	}
 	if _, err := database.ApplyScheduledDisplay(ctx, job, "on", occurrence, "repeated-event", instruction.DisplayOn, now); !errors.Is(err, ErrConflict) {
@@ -216,7 +216,7 @@ func TestScheduleEditsPreserveExecutedOccurrences(t *testing.T) {
 	}
 	// A different scheduled time remains eligible after an edit.
 	job.PowerOn = "09:00"
-	if err := database.UpsertSchedule(ctx, job); err != nil {
+	if err := database.SetSchedule(ctx, testTenant, Scope{}, job.AgentID, &job, ""); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := database.ApplyScheduledDisplay(ctx, job, "on", "2026-08-31T09:00-on", "next-event", instruction.DisplayOn, now.Add(time.Hour)); err != nil {
@@ -232,8 +232,8 @@ func TestChangedScheduleRejectsPreviouslySelectedWork(t *testing.T) {
 				database := openTestStore(t)
 				putTestAgent(t, database, "display-01")
 				ctx := context.Background()
-				job := Schedule{TenantID: testTenant, ID: "display-01", AgentID: "display-01", Days: []string{"monday"}, PowerOn: "08:00", PowerOff: "18:00", Enabled: true}
-				if err := database.UpsertSchedule(ctx, job); err != nil {
+				job := Schedule{TenantID: testTenant, AgentID: "display-01", Days: []string{"monday"}, PowerOn: "08:00", PowerOff: "18:00", Enabled: true}
+				if err := database.SetSchedule(ctx, testTenant, Scope{}, job.AgentID, &job, ""); err != nil {
 					t.Fatal(err)
 				}
 				selected, err := database.EnabledSchedules(ctx)
@@ -250,7 +250,7 @@ func TestChangedScheduleRejectsPreviouslySelectedWork(t *testing.T) {
 				case "power off":
 					job.PowerOff = "19:00"
 				}
-				if err := database.UpsertSchedule(ctx, job); err != nil {
+				if err := database.SetSchedule(ctx, testTenant, Scope{}, job.AgentID, &job, ""); err != nil {
 					t.Fatal(err)
 				}
 				now := time.Now().UTC()
@@ -266,8 +266,8 @@ func TestChangedScheduleRejectsPreviouslySelectedWork(t *testing.T) {
 				if _, err := database.Event(ctx, testTenant, "event-disabled"); !errors.Is(err, ErrNotFound) {
 					t.Fatalf("stale work persisted an event: %v", err)
 				}
-				jobs, err := database.Schedules(ctx, testTenant, job.AgentID)
-				if err != nil || len(jobs) != 1 || jobs[0].LastOnOccurrence != "" || jobs[0].LastOffOccurrence != "" || jobs[0].LastWarningOccurrence != "" {
+				jobs, err := database.Schedule(ctx, testTenant, job.AgentID)
+				if err != nil || jobs == nil || jobs.LastOnOccurrence != "" || jobs.LastOffOccurrence != "" || jobs.LastWarningOccurrence != "" {
 					t.Fatalf("stale work changed checkpoints: %#v, %v", jobs, err)
 				}
 			})

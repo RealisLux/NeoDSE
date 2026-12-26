@@ -176,16 +176,17 @@ func dueWarning(job store.Schedule, now time.Time) (scheduledWarning, bool) {
 
 // executeScheduledWarning queues the banner before attempting best-effort delivery.
 func (s *Server) executeScheduledWarning(ctx context.Context, warning scheduledWarning, now time.Time) {
-	eventID := "schedule-" + warning.job.TenantID + "-" + warning.job.ID + "-" + warning.occurrence
+	eventID := "schedule-" + warning.job.TenantID + "-" + warning.job.AgentID + "-" + warning.occurrence
+	session := s.sessionFor(warning.job.AgentID)
 	record, err := s.store.ApplyScheduledWarning(ctx, warning.job, warning.occurrence, eventID, scheduledWarningCommand(warning.minutes), now, warning.expiresAt)
 	if errors.Is(err, store.ErrConflict) {
 		return
 	}
 	if err != nil {
-		log.Printf("! Scheduled warning failed agent=%s schedule_id=%s", warning.job.AgentID, warning.job.ID)
+		log.Printf("! Scheduled warning failed agent=%s", warning.job.AgentID)
 		return
 	}
-	s.deliverCommand(record)
+	s.deliverToSession(record, session)
 }
 
 const scheduledTransitionWindow = 2 * time.Minute
@@ -221,14 +222,15 @@ func dueTransitions(job store.Schedule, now time.Time) []scheduledTransition {
 
 // executeScheduledTransition checkpoints and queues a transient CEC command before delivery.
 func (s *Server) executeScheduledTransition(ctx context.Context, transition scheduledTransition, now time.Time) {
-	eventID := "schedule-" + transition.job.TenantID + "-" + transition.job.ID + "-" + transition.occurrence
+	eventID := "schedule-" + transition.job.TenantID + "-" + transition.job.AgentID + "-" + transition.occurrence
+	session := s.sessionFor(transition.job.AgentID)
 	record, err := s.store.ApplyScheduledDisplay(ctx, transition.job, transition.kind, transition.occurrence, eventID, instruction.DisplayOperation(transition.power), now)
 	if errors.Is(err, store.ErrConflict) {
 		return
 	}
 	if err != nil {
-		log.Printf("! Scheduled transition failed agent=%s schedule_id=%s error=%v", transition.job.AgentID, transition.job.ID, err)
+		log.Printf("! Scheduled transition failed agent=%s error=%v", transition.job.AgentID, err)
 		return
 	}
-	s.deliverCommand(record)
+	s.deliverToSession(record, session)
 }

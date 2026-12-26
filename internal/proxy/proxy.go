@@ -41,6 +41,7 @@ type Proxy struct {
 	agentLimit         int
 	capacityWarnings   warningLimiter
 	backendWarnings    warningLimiter
+	policyWarnings     warningLimiter
 	verbose            bool
 	debug              bool
 	dialOverride       func(context.Context, string, string) (net.Conn, error)
@@ -138,10 +139,19 @@ func (p *Proxy) debugLog(message string, attributes ...any) {
 
 // logRequestSummary writes one redacted proxy outcome through the normal service logger.
 func (p *Proxy) logRequestSummary(request *proxyRequest) {
-	if request == nil || (!p.verbose && !p.debug) {
+	if request == nil {
 		return
 	}
 	outcome := request.outcome
+	if !p.verbose && !p.debug {
+		switch outcome {
+		case "authorization_denied", "network_denied", "upstream_failed":
+			if ignored, ok := p.policyWarnings.allow(time.Now()); ok {
+				slog.Warn("Proxy content unavailable", "outcome", outcome, "agent_id", request.loggedAgentID, "suppressed", ignored)
+			}
+		}
+		return
+	}
 	if outcome == "" {
 		outcome = "internal_error"
 	}

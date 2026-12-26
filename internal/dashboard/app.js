@@ -5,12 +5,11 @@
 
 import { createPlaylistEditor, playlistSummary } from "./playlists.js";
 import { createDiagnostics } from "./diagnostics.js";
-import { operatorRoles, showAdministration } from "./admin.js";
+import { showAdministration } from "./admin.js";
 import { createAPI, isCancelled } from "./api.js";
-import { displayFrames, displayName, displayLabel, displayLabels } from "./display.js";
+import { createPreview, displayName, displayLabel, displayLabels } from "./display.js";
 import {
-  eventOutcomes, createActivity,
-  terminalOutcome,
+  trackEvent, createActivity,
   canOperate,
   operationLabel,
 } from "./events.js";
@@ -35,21 +34,27 @@ function targetSummary(item = group) {
 let labels = new Map();
 const confirmationTarget = () => broadcast ? targetSummary() : `${labels.get(selected.agent_id)} in ${tenant.name}`;
 
-let roles = new Set();
+// Keep the scope label and edit version from the same read as the draft.
+const publicationTarget = ({ displays, defaults }) => {
+  if (!broadcast) return confirmationTarget();
+  return (group || tenant).name + " · " + displays + (displays === 1 ? " display" : " displays") +
+    (defaults ? " now and defaults for " + defaults + (defaults === 1 ? " group" : " groups") : "");
+};
+
+let capabilities = new Set();
 let connected = false, active = false,
   accountID = null,
   agents = [],
   selected = null,
   broadcast = false,
   schedule = null,
+  scheduleTarget = "",
+  scheduleVersion = "none",
   scheduleReady = false,
   scheduleDirty = false,
   scheduleMutation = null,
   refreshTimer,
   toastTimer;
-let displayRequest = null;
-let displayStopPromise = Promise.resolve();
-let displayGeneration = 0;
 let pendingSelection = null;
 // Each panel applies only its newest read, including reloads after operator edits.
 let stateLoadRevision = 0,
@@ -59,13 +64,14 @@ let stateLoadRevision = 0,
 // $ resolves a dashboard element by its unique identifier.
 const $ = (id) => document.getElementById(id);
 const api = apiClient.request;
-const diagnostics = createDiagnostics(api);
+const diagnostics = createDiagnostics(apiClient.selected);
+const preview = createPreview(apiClient.selected);
 const playlists = createPlaylistEditor({
-  command, notify, confirmationTarget, refreshState: () => loadState({}, true),
+  command, notify, confirmationTarget: publicationTarget, refreshState: () => loadState({}, true),
 });
 
 function syncDiagnostics() {
-  const allowed = roles.has("system_operator");
+  const allowed = capabilities.has("support");
   $("diagnostics-nav").classList.toggle("hidden", !allowed);
   const eligible = allowed && view === "diagnostics" && tenant && !broadcast && selected && online(selected) && pendingSelection === null;
   diagnostics(eligible ? tenantBase() + "/agents/" + encodeURIComponent(selected.agent_id) + "/diagnostics" : "",
@@ -131,12 +137,7 @@ function showView(next) {
   const fleet = view === "fleet";
   $("workspace").classList.toggle("fleet", fleet);
   if (compact.matches) setMenu(false);
-  if (view !== "fleet") {
-    if (displayRequest) stopDisplay();
-    else collapseDisplay();
-  } else if (online(selected) && !broadcast && pendingSelection === null) {
-    startDisplay(selected.agent_id);
-  }
+  if (view !== "fleet") preview.stop();
   window.scrollTo(0, 0);
 }
 
@@ -246,31 +247,6 @@ function notify(message, error = false) {
 const historyLog = createActivity();
 const activity = historyLog.add;
 
-async function trackEvent(eventID, target, operation, durable) {
-  const path = tenantBase() + "/events/" + encodeURIComponent(eventID);
-  const { update, signal } = activity(operation, target, durable ? "Saved" : "Pending");
-  for (let attempt = 0; !signal.aborted; attempt++) {
-    await apiClient.delay(attempt < 30 ? 2000 : 30000, signal);
-    try {
-      const event = await (await api(path, { signal })).json();
-      const receipts = eventOutcomes(event);
-      if (!receipts.length) continue;
-      const pending = receipts.some((r) => !terminalOutcome(r));
-      const uncertain = receipts.some((r) => r.status === "uncertain");
-      const failed = receipts.some((r) => ["failed", "rejected", "unsupported"].includes(r.status));
-      const expired = receipts.some((r) => r.status === "expired");
-      const status = uncertain ? "Uncertain" : pending ? (durable ? "Pending connection" : "Pending") :
-        failed ? "Failed" : expired ? "Expired" : durable ? "Applied" : "Completed";
-      update(status, receipts.map((r) => (labels.get(r.agent_id) || r.agent_id) + ": " + sentence(r.status) +
-        (r.error || r.reason ? " — " + sentence(r.error || r.reason) : "")), event.updated_at);
-      if (!pending) return;
-    } catch (error) {
-      if (!isCancelled(error)) update("Failed", ["Tracking stopped. " + error.message]);
-      return;
-    }
-  }
-}
-
 function renderStatus(badge, agent) {
   const connected = online(agent);
   badge.className = `status ${connected ? "online" : "offline"}`;
@@ -313,7 +289,6 @@ function renderAgents() {
     row.addEventListener("click", () => {
       if (selected?.agent_id === agent.agent_id && pendingSelection === null) {
         refreshVisibleDetails(agent.agent_id);
-        if (online(selected)) startDisplay(agent.agent_id);
       } else {
         select(agent);
       }
@@ -348,6 +323,7 @@ function renderCECStatus(state, summary, detail) {
 // resetSchedule restores the schedule form to its unloaded defaults.
 function resetSchedule() {
   schedule = null;
+  scheduleTarget = "";
   scheduleReady = mixedSchedule = false;
   scheduleDirty = false;
   scheduleMutation = null;
@@ -361,7 +337,7 @@ function resetSchedule() {
 
 // clearSelectedView removes all state belonging to the previous display.
 function clearSelectedView() {
-  stopDisplay();
+  preview.stop();
   resetSchedule();
   $("selected-title").textContent = "Select a display";
   $("selected-subtitle").textContent = "Choose a display in the header";
@@ -378,13 +354,13 @@ function clearSelectedView() {
 // select switches target scope and loads all display-specific panels together.
 async function select(agent) {
   apiClient.resetTarget();
-  const stopped = stopDisplay();
-  const transition = displayGeneration;
+  const stopped = preview.stop();
+  const transition = apiClient.selection;
   pendingSelection = transition;
   setTargetControls();
   await stopped;
   if (pendingSelection === transition) pendingSelection = null;
-  if (transition !== displayGeneration || !connected) return;
+  if (transition.aborted || !connected) return;
   // A refresh may have changed fleet state or loaded the old target during cleanup.
   apiClient.resetTarget();
   selected = agents.find((current) => current.agent_id === agent.agent_id) || null;
@@ -406,141 +382,29 @@ async function select(agent) {
     loadSchedule(),
     loadCECStatus(agent.agent_id),
   ]);
-  if (selected?.agent_id === agent.agent_id && online(selected) && !displayRequest) startDisplay(agent.agent_id);
 }
 
-// stopDisplay cancels capture and removes the canvas belonging to the current view.
-function stopDisplay() {
-  displayGeneration += 1;
-  collapseDisplay();
-  const request = displayRequest;
-  displayRequest = null;
-  request?.controller.abort();
-  const screen = $("screen-content");
-  if (screen) screen.innerHTML = '<div class="screen-empty"><strong>No live view</strong><span>Select an online display to connect.</span></div>';
-  if (request) displayStopPromise = request.finished;
-  return displayStopPromise;
-}
-
-// startDisplay reads JPEG frames for the lifetime of one authenticated GET request.
-async function startDisplay(agentID) {
-  if (displayRequest || view !== "fleet" || broadcast) return;
-  const generation = ++displayGeneration;
-  await displayStopPromise;
-  if (view !== "fleet" || generation !== displayGeneration || selected?.agent_id !== agentID || broadcast || !connected || !online(selected)) return;
-  const screen = $("screen-content");
-  screen.innerHTML = '<div class="screen-empty"><strong>Connecting…</strong><span>Opening the read-only display stream.</span></div>';
-  let finish;
-  const request = { controller: new AbortController(), finished: new Promise(resolve => { finish = resolve; }) };
-  displayRequest = request;
-  let reason = "The display stream ended.";
-  try {
-    const response = await api(`${tenantBase()}/agents/${encodeURIComponent(agentID)}/display/stream`, { signal: request.controller.signal });
-    if (response.headers.get("Content-Type") !== "application/octet-stream" || !response.body)
-      throw new Error("Invalid display stream response.");
-    const canvas = document.createElement("canvas");
-    canvas.setAttribute("role", "img");
-    canvas.setAttribute("aria-label", `Read-only live display for ${labels.get(agentID)}`);
-    canvas.tabIndex = 0;
-    canvas.addEventListener("keydown", (event) => {
-      if (event.key === "Enter" || event.key === " ") {
-        event.preventDefault();
-        expandDisplay();
-      }
-    });
-    const context = canvas.getContext("2d", { alpha: false });
-    if (!context) throw new Error("Canvas display rendering is unavailable.");
-    let receivedFrame = 0;
-    let displayedFrame = 0;
-    const pending = new Set();
-
-    // drawFrame releases every decoded bitmap and ignores stale or reordered frames.
-    async function drawFrame(frame, frameNumber) {
-      const bitmap = await createImageBitmap(new Blob([frame], { type: "image/jpeg" }));
-      try {
-        response.check();
-        if (displayRequest !== request || generation !== displayGeneration || frameNumber <= displayedFrame) return;
-        if (canvas.width !== bitmap.width || canvas.height !== bitmap.height) {
-          canvas.width = bitmap.width;
-          canvas.height = bitmap.height;
-        }
-        context.drawImage(bitmap, 0, 0);
-        displayedFrame = frameNumber;
-        if (!canvas.isConnected) screen.replaceChildren(canvas);
-      } finally {
-        bitmap.close();
-      }
-    }
-
-    try {
-      for await (const frame of displayFrames(response.body)) {
-        response.check();
-        if (displayRequest !== request || generation !== displayGeneration) break;
-        if (pending.size >= 2) continue;
-        const decoding = drawFrame(frame, ++receivedFrame).catch(error => {
-          if (!isCancelled(error)) {
-            reason = error.message;
-            request.controller.abort();
-          }
-        }).finally(() => pending.delete(decoding));
-        pending.add(decoding);
-      }
-    } finally {
-      request.controller.abort();
-      await Promise.allSettled(pending);
-    }
-  } catch (error) {
-    if (!isCancelled(error)) reason = error.message;
-  } finally {
-    request.controller.abort();
-    if (displayRequest === request) {
-      displayRequest = null;
-      screen.innerHTML = '<div class="screen-empty"><strong>Live view disconnected</strong><span></span></div>';
-      screen.querySelector("span").textContent = reason;
-    }
-    finish();
-  }
-}
-
-// expandDisplay restores the former large preview behavior for the live view.
-function expandDisplay() {
-  if (!$("screen-content").querySelector("canvas")) return;
-  $("screen").classList.add("expanded");
-  $("screen").setAttribute("aria-expanded", "true");
-  document.body.classList.add("display-expanded");
-  $("close-display").focus();
-}
-
-// collapseDisplay restores the live view to its dashboard card.
-function collapseDisplay() {
-  if (!$("screen").classList.contains("expanded")) return;
-  $("screen").classList.remove("expanded");
-  $("screen-content").querySelector("canvas")?.focus({ preventScroll: true });
-  $("screen").setAttribute("aria-expanded", "false");
-  document.body.classList.remove("display-expanded");
-}
-
-$("screen-content").addEventListener("click", expandDisplay, { capture: true });
-$("close-display").addEventListener("click", collapseDisplay);
 document.addEventListener("keydown", (event) => {
   if (event.key !== "Escape" || profileDialog.open) return;
   if (document.body.classList.contains("menu-open")) closeMenu();
-  else collapseDisplay();
+  else preview.collapse();
 });
 
 // loadState renders the controller-authoritative content configuration.
 async function loadState(options = {}, force = false) {
   if (!broadcast && !selected) return;
+  if (!capabilities.has("content") && !(broadcast && capabilities.has("schedules"))) return;
   const revision = ++stateLoadRevision;
   try {
     const state = await (
-      await api(targetPath("state"), options)
+      await apiClient.selected(targetPath("state"), options)
     ).json();
     if (revision !== stateLoadRevision) return;
     const c = state.content || {};
-    playlists.loadDisplay(state, force);
+    if (capabilities.has("content")) playlists.loadDisplay(state, force);
     if (broadcast) {
-      if (!scheduleDirty && !scheduleMutation) fillSchedule(state.schedule, state.mixed_schedule);
+      if (capabilities.has("schedules") && !scheduleDirty && !scheduleMutation)
+        fillSchedule(state.schedule, state.mixed_schedule, state.schedule_version, publicationTarget(state));
       return;
     }
     $("content-title").textContent =
@@ -570,7 +434,7 @@ async function loadCECStatus(agentID = selected?.agent_id, options = {}) {
   const revision = ++cecLoadRevision;
   try {
     const status = await (
-      await api(`${tenantBase()}/agents/${encodeURIComponent(agentID)}/display/status`, options)
+      await apiClient.selected(`${tenantBase()}/agents/${encodeURIComponent(agentID)}/display/status`, options)
     ).json();
     if (revision !== cecLoadRevision || selected?.agent_id !== agentID) return;
     if (!status.enabled) {
@@ -582,6 +446,16 @@ async function loadCECStatus(agentID = selected?.agent_id, options = {}) {
       return;
     }
     const power = sentence(status.power_status || "unknown");
+    const measured = Date.parse(status.checked_at);
+    if (!Number.isFinite(measured)) {
+      renderCECStatus("unknown", "CEC · Unknown", "No power measurement received.");
+      return;
+    }
+    // Agents normally probe once per minute. Allow a missed probe or modest clock skew.
+    if (Math.abs(Date.now() - measured) > 120_000) {
+      renderCECStatus("unknown", "CEC · Stale", `Last reading: ${power} at ${time(measured)}`);
+      return;
+    }
     const normalizedPower = String(status.power_status || "unknown").toLowerCase();
     const state = normalizedPower === "on"
       ? "on"
@@ -591,7 +465,7 @@ async function loadCECStatus(agentID = selected?.agent_id, options = {}) {
     renderCECStatus(
       state,
       `CEC · ${power}`,
-      `Last checked ${status.checked_at ? time(status.checked_at) : "never"}`,
+      `Last checked ${time(measured)}`,
     );
   } catch (e) {
     if (isCancelled(e) || revision !== cecLoadRevision) return;
@@ -607,29 +481,32 @@ async function command(path, options = {}) {
   if (!endpoint) return null;
   const operation =
     operationLabel(path, options.method) || sentence(path.replaceAll("/", " "));
-  const target = broadcast ? targetSummary() : labels.get(selected.agent_id);
   const durable = path === "playlist" || path === "playlist/sync";
+  const target = durable ? playlists.target() : broadcast ? targetSummary() : labels.get(selected.agent_id);
+  if (durable) options = { ...options, headers: { "X-NeoDSE-Version": playlists.version() } };
   if (broadcast && !["playlist", "display/off", "restart", "reboot", "shutdown"].includes(path) &&
       !confirm(operation + " for " + target + "?")) return null;
+  const selection = apiClient.selection;
+  const submission = { path, labels, base: tenantBase(), accountID, tenant: apiClient.tenant };
+  const entry = activity(operation, target, "Pending");
+  const previousToast = toastTimer;
   try {
     const res = await api(endpoint, options);
     const data = res.status === 204 ? {} : await res.json();
-    notify(
-      data.event_id
-        ? `${operation} accepted by controller`
-        : `${operation} completed`,
-    );
-    if (data.event_id)
-      trackEvent(data.event_id, target, operation, durable).catch((error) => {
-        if (!isCancelled(error)) notify(error.message, true);
-      });
-    else
-      activity(operation, target, durable ? "Saved" : "Completed");
+    if (submission.tenant.aborted || submission.accountID !== accountID) return null;
+    if (data.event_id) trackEvent(apiClient, entry, submission, data.event_id);
+    else entry.update(durable ? "Saved" : "Accepted", [target]);
+    if (selection.aborted) return null;
+    // Never overwrite a newer validation message with an earlier success.
+    if (toastTimer === previousToast) notify(`${operation} accepted by controller`);
     return data;
   } catch (e) {
-    if (isCancelled(e)) return;
-    activity(operation, target, "Failed", e.message);
-    notify(`${operation} failed: ${e.message}`, true);
+    if (submission.tenant.aborted || submission.accountID !== accountID || isCancelled(e)) return null;
+    const status = e.status ? "Failed" : "Uncertain";
+    entry.update(status, [e.message]);
+    if (!selection.aborted && durable && e.status === 409 &&
+        confirm("The target or playlist changed. Discard your draft and reload?")) await loadState({}, true);
+    else if (!selection.aborted) notify(`${operation} · ${status} · ${e.message}`, true);
     return null;
   }
 }
@@ -638,11 +515,13 @@ async function command(path, options = {}) {
 function setTargetControls() {
   syncDiagnostics();
   const ready = Boolean(tenant && (broadcast ? Boolean(group || agents.length || groups.length) : selected && pendingSelection === null));
+  const canPreview = ready && !broadcast && online(selected) && capabilities.has("view");
+  preview.configure(canPreview ? targetPath("display/stream") : "", labels.get(selected?.agent_id));
   $("target-broadcast").disabled = !tenant || (!agents.length && !groups.length);
   $("broadcast-title").textContent = tenant ? targetSummary(null) : "";
   document
     .querySelectorAll(
-      "[data-action], [data-alert], [data-operation], [data-serial-command], #reload-content, #sync-playback, #send-banner, #send-border",
+      "[data-action], [data-alert], [data-operation], [data-serial-command], #reload-content, #send-banner, #send-border",
     )
     .forEach((el) => {
       const action =
@@ -650,7 +529,7 @@ function setTargetControls() {
         el.dataset.alert ||
         el.dataset.operation ||
         (el.dataset.serialCommand ? "serial" : undefined) ||
-        (el.id === "reload-content" || el.id === "sync-playback"
+        (el.id === "reload-content"
           ? "playlist"
           : el.id === "send-border" ? "border" : "banner");
       const requiresOnline =
@@ -659,12 +538,13 @@ function setTargetControls() {
         );
       el.disabled =
         !ready ||
-        !canOperate(roles, action) ||
+        !canOperate(capabilities, action) ||
+        (broadcast && !group && el.hasAttribute("data-operation")) ||
         (requiresOnline && (broadcast ? !recipientCount() : !online(selected)));
     });
-  playlists.scope(ready && roles.has("content_manager") ? targetPath("playlist") : null);
+  playlists.scope(ready && capabilities.has("content") ? targetPath("playlist") : null);
   const scheduleDisabled =
-    !ready || !scheduleReady || Boolean(scheduleMutation) || !roles.has("schedule_manager");
+    !ready || !scheduleReady || Boolean(scheduleMutation) || !capabilities.has("schedules");
   $("save-schedule").disabled = scheduleDisabled;
   $("delete-schedule").disabled = scheduleDisabled || (!broadcast && !schedule);
   document
@@ -679,14 +559,15 @@ function setTargetControls() {
   $("target-label").textContent = broadcast ? `${group ? "Group" : "Broadcast"} · ${targetSummary()}`
     : tenant && selected ? `${tenant.name} · ${label}` : label;
   $("current-target").title = `Change target · ${$("target-label").textContent}`;
-  $("sync-playback-at").disabled = $("sync-playback").disabled;
   $("agent-detail").classList.toggle("hidden", broadcast);
   $("broadcast-detail").classList.toggle("hidden", !broadcast);
-  $("content-state").classList.toggle("hidden", broadcast);
+  $("content-state").classList.toggle("hidden", broadcast || !capabilities.has("content"));
 }
 
-function fillSchedule(value, mixed = false) {
+function fillSchedule(value, mixed = false, version = value?.version || "none", target = confirmationTarget()) {
+  scheduleVersion = version;
   resetSchedule();
+  scheduleTarget = target;
   schedule = value || null;
   mixedSchedule = !!mixed;
   scheduleReady = true;
@@ -701,25 +582,25 @@ function fillSchedule(value, mixed = false) {
   }
   $("schedule-note").textContent = mixed ? "Mixed schedules · Saving replaces schedules across this scope." :
     schedule ? "Weekly schedule loaded" : "No weekly schedule configured";
+  if (schedule?.last_power_event) {
+    const outcome = schedule.last_power_status || "result no longer retained";
+    const reason = schedule.last_power_reason;
+    $("schedule-note").textContent += " · Last power action: " + outcome + (reason ? " (" + reason + ")" : "");
+  }
   setTargetControls();
 }
 
 // loadSchedule loads the selected display's optional weekly power schedule.
 async function loadSchedule(options = {}) {
-  if (!selected) return;
+  if (!selected || !capabilities.has("schedules")) return;
   const revision = ++scheduleLoadRevision;
   resetSchedule();
   setTargetControls();
   $("schedule-note").textContent = "Loading weekly schedule…";
   try {
-    const response = await (
-      await api(
-        `${tenantBase()}/agents/${encodeURIComponent(selected.agent_id)}/schedules`,
-        options,
-      )
-    ).json();
+    const response = await (await apiClient.selected(targetPath("schedule"), options)).json();
     if (revision !== scheduleLoadRevision) return;
-    fillSchedule(response[0]);
+    fillSchedule(response);
   } catch (e) {
     if (isCancelled(e) || revision !== scheduleLoadRevision) return;
     $("schedule-note").textContent = sentence(e.message);
@@ -740,33 +621,40 @@ function saveSchedule() {
     reminder_enabled: $("schedule-reminder").checked,
   };
   if (!days.length) return notify("Select at least one day.", true);
-  return mutateSchedule({ method: "POST", body: JSON.stringify(body) }, "Power schedule saved");
+  return mutateSchedule({ method: "PUT", body: JSON.stringify(body) }, "Power schedule saved");
 }
 
 function deleteSchedule() {
-  if ((broadcast || schedule) && confirm("Remove the weekly schedule for " + confirmationTarget() + "?"))
+  if ((broadcast || schedule) && confirm("Remove the weekly schedule for " + scheduleTarget + "?"))
     return mutateSchedule({ method: "DELETE" }, "Power schedule removed");
 }
 
 async function mutateSchedule(options, message) {
   if ((!selected && !broadcast) || !scheduleReady || scheduleMutation) return;
-  if (broadcast && options.method === "POST" &&
-      !confirm("Replace " + (mixedSchedule ? "different schedules" : "the schedule") + " for " + confirmationTarget() + "?")) return;
+  if (broadcast && options.method === "PUT" &&
+      !confirm("Replace " + (mixedSchedule ? "different schedules" : "the schedule") + " for " + scheduleTarget + "?")) return;
   const mutation = {};
   scheduleMutation = mutation;
   setTargetControls();
   try {
-    const id = confirmationTarget();
-    await api(targetPath("schedules"), options);
+    const id = scheduleTarget;
+    await api(targetPath("schedule"), { ...options, headers: { "X-NeoDSE-Version": scheduleVersion } });
     notify(message);
     activity(message, id, "Saved");
+    if (scheduleMutation !== mutation) return;
     scheduleMutation = null;
     scheduleDirty = false;
     if (broadcast) await loadState();
     else await loadSchedule();
   } catch (e) {
     if (isCancelled(e)) return;
-    notify(e.message, true);
+    if (scheduleMutation !== mutation) return;
+    if (e.status === 409 && confirm("The target or schedule changed. Discard your draft and reload?")) {
+      scheduleDirty = false;
+      scheduleMutation = null;
+      if (broadcast) await loadState();
+      else await loadSchedule();
+    } else notify(e.message, true);
   } finally {
     if (scheduleMutation === mutation) {
       scheduleMutation = null;
@@ -793,14 +681,14 @@ async function refreshVisibleDetails(agentID, options) {
 
 // Discard tenant-owned drafts, streams and command tracking before switching.
 function clearTenant() {
-  apiClient.resetTarget();
+  apiClient.resetTenant();
   targetDialog.close();
   tenant = null;
   group = null;
   groups = [];
   $("group-list").replaceChildren();
   playlists.scope(null);
-  roles.clear();
+  capabilities.clear();
   diagnostics();
   pendingSelection = null;
   agents = [];
@@ -834,26 +722,35 @@ function isAdminView() {
 
 function canView(next) {
   if (controllerViews.includes(next)) return controllerAdmin;
-  if (next === "permissions") return controllerAdmin || roles.has("tenant_admin");
-  if (tenantViews.includes(next)) return roles.has("tenant_admin");
-  if (next === "diagnostics") return roles.has("system_operator");
-  return operatorRoles.some((role) => roles.has(role));
+  if (next === "permissions") return capabilities.has("members");
+  if (tenantViews.includes(next)) return capabilities.has("tenant_admin");
+  if (next === "diagnostics") return capabilities.has("support");
+  if (next === "playlists") return capabilities.has("content");
+  if (next === "notifications" || next === "peripherals") return capabilities.has("alert");
+  if (next === "power") return capabilities.has("cec") || capabilities.has("schedules");
+  return capabilities.has("targets");
 }
 
 function syncNavigation() {
-  const tenantAdmin = roles.has("tenant_admin");
+  const tenantAdmin = capabilities.has("tenant_admin");
   $("admin-nav").classList.toggle("hidden", !controllerAdmin && !tenantAdmin);
   $("controller-title").classList.toggle("hidden", !controllerAdmin);
   $("tenant-title").classList.toggle("hidden", !tenantAdmin);
   $("workspace-title").classList.toggle("hidden", !canView("fleet"));
-  $("controls-title").classList.toggle("hidden", !canView("fleet"));
+  $("controls-title").classList.toggle("hidden", !["playlists", "power", "notifications"].some(canView));
+  $("content-state").classList.toggle("hidden", !capabilities.has("content"));
+  for (const id of ["screen", "live-preview"])
+    $(id).classList.toggle("hidden", !capabilities.has("view"));
+  document.querySelector(".operations").classList.toggle("hidden", !capabilities.has("system"));
+  document.querySelector(".cec-controls").classList.toggle("hidden", !capabilities.has("cec"));
+  document.querySelector(".schedule-config").classList.toggle("hidden", !capabilities.has("schedules"));
   for (const button of document.querySelectorAll("[data-view]"))
     button.classList.toggle("hidden", !canView(button.dataset.view));
 }
 
 function landingView() {
   if (canView("fleet")) return "fleet";
-  if (roles.has("tenant_admin")) return "inventory";
+  if (capabilities.has("tenant_admin")) return "inventory";
   if (controllerAdmin) return tenant ? "permissions" : "tenants";
   return "fleet";
 }
@@ -893,7 +790,7 @@ $("tenant-picker").addEventListener("change", () => {
   refreshController?.abort();
   clearTenant();
   tenant = tenants.find((item) => item.id === $("tenant-picker").value) || null;
-  roles = new Set(tenant?.roles || []);
+  capabilities = new Set(tenant?.capabilities || []);
   syncNavigation();
   showView(isAdminView() && canView(view) && !controllerViews.includes(view) ? view : landingView());
   refresh();
@@ -920,17 +817,17 @@ async function refresh() {
     accountID = session.service_account_id;
     renderProfile(session);
     const previousAdmin = controllerAdmin;
-    const previousRoles = roles;
+    const previousCapabilities = capabilities;
     controllerAdmin = session.global_roles.includes("controller_admin");
     tenants = session.tenants;
     const current = tenants.find((item) => item.id === tenant?.id);
     const next = current || (initial && tenants.length === 1 ? tenants[0] : null);
-    const nextRoles = new Set(next?.roles || []);
-    const changed = tenant?.id !== next?.id || previousAdmin !== controllerAdmin || previousRoles.size !== nextRoles.size ||
-      [...previousRoles].some((role) => !nextRoles.has(role));
+    const nextCapabilities = new Set(next?.capabilities || []);
+    const changed = tenant?.id !== next?.id || previousAdmin !== controllerAdmin || previousCapabilities.size !== nextCapabilities.size ||
+      [...previousCapabilities].some((role) => !nextCapabilities.has(role));
     if (tenant && changed) clearTenant();
     tenant = next;
-    roles = nextRoles;
+    capabilities = nextCapabilities;
     $("connection-dot").className = "dot online";
     $("connection-label").textContent = "Connected securely";
     syncNavigation();
@@ -988,13 +885,6 @@ async function refresh() {
       const agentID = selected.agent_id;
       await refreshVisibleDetails(agentID, options);
       if (options.signal.aborted || revision !== refreshRevision) return;
-      if (selected?.agent_id === agentID && !broadcast) {
-        if (!online(selected)) {
-          if (displayRequest) stopDisplay();
-        } else if (!displayRequest && pendingSelection === null) {
-          startDisplay(agentID);
-        }
-      }
     }
     return true;
   } catch (e) {
@@ -1342,7 +1232,7 @@ function logout() {
   refreshController?.abort();
   refreshController = undefined;
   apiClient.setSession("");
-  roles = new Set();
+  capabilities = new Set();
   connected = active = false;
   $("username").value = "";
   accountID = null;
@@ -1400,7 +1290,7 @@ async function selectMany(next) {
   resetSchedule();
   targetDialog.close();
   setTargetControls();
-  await Promise.all([stopDisplay(), loadState()]);
+  await Promise.all([preview.stop(), loadState()]);
 }
 
 $("reload-content").addEventListener("click", () =>
@@ -1418,7 +1308,7 @@ $("sync-playback").addEventListener("click", () => {
 document.querySelectorAll("[data-action]").forEach((el) =>
   el.addEventListener("click", () => {
     const action = el.dataset.action;
-    if (action === "playlist" && !confirm("Restore the waiting screen for " + confirmationTarget() + "?")) return;
+    if (action === "playlist" && !confirm("Restore the waiting screen for " + playlists.target() + "?")) return;
     if (
       action === "display/off" &&
       !confirm(

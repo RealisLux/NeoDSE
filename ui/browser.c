@@ -5,7 +5,6 @@
  * Project: https://github.com/RealisLux/NeoDSE
  */
 
-#include "ipc.h"
 #include "renderer_state.h"
 #include "validation.h"
 
@@ -239,7 +238,6 @@ void webview_set_proxy_config(const char* url)
     {
         configure_network_proxy(state);
     }
-    ipc_proxy_state_changed();
     update_overlays();
 }
 
@@ -249,7 +247,6 @@ void webview_set_proxy_auth(const char* agent_id, const char* token)
     g_clear_pointer(&state->proxy_credential, webkit_credential_free);
     state->proxy_credential
         = webkit_credential_new(agent_id, token, WEBKIT_CREDENTIAL_PERSISTENCE_NONE);
-    ipc_proxy_state_changed();
     update_overlays();
 }
 

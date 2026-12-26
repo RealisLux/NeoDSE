@@ -18,6 +18,7 @@ import (
 	"github.com/RealisLux/NeoDSE/internal/instruction"
 	"github.com/RealisLux/NeoDSE/internal/keyderivation"
 	"github.com/RealisLux/NeoDSE/internal/protocol"
+	"github.com/RealisLux/NeoDSE/internal/settings"
 )
 
 // TestReceiptFrameRejectionReasons keeps protocol and storage failures
@@ -46,6 +47,7 @@ func TestReceiptFrameRejectionReasons(t *testing.T) {
 			m.Timestamp = time.Now().Add(-3 * time.Minute).UTC().Format(time.RFC3339Nano)
 		}, want: "stale receipt timestamp"},
 		{name: "unknown event", change: func(m *protocol.Receipt) { m.EventID = "private-unknown-event" }, want: "receipt event target unavailable"},
+		{name: "wrong operation", change: func(m *protocol.Receipt) { m.Operation = "restart"; m.Status = "completed" }, want: "invalid receipt persistence fields"},
 		{name: "persistence fields", change: func(m *protocol.Receipt) { m.Operation = "private-operation" }, want: "invalid receipt persistence fields"},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
@@ -108,6 +110,9 @@ func TestRepeatedAuthenticatedReceiptStateDoesNotGrowHistory(t *testing.T) {
 				if _, err := s.store.CreateCommand(context.Background(), testTenant, "evt-repeat", "test", []string{agentID}, instruction.NewCommand(instruction.RestartCommand{}), now, now.Add(time.Minute)); err != nil {
 					t.Fatal(err)
 				}
+				if claimed, err := s.store.ClaimDelivery(t.Context(), testTenant, "evt-repeat", agentID, now); err != nil || !claimed {
+					t.Fatalf("claim=%t error=%v", claimed, err)
+				}
 			} else if _, err := s.store.CreateStateEvent(context.Background(), testTenant, "evt-repeat", "test", agentID, now); err != nil {
 				t.Fatal(err)
 			}
@@ -165,7 +170,13 @@ func TestStatusRequiresSessionSignature(t *testing.T) {
 			t.Fatalf("accepted status signature %q; sequence = %d", signature, session.lastReceived)
 		}
 	}
-	if statuses, err := s.store.AgentStatuses(context.Background(), testTenant); err != nil || len(statuses) != 1 || statuses[0].Hostname != "" {
+	status.Settings = &settings.Report{Devices: []string{"invalid/device"}}
+	status.Signature, _ = protocol.SignStatus(status, session.keys[keyderivation.TransportStatus])
+	if s.handleStatus(agentID, mustJSON(t, status)) || session.lastReceived != 0 || session.report.Load() != nil {
+		t.Fatal("invalid settings changed authenticated state")
+	}
+	status.Settings = nil
+	if statuses, err := s.store.AgentStatuses(context.Background(), testTenant); err != nil || len(statuses) != 1 || statuses[0].Hostname != "" || !statuses[0].LastSeen.IsZero() {
 		t.Fatalf("rejected status was stored: %#v error=%v", statuses, err)
 	}
 	status.Signature, err = protocol.SignStatus(status, session.keys[keyderivation.TransportStatus])
@@ -204,6 +215,9 @@ func TestAuthenticatedInboundMessagesPersistBeforeSequenceAdvances(t *testing.T)
 
 	if _, err := s.store.CreateCommand(context.Background(), testTenant, "evt-receipt", "test", []string{agentID}, instruction.NewCommand(instruction.RestartCommand{}), now, now.Add(time.Minute)); err != nil {
 		t.Fatal(err)
+	}
+	if claimed, err := s.store.ClaimDelivery(t.Context(), testTenant, "evt-receipt", agentID, now); err != nil || !claimed {
+		t.Fatalf("claim=%t error=%v", claimed, err)
 	}
 	var reconciliation []protocol.Frame
 	s.sendOverride = func(deliveredAgent string, frame protocol.Frame) error {

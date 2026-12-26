@@ -1,5 +1,6 @@
--- Controller database with scoped roles, display groups and TOTP enrollments (NDSG).
-PRAGMA application_id = 0x4e445347;
+-- NeoDSE controller database (NDSE). Keep the markers in sync with store.go.
+PRAGMA application_id = 0x4e445345;
+PRAGMA user_version = 2;
 
 CREATE TABLE tenants(
     id TEXT PRIMARY KEY CHECK(length(id)=32),
@@ -128,7 +129,7 @@ END;
 CREATE TABLE service_account_tenant_roles(
     service_account_id TEXT NOT NULL REFERENCES service_accounts(id) ON DELETE CASCADE,
     tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
-    role TEXT NOT NULL CHECK(role IN ('tenant_admin','viewer','content_manager','alert_operator','cec_manager','system_operator','schedule_manager')),
+    role TEXT NOT NULL CHECK(role IN ('tenant_admin','viewer','support','content_manager','alert_operator','cec_manager','system_operator','schedule_manager')),
     PRIMARY KEY(service_account_id,tenant_id,role)
 ) STRICT;
 
@@ -136,8 +137,7 @@ CREATE INDEX tenant_members ON service_account_tenant_roles(tenant_id,service_ac
 
 CREATE TABLE schedules(
     tenant_id TEXT NOT NULL,
-    id TEXT PRIMARY KEY CHECK(length(id) BETWEEN 1 AND 128),
-    agent_id TEXT NOT NULL UNIQUE,
+    agent_id TEXT PRIMARY KEY CHECK(length(agent_id) BETWEEN 1 AND 128),
     days TEXT NOT NULL CHECK(length(days) BETWEEN 1 AND 128),
     power_on TEXT NOT NULL,
     power_off TEXT NOT NULL,
@@ -146,6 +146,8 @@ CREATE TABLE schedules(
     last_on_occurrence TEXT,
     last_off_occurrence TEXT,
     last_warning_occurrence TEXT,
+    last_power_event TEXT,
+    version TEXT NOT NULL DEFAULT (lower(hex(randomblob(16)))),
     FOREIGN KEY(tenant_id,agent_id) REFERENCES agent_credentials(tenant_id,agent_id) ON DELETE CASCADE
 ) STRICT;
 
@@ -184,10 +186,14 @@ CREATE TABLE event_targets(
     tenant_id TEXT NOT NULL,
     event_id TEXT NOT NULL,
     agent_id TEXT NOT NULL,
+    operation TEXT NOT NULL CHECK(operation IN ('desired_state','display','display_volume','sound','serial','banner','border','reload','restart','reboot','shutdown')),
+    expires_at TEXT CHECK(expires_at IS NULL OR expires_at IS (strftime('%FT%T', substr(expires_at,1,19), '+0 seconds') || printf('.%09uZ', substr(expires_at,21,9)))),
     delivery_status TEXT NOT NULL DEFAULT 'queued' CHECK(delivery_status IN ('queued','uncertain','received','accepted','completed','failed','expired','unsupported','rejected')),
     delivery_reason TEXT NOT NULL DEFAULT '' CHECK(length(delivery_reason)<=128),
     desired_generation TEXT CHECK(desired_generation IS NULL OR length(desired_generation) = 32),
     desired_revision INTEGER CHECK(desired_revision IS NULL OR desired_revision > 0),
+    CHECK ((operation='desired_state' AND desired_generation IS NOT NULL AND desired_revision IS NOT NULL AND expires_at IS NULL)
+        OR (operation<>'desired_state' AND desired_generation IS NULL AND desired_revision IS NULL AND expires_at IS NOT NULL)),
     PRIMARY KEY(event_id, agent_id),
     FOREIGN KEY(tenant_id,event_id) REFERENCES command_events(tenant_id,event_id) ON DELETE CASCADE,
     FOREIGN KEY(tenant_id,agent_id) REFERENCES agent_credentials(tenant_id,agent_id) ON DELETE CASCADE
@@ -196,12 +202,14 @@ CREATE TABLE event_targets(
 CREATE INDEX event_targets_unresolved_desired ON event_targets(agent_id, desired_revision)
     WHERE desired_revision IS NOT NULL AND delivery_status IN ('queued','uncertain','received');
 
+CREATE INDEX event_targets_expiry ON event_targets(expires_at)
+    WHERE delivery_status='queued' AND expires_at IS NOT NULL;
+
 CREATE TABLE command_receipts(
     id INTEGER PRIMARY KEY,
     event_id TEXT NOT NULL,
     agent_id TEXT NOT NULL,
     status TEXT NOT NULL CHECK(status IN ('received','accepted','completed','failed','expired','unsupported')),
-    operation TEXT NOT NULL CHECK(operation IN ('desired_state','display','display_volume','sound','serial','banner','border','reload','restart','reboot','shutdown')),
     error TEXT NOT NULL DEFAULT '' CHECK(length(error) <= 1024 AND instr(error, char(0)) = 0),
     details TEXT NOT NULL DEFAULT '' CHECK(length(details) <= 768 AND instr(details, char(0)) = 0),
     value TEXT NOT NULL DEFAULT '' CHECK(length(value) <= 32 AND instr(value, char(0)) = 0),
@@ -210,28 +218,6 @@ CREATE TABLE command_receipts(
 ) STRICT;
 
 CREATE INDEX command_receipts_event ON command_receipts(event_id, id);
-
-CREATE TABLE pending_deliveries(
-    event_id TEXT NOT NULL,
-    agent_id TEXT NOT NULL,
-    command_type TEXT NOT NULL CHECK(command_type IN ('display','display_volume','sound','serial','banner','border','reload','restart','reboot','shutdown')),
-    command_json TEXT NOT NULL CHECK(
-        length(CAST(command_json AS BLOB)) BETWEEN 2 AND 32768
-        AND json_valid(command_json)
-        AND json_type(command_json) = 'object'
-        AND json_extract(command_json, '$.type') = command_type
-    ),
-    expires_at TEXT NOT NULL,
-    created_at TEXT NOT NULL,
-    PRIMARY KEY(event_id, agent_id),
-    FOREIGN KEY(event_id, agent_id) REFERENCES event_targets(event_id, agent_id) ON DELETE CASCADE,
-    CHECK (created_at IS (strftime('%FT%T', substr(created_at,1,19), '+0 seconds') || printf('.%09uZ', substr(created_at,21,9))) AND
-           expires_at IS (strftime('%FT%T', substr(expires_at,1,19), '+0 seconds') || printf('.%09uZ', substr(expires_at,21,9))))
-) STRICT;
-
-CREATE INDEX pending_deliveries_agent_created ON pending_deliveries(agent_id, created_at, event_id);
-
-CREATE INDEX pending_deliveries_expiry ON pending_deliveries(expires_at);
 
 -- No tenant or display authority exists until a tenant administrator approves the key.
 CREATE TABLE pending_pairings(

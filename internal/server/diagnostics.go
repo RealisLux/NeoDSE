@@ -37,6 +37,14 @@ func (s *Server) diagnosticStreamRoute(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
 	defer cancel()
+	p, _ := principalFor(r)
+	authorized := func() bool {
+		return s.streamAuthorized(ctx, p.authority, agent, session, capSupport)
+	}
+	if !authorized() {
+		writeAPIError(w, http.StatusForbidden, "diagnostics access revoked")
+		return
+	}
 	relay := &diagnosticRelay{id: identity.RandomHex(16), messages: make(chan protocol.Diagnostics, 4), cancel: cancel}
 	if !session.diagnostics.CompareAndSwap(nil, relay) {
 		writeAPIError(w, http.StatusConflict, "another diagnostics viewer is active")
@@ -67,17 +75,6 @@ func (s *Server) diagnosticStreamRoute(w http.ResponseWriter, r *http.Request) {
 	case <-ctx.Done():
 		return
 	}
-	authorized := func() bool {
-		authCtx, stop := context.WithTimeout(ctx, storeOperationTimeout)
-		defer stop()
-		req := r.WithContext(authCtx)
-		principal, err := s.authenticateRequest(req)
-		if err != nil {
-			return false
-		}
-		principal, err = s.loadTenant(req, principal)
-		return err == nil && principal.has(capSystem) && s.sessionFor(agent) == session
-	}
 	if !authorized() {
 		writeAPIError(w, http.StatusForbidden, "diagnostics access revoked")
 		return
@@ -91,6 +88,7 @@ func (s *Server) diagnosticStreamRoute(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Accel-Buffering", "no")
 	w.WriteHeader(http.StatusOK)
+	s.logAPIOutcome(r, p.ServiceAccountID, http.StatusOK)
 	if response.Flush() != nil {
 		return
 	}

@@ -12,6 +12,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -38,19 +40,22 @@ func TestCommittedBroadcastFinishesAfterRequestCancellation(t *testing.T) {
 			request := httptest.NewRequest(operation.method, operation.path, strings.NewReader(operation.body)).WithContext(ctx)
 			request.Header.Set("Authorization", "Bearer "+token)
 			request.Header.Set("Content-Type", "application/json")
+			var mu sync.Mutex
 			sent := make(map[string]string)
 			s.sendOverride = func(agentID string, frame protocol.Frame) error {
 				if frame.Type != operation.frameType {
-					t.Fatalf("unexpected frame type %q", frame.Type)
+					t.Errorf("unexpected frame type %q", frame.Type)
 				}
 				var metadata struct {
 					EventID string `json:"event_id"`
 				}
 				if err := json.Unmarshal(frame.Payload, &metadata); err != nil {
-					t.Fatal(err)
+					return err
 				}
+				mu.Lock()
+				defer mu.Unlock()
 				if _, duplicate := sent[agentID]; duplicate {
-					t.Fatalf("duplicate attempt for %s", agentID)
+					t.Errorf("duplicate attempt for %s", agentID)
 				}
 				sent[agentID] = metadata.EventID
 				if len(sent) == 1 {
@@ -60,6 +65,7 @@ func TestCommittedBroadcastFinishesAfterRequestCancellation(t *testing.T) {
 			}
 			response := httptest.NewRecorder()
 			handler.ServeHTTP(response, request)
+			s.dispatch.workers.Wait()
 			if ctx.Err() == nil || response.Code != http.StatusAccepted || len(sent) != 2 {
 				t.Fatalf("cancelled broadcast status=%d attempts=%v body=%s", response.Code, sent, response.Body.String())
 			}
@@ -82,11 +88,8 @@ func TestCommittedBroadcastFinishesAfterRequestCancellation(t *testing.T) {
 					if err != nil || len(state.State.Content.URLs) != 1 || state.State.Content.URLs[0] != "https://display.example/page" {
 						t.Fatalf("target %s lost committed playlist: %+v error=%v", delivery.AgentID, state, err)
 					}
-				} else {
-					pending, err := s.store.PendingCommands(context.Background(), testTenant, delivery.AgentID, time.Now(), 128)
-					if err != nil || len(pending) != 0 || delivery.Status != "uncertain" {
-						t.Fatalf("target %s attempt outcome=%s pending=%v error=%v", delivery.AgentID, delivery.Status, pending, err)
-					}
+				} else if delivery.Status != "uncertain" {
+					t.Fatalf("target %s attempt outcome=%s", delivery.AgentID, delivery.Status)
 				}
 			}
 		})
@@ -145,7 +148,7 @@ func TestOfflineAPIOutcomes(t *testing.T) {
 	if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), `"code":"agent_offline"`) {
 		t.Fatalf("offline banner response %d %s", response.Code, response.Body.String())
 	}
-	request = httptest.NewRequest(http.MethodPost, testBase+"/agents/broadcast/reboot", nil)
+	request = httptest.NewRequest(http.MethodPost, testBase+"/agents/broadcast/playlist/reload", nil)
 	request.Header.Set("Authorization", "Bearer "+token)
 	response = httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
@@ -158,6 +161,7 @@ func TestOfflineAPIOutcomes(t *testing.T) {
 	if err := json.Unmarshal(response.Body.Bytes(), &accepted); err != nil {
 		t.Fatal(err)
 	}
+	s.dispatch.workers.Wait()
 	event, err := s.store.Event(context.Background(), testTenant, accepted.EventID)
 	if err != nil {
 		t.Fatal(err)
@@ -179,19 +183,15 @@ func TestDeliveryIsConsumedBeforeWrite(t *testing.T) {
 	calls := 0
 	s.sendOverride = func(_ string, _ protocol.Frame) error {
 		calls++
-		pending, err := s.store.PendingCommands(ctx, testTenant, "display", now, 128)
-		if err != nil || len(pending) != 0 {
-			t.Fatalf("write before commit: %#v %v", pending, err)
-		}
 		event, err := s.store.Event(ctx, testTenant, "event")
 		if err != nil || event.Deliveries[0].Status != "uncertain" {
-			t.Fatalf("write outcome: %#v %v", event, err)
+			t.Errorf("write outcome: %#v %v", event, err)
 		}
 		return errors.New("ambiguous write")
 	}
-	s.deliverCommand(records[0])
-	s.deliverCommand(records[0])
-	s.rejectPendingDeliveries(testTenant, "display")
+	s.deliverToSession(records[0], s.sessionFor(records[0].AgentID))
+	s.deliverToSession(records[0], s.sessionFor(records[0].AgentID))
+
 	if calls != 1 {
 		t.Fatalf("attempts: %d", calls)
 	}
@@ -208,10 +208,10 @@ func TestOfflineHardwareIsNeverReplayed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.deliverCommand(records[0])
+	s.deliverToSession(records[0], s.sessionFor(records[0].AgentID))
 	s.sessions["display"] = session
-	s.sendOverride = func(string, protocol.Frame) error { t.Fatal("offline hardware replayed"); return nil }
-	s.rejectPendingDeliveries(testTenant, "display")
+	s.sendOverride = func(string, protocol.Frame) error { t.Error("offline hardware replayed"); return nil }
+	s.deliverToSession(records[0], session)
 	event, err := s.store.Event(ctx, testTenant, "event")
 	if err != nil || event.Deliveries[0].Status != "rejected" {
 		t.Fatalf("rejection %#v %v", event, err)
@@ -238,7 +238,7 @@ func TestPublicationUsesNewestCommittedState(t *testing.T) {
 		calls++
 		var state protocol.DesiredState
 		if err := protocol.Decode(f.Payload, &state); err != nil {
-			t.Fatal(err)
+			t.Error(err)
 		}
 		if state.Revision != latest[0].Revision || state.State.Content.URLs[0] != next.URLs[0] {
 			t.Fatalf("stale publication %#v", state)
@@ -253,5 +253,142 @@ func TestPublicationUsesNewestCommittedState(t *testing.T) {
 	}
 	if calls != 2 {
 		t.Fatalf("missing event publications %d", calls)
+	}
+}
+
+// A stalled socket must not withhold the event ID or block every other display.
+func TestDispatchReturnsBeforeSlowPeersAndOrdersEachDisplay(t *testing.T) {
+	s := testServerWithAgents(t, Config{}, "a", "b", "c", "healthy")
+	handler, token := testAPI(t, s)
+	release := make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
+	healthy := make(chan string, 2)
+	var slow atomic.Int32
+	s.sendOverride = func(id string, frame protocol.Frame) error {
+		var command protocol.Command
+		if err := protocol.Decode(frame.Payload, &command); err != nil {
+			return err
+		}
+		if id == "healthy" {
+			healthy <- command.EventID
+		} else {
+			slow.Add(1)
+			<-release
+		}
+		return nil
+	}
+	submit := func(target string) string {
+		t.Helper()
+		request := httptest.NewRequest(http.MethodPost, testBase+"/agents/"+target+"/playlist/reload", nil)
+		request.Header.Set("Authorization", "Bearer "+token)
+		response := httptest.NewRecorder()
+		done := make(chan struct{})
+		go func() { defer close(done); handler.ServeHTTP(response, request) }()
+		select {
+		case <-done:
+		case <-time.After(3 * time.Second):
+			unblock()
+			<-done
+			t.Fatal("HTTP acknowledgment waited for a stalled socket")
+		}
+		var ack struct {
+			ID string `json:"event_id"`
+		}
+		if response.Code != 202 || json.Unmarshal(response.Body.Bytes(), &ack) != nil || ack.ID == "" {
+			t.Fatalf("missing acknowledgment: %d %s", response.Code, response.Body)
+		}
+		return ack.ID
+	}
+	first := submit("broadcast")
+	second := submit("healthy")
+	for _, want := range []string{first, second} {
+		select {
+		case id := <-healthy:
+			if id != want {
+				t.Fatalf("got event %q before %q", id, want)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("healthy display stalled")
+		}
+	}
+	unblock()
+	s.dispatch.workers.Wait()
+	if slow.Load() != 3 || s.dispatch.pending != 0 || len(s.dispatch.queues) != 0 || s.dispatch.active != 0 {
+		t.Fatal("dispatcher failed to drain")
+	}
+}
+
+// Closing admission and queue saturation must fail before a transaction starts.
+func TestDispatchAdmissionRejectsBeforeCommit(t *testing.T) {
+	s := newServer(Config{}, "test")
+	run := func() error { t.Fatal("committed a command without capacity"); return nil }
+	s.dispatch.pending = maxDispatchTargets
+	if err := s.admit("screen", run); !errors.Is(err, errDispatchBusy) {
+		t.Fatal(err)
+	}
+	s.dispatch.pending = maxDispatchTargets - 1
+	if err := s.admit(broadcastTarget, run); !errors.Is(err, errDispatchBusy) {
+		t.Fatal(err)
+	}
+	s.stopHTTPAdmission()
+	if err := s.admit("screen", run); !errors.Is(err, errDispatchBusy) {
+		t.Fatal(err)
+	}
+}
+
+func TestShutdownLeavesUnclaimedWorkForRecovery(t *testing.T) {
+	s := testServerWithAgents(t, Config{}, "display")
+	ctx, now := t.Context(), time.Now()
+	command := instruction.NewCommand(instruction.SerialCommand{Command: instruction.SerialStatus})
+	records, err := s.store.CreateCommand(ctx, testTenant, "event", "test", []string{"display"}, command, now, now.Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.stopHTTPAdmission()
+	s.deliverToSession(records[0], s.sessions["display"])
+	event, err := s.store.Event(ctx, testTenant, "event")
+	if err != nil || event.Deliveries[0].Status != "queued" {
+		t.Fatalf("shutdown changed delivery: %#v %v", event, err)
+	}
+	if err := s.store.RecoverDeliveries(ctx); err != nil {
+		t.Fatal(err)
+	}
+	event, err = s.store.Event(ctx, testTenant, "event")
+	if err != nil || event.Deliveries[0].Status != "rejected" {
+		t.Fatalf("recovery failed: %#v %v", event, err)
+	}
+}
+
+// A reconnect invalidates only the stale captured session, never commands issued to its replacement.
+func TestReplacedSessionCannotInheritQueuedWork(t *testing.T) {
+	s := testServerWithAgents(t, Config{}, "display")
+	old := s.sessions["display"]
+	ctx, now := t.Context(), time.Now()
+	queue := func(id string) store.PendingCommand {
+		records, err := s.store.CreateCommand(ctx, testTenant, id, "test", []string{"display"}, instruction.NewCommand(instruction.ReloadCommand{}), now, now.Add(time.Minute))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return records[0]
+	}
+	stale := queue("old")
+	fresh := &agentSession{tenantID: testTenant, id: "replacement", keys: old.keys, credential: old.credential}
+	s.sessions["display"] = fresh
+	current := queue("new")
+	var sent []string
+	s.sendOverride = func(_ string, frame protocol.Frame) error {
+		var command protocol.Command
+		if err := protocol.Decode(frame.Payload, &command); err != nil {
+			return err
+		}
+		sent = append(sent, command.EventID)
+		return nil
+	}
+	s.deliverToSession(stale, old)
+	s.deliverToSession(current, fresh)
+	event, err := s.store.Event(ctx, testTenant, "old")
+	if err != nil || event.Deliveries[0].Status != "rejected" || len(sent) != 1 || sent[0] != "new" {
+		t.Fatalf("stale result=%#v writes=%v error=%v", event.Deliveries, sent, err)
 	}
 }

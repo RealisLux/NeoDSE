@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -81,16 +82,17 @@ func TestScopedAdministration(t *testing.T) {
 		for _, suffix := range []string{"/agents", "/agents/screen/state", "/agents/screen/display/stream", "/agents/screen/diagnostics", "/system/status"} {
 			request(token, "GET", testBase+suffix, "", 403, nil)
 		}
-		request(token, "POST", testBase+"/agents/screen/schedules", "{}", 403, nil)
-		request(token, "POST", testBase+"/agents/broadcast/reboot", "", 403, nil)
+		request(token, "PUT", testBase+"/agents/screen/schedule", "{}", 403, nil)
+		request(token, "POST", testBase+"/agents/screen/reboot", "", 403, nil)
+		request(token, "POST", testBase+"/agents/broadcast/reboot", "", 404, nil)
 	}
 	request(delegate, "PUT", admins, `{"roles":["tenant_admin","viewer"]}`, 403, nil)
 	request(delegate, "DELETE", admins, "", 403, nil)
 	request(delegate, "PUT", grant, `{"roles":["tenant_admin"]}`, 403, nil)
 	request(delegate, "PUT", grant, `{"roles":["schedule_manager"]}`, 204, nil)
 	request(user, "GET", testBase+"/agents", "", 200, nil)
-	request(user, "POST", testBase+"/agents/screen/schedules", `{"days":["monday"],"power_on":"08:00","power_off":"18:00","enabled":true,"reminder_enabled":false}`, 200, nil)
-	request(user, "DELETE", testBase+"/agents/screen/schedules", "", 204, nil)
+	request(user, "PUT", testBase+"/agents/screen/schedule", `{"days":["monday"],"power_on":"08:00","power_off":"18:00","enabled":true,"reminder_enabled":false}`, 200, nil)
+	request(user, "DELETE", testBase+"/agents/screen/schedule", "", 204, nil)
 	request(user, "GET", testBase+"/display-settings", "", 403, nil)
 	request(user, "PUT", grant, `{"roles":["content_manager"]}`, 403, nil)
 	request(controller, "PUT", grant, `{"roles":["tenant_admin"]}`, 403, nil)
@@ -99,7 +101,7 @@ func TestScopedAdministration(t *testing.T) {
 	request(delegate, "PUT", grant, `{"roles":["viewer"]}`, 403, nil)
 	request(delegate, "PUT", grant, `{"roles":["tenant_admin","viewer"]}`, 204, nil)
 	request(user, "GET", testBase+"/inventory", "", 200, nil)
-	request(user, "POST", testBase+"/agents/screen/schedules", "{}", 403, nil)
+	request(user, "PUT", testBase+"/agents/screen/schedule", "{}", 403, nil)
 	request(controller, "PUT", own, `{"roles":["tenant_admin","system_operator"]}`, 204, nil)
 	request(controller, "GET", testBase+"/inventory", "", 200, nil)
 	request(controller, "GET", testBase+"/agents", "", 200, nil)
@@ -181,7 +183,7 @@ func TestTenantBoundaries(t *testing.T) {
 	}
 	request(operator, "GET", otherBase+"/agents/beta", "", 200, nil)
 	request(operator, "POST", otherBase+"/agents/broadcast/playlist/reload", "", 403, nil)
-	request(operator, "POST", testBase+"/agents/alpha/schedules", "{}", 403, nil)
+	request(operator, "PUT", testBase+"/agents/alpha/schedule", "{}", 403, nil)
 	request(admin, "POST", "/api/v1/agents/broadcast/playlist/reload", "", 404, nil)
 	request(admin, "GET", "/api/v1/agents", "", 404, nil)
 	request(admin, "GET", "/api/v1/tenants/all/agents", "", 404, nil)
@@ -197,7 +199,7 @@ func TestTenantBoundaries(t *testing.T) {
 		if len(agents) != 1 || agents[0].AgentID != "alpha" {
 			t.Fatal(agents)
 		}
-		for _, suffix := range []string{"", "/state", "/schedules", "/display/stream", "/display/status"} {
+		for _, suffix := range []string{"", "/state", "/schedule", "/display/stream", "/display/status"} {
 			request(token, "GET", testBase+"/agents/beta"+suffix, "", 404, nil)
 		}
 		request(token, "POST", testBase+"/agents/beta/playlist/reload", "", 404, nil)
@@ -264,7 +266,7 @@ func TestDisplayPairing(t *testing.T) {
 	closedEdge := testDeviceListener(t, closed)
 	// Trust the second listener's certificate using the same device key.
 	cfg.Agent.PinnedCertificate = string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: closedEdge.Certificate().Raw}))
-	recovery, err := device.Client(cfg.Agent)
+	recovery, _, err := device.Client(cfg.Agent)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -314,4 +316,67 @@ func TestPairingRateLimits(t *testing.T) {
 	if !limiter.allow("127.0.0.1:2", now.Add(time.Minute), 1, 2) {
 		t.Fatal("limit did not reset")
 	}
+}
+
+// TestRoleCapabilities verifies the dashboard receives exactly the authority
+// enforced by the API. The same token changes roles during this session.
+func TestRoleCapabilities(t *testing.T) {
+	s := testServerWithAgents(t, Config{}, "screen")
+	admin, request := tenantAPI(t, s)
+	account, token, err := testOperator(t, s, "integration", RoleAlertOperator)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		role Role
+		want capability
+	}{
+		{RoleViewer, capView}, {RoleSupport, capSupport}, {RoleAlertOperator, capAlert},
+		{RoleContentManager, capContent}, {RoleScheduleManager, capSchedules},
+		{RoleSystemOperator, capSystem}, {RoleCECManager, capCEC},
+	} {
+		request(admin, "PUT", testBase+"/members/"+account.ID, `{"roles":["`+string(tc.role)+`"]}`, 204, nil)
+		var result struct {
+			Tenants []struct{ Capabilities []capability }
+		}
+		request(token, "GET", "/api/v1/session", "", 200, &result)
+		if len(result.Tenants) != 1 || !slices.Equal(result.Tenants[0].Capabilities, []capability{capTargets, capGroups, tc.want}) {
+			t.Fatalf("%s grants %+v", tc.role, result)
+		}
+		for path, required := range map[string]capability{"/display/stream": capView, "/diagnostics": capSupport, "/state": capContent, "/schedule": capSchedules} {
+			if required != tc.want {
+				request(token, "GET", testBase+"/agents/screen"+path, "", 403, nil)
+			}
+		}
+		if tc.want != capSystem {
+			request(token, "POST", testBase+"/agents/screen/shutdown", "", 403, nil)
+		}
+	}
+}
+
+func TestTokenLifetime(t *testing.T) {
+	s := testServerWithAgents(t, Config{})
+	admin, request := tenantAPI(t, s)
+	now := time.Now().UTC()
+	s.now = func() time.Time { return now }
+	const path = "/api/v1/service-accounts"
+	var result struct {
+		Account serviceAccount `json:"service_account"`
+		Token   string         `json:"token"`
+	}
+	request(admin, "POST", path, `{"name":"alerts"}`, 201, &result)
+	expiry := now.Add(90 * 24 * time.Hour)
+	if result.Account.ExpiresAt == nil || *result.Account.ExpiresAt != expiry.Format(time.RFC3339Nano) {
+		t.Fatal("missing default token expiry")
+	}
+	request(admin, "PUT", path+"/"+result.Account.ID, `{"name":"alerts"}`, 400, nil)
+	request(admin, "POST", path, `{"name":"both","expires_at":"2099-01-01T00:00:00Z","no_expiry":true}`, 400, nil)
+	request(admin, "POST", path, `{"name":"local","local":true,"no_expiry":true}`, 400, nil)
+	var permanent struct {
+		Token string `json:"token"`
+	}
+	request(admin, "POST", path, `{"name":"station","no_expiry":true}`, 201, &permanent)
+	now = expiry
+	request(result.Token, "GET", "/api/v1/session", "", 401, nil)
+	request(permanent.Token, "GET", "/api/v1/session", "", 200, nil)
 }

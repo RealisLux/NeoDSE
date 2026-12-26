@@ -19,53 +19,43 @@ import (
 	"github.com/RealisLux/NeoDSE/internal/instruction"
 )
 
-// TestDeliveryTransitionsRollbackOnStorageFailure checks both halves of each atomic transition.
+// TestDeliveryTransitionsRollbackOnStorageFailure prevents failed transitions from granting authority.
 func TestDeliveryTransitionsRollbackOnStorageFailure(t *testing.T) {
-	for _, table := range []string{"event_targets", "pending_deliveries"} {
-		for _, operation := range []string{"claim", "reject", "expire", "recover"} {
-			t.Run(table+"/"+operation, func(t *testing.T) {
-				db := openTestStore(t)
-				putTestAgent(t, db, "display")
-				ctx := context.Background()
-				now := time.Now().UTC()
-				if _, err := db.CreateCommand(ctx, testTenant, "event", "test", []string{"display"}, instruction.NewCommand(instruction.RebootCommand{}), now, now.Add(time.Minute)); err != nil {
-					t.Fatal(err)
+	for _, operation := range []string{"claim", "reject", "expire", "recover"} {
+		t.Run(operation, func(t *testing.T) {
+			db := openTestStore(t)
+			putTestAgent(t, db, "display")
+			ctx := context.Background()
+			now := time.Now().UTC()
+			if _, err := db.CreateCommand(ctx, testTenant, "event", "test", []string{"display"}, instruction.NewCommand(instruction.RebootCommand{}), now, now.Add(time.Minute)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.db.Exec(`CREATE TRIGGER fail_transition BEFORE UPDATE ON event_targets BEGIN SELECT RAISE(ABORT,'simulated write failure'); END`); err != nil {
+				t.Fatal(err)
+			}
+			var err error
+			switch operation {
+			case "claim":
+				var claimed bool
+				claimed, err = db.ClaimDelivery(ctx, testTenant, "event", "display", now)
+				if claimed {
+					t.Fatal("failed claim allowed transmission")
 				}
-				verb := "UPDATE"
-				if table == "pending_deliveries" {
-					verb = "DELETE"
-				}
-				if _, err := db.db.Exec(fmt.Sprintf(`CREATE TRIGGER fail_transition BEFORE %s ON %s BEGIN SELECT RAISE(ABORT,'simulated write failure'); END`, verb, table)); err != nil {
-					t.Fatal(err)
-				}
-				var err error
-				switch operation {
-				case "claim":
-					var claimed bool
-					claimed, err = db.ClaimDelivery(ctx, testTenant, "event", "display", now)
-					if claimed {
-						t.Fatal("failed claim allowed transmission")
-					}
-				case "reject":
-					err = db.RejectDelivery(ctx, testTenant, "event", "display")
-				case "expire":
-					err = db.ExpireDeliveries(ctx, now.Add(2*time.Minute))
-				case "recover":
-					err = db.RecoverDeliveries(ctx)
-				}
-				if err == nil {
-					t.Fatal("storage failure was hidden")
-				}
-				state, err := db.Event(ctx, testTenant, "event")
-				if err != nil || state.Deliveries[0].Status != "queued" {
-					t.Fatal("partial outcome committed")
-				}
-				var count int
-				if err := db.db.QueryRow(`SELECT count(*) FROM pending_deliveries`).Scan(&count); err != nil || count != 1 {
-					t.Fatal("payload lost despite rollback")
-				}
-			})
-		}
+			case "reject":
+				err = db.RejectDelivery(ctx, testTenant, "event", "display", "agent offline")
+			case "expire":
+				err = db.ExpireDeliveries(ctx, now.Add(2*time.Minute))
+			case "recover":
+				err = db.RecoverDeliveries(ctx)
+			}
+			if err == nil {
+				t.Fatal("storage failure was hidden")
+			}
+			state, err := db.Event(ctx, testTenant, "event")
+			if err != nil || state.Deliveries[0].Status != "queued" {
+				t.Fatal("partial outcome committed")
+			}
+		})
 	}
 }
 
@@ -77,7 +67,7 @@ func TestCancelledDeliveryWorkCannotClaimAuthority(t *testing.T) {
 	if claimed, err := db.ClaimDelivery(ctx, testTenant, "event", "display", time.Now()); claimed || !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancelled claim: %t %v", claimed, err)
 	}
-	for _, err := range []error{db.RejectDelivery(ctx, testTenant, "event", "display"), db.ExpireDeliveries(ctx, time.Now()), db.RecoverDeliveries(ctx)} {
+	for _, err := range []error{db.RejectDelivery(ctx, testTenant, "event", "display", "agent offline"), db.ExpireDeliveries(ctx, time.Now()), db.RecoverDeliveries(ctx)} {
 		if !errors.Is(err, context.Canceled) {
 			t.Fatalf("cancelled work: %v", err)
 		}
@@ -85,13 +75,9 @@ func TestCancelledDeliveryWorkCannotClaimAuthority(t *testing.T) {
 	if _, err := db.EventAt(ctx, testTenant, "event", time.Now()); !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
 	}
-	if _, err := db.Deliveries(ctx, testTenant, "event"); !errors.Is(err, context.Canceled) {
-		t.Fatal(err)
-	}
 }
 
-// TestClaimRollbackLeavesNoAttempt proves a failing delete cannot commit uncertainty or permit sending.
-func TestClaimRollbackLeavesNoAttempt(t *testing.T) {
+func TestReceiptInsertFailureRollsBackOutcome(t *testing.T) {
 	db := openTestStore(t)
 	putTestAgent(t, db, "display")
 	ctx := context.Background()
@@ -100,46 +86,43 @@ func TestClaimRollbackLeavesNoAttempt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.db.Exec(`CREATE TRIGGER fail_delivery_delete BEFORE DELETE ON pending_deliveries BEGIN SELECT RAISE(ABORT,'simulated disk failure'); END`); err != nil {
+	if claimed, err := db.ClaimDelivery(ctx, testTenant, "event", "display", now); err != nil || !claimed {
 		t.Fatal(err)
 	}
-	if claimed, err := db.ClaimDelivery(ctx, testTenant, "event", "display", now); err == nil || claimed {
-		t.Fatal("failed transaction claimed delivery")
+	if _, err := db.db.Exec(`CREATE TRIGGER fail_receipt BEFORE INSERT ON command_receipts BEGIN SELECT RAISE(ABORT,'simulated disk failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	receipt := Receipt{AgentID: "display", Operation: "reboot", Status: "accepted", Timestamp: now}
+	if recorded, err := db.SaveReceipt(ctx, testTenant, "event", receipt); err == nil || recorded {
+		t.Fatal("failed receipt committed")
 	}
 	state, err := db.Event(ctx, testTenant, "event")
-	if err != nil || state.Deliveries[0].Status != "queued" {
-		t.Fatalf("partial claim survived rollback: %+v %v", state, err)
+	if err != nil || state.Deliveries[0].Status != "uncertain" || len(state.Receipts) != 0 || !state.UpdatedAt.Equal(now) {
+		t.Fatalf("partial receipt survived rollback: %+v %v", state, err)
 	}
 }
 
-// TestRestartRecoveryRejectsOnlineOnlyCommands preserves only offline-safe expiring queues.
-func TestRestartRecoveryRejectsOnlineOnlyCommands(t *testing.T) {
+func TestRestartRejectsAllUnclaimedCommandsAndPreservesDesiredState(t *testing.T) {
 	db := openTestStore(t)
 	putTestAgent(t, db, "display")
-	ctx := context.Background()
-	now := time.Now().UTC()
-	for id, command := range map[string]instruction.Command{
-		"hardware": instruction.NewCommand(instruction.RebootCommand{}),
-		"banner":   instruction.NewCommand(instruction.BannerCommand{Message: "Maintenance", Severity: instruction.BannerInfo, DurationSeconds: 30}),
-	} {
-		if _, err := db.CreateCommand(ctx, testTenant, id, "test", []string{"display"}, command, now, now.Add(time.Minute)); err != nil {
+	ctx, now := t.Context(), time.Now()
+	if _, err := db.CreateStateEvent(ctx, testTenant, "state", "test", "display", now); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 130 {
+		if _, err := db.CreateCommand(ctx, testTenant, fmt.Sprint(i), "test", []string{"display"}, instruction.NewCommand(instruction.ReloadCommand{}), now, now.Add(time.Minute)); err != nil {
 			t.Fatal(err)
 		}
 	}
 	if err := db.RecoverDeliveries(ctx); err != nil {
 		t.Fatal(err)
 	}
-	state, err := db.Event(ctx, testTenant, "hardware")
-	if err != nil || state.Deliveries[0].Status != "rejected" {
-		t.Fatal("hardware remained retryable after recovery")
+	var count int
+	if err := db.db.QueryRow(`SELECT count(*) FROM event_targets WHERE delivery_status='rejected' AND operation='reload'`).Scan(&count); err != nil || count != 130 {
+		t.Fatalf("rejected=%d error=%v", count, err)
 	}
-	state, err = db.Event(ctx, testTenant, "banner")
-	if err != nil || state.Deliveries[0].Status != "rejected" {
-		t.Fatal("banner remained retryable after recovery")
-	}
-	pending, err := db.PendingCommands(ctx, testTenant, "display", now, 128)
-	if err != nil || len(pending) != 0 {
-		t.Fatalf("online-only queue remained: %+v %v", pending, err)
+	if event, err := db.Event(ctx, testTenant, "state"); err != nil || event.Deliveries[0].Status != "queued" {
+		t.Fatalf("desired state lost: %+v %v", event, err)
 	}
 }
 
@@ -170,22 +153,22 @@ func TestClaimSurvivesReopen(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	pending, err := db.PendingCommands(ctx, testTenant, "display", now, 128)
-	if err != nil || len(pending) != 0 {
+	pending, err := db.ClaimDelivery(ctx, testTenant, "event", "display", now)
+	if err != nil || pending {
 		t.Fatalf("retry after crash: %v %v", pending, err)
 	}
 	event, err := db.Event(ctx, testTenant, "event")
 	if err != nil || event.Deliveries[0].Status != "uncertain" {
 		t.Fatalf("outcome: %#v %v", event, err)
 	}
-	if _, err := db.SaveReceipt(ctx, testTenant, "event", Receipt{AgentID: "display", Status: "completed", Operation: "reboot", Timestamp: now}); err != nil {
+	if _, err := db.SaveReceipt(ctx, testTenant, "event", Receipt{AgentID: "display", Status: "accepted", Operation: "reboot", Timestamp: now}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.SaveReceipt(ctx, testTenant, "event", Receipt{AgentID: "display", Status: "received", Operation: "reboot", Timestamp: now}); err != nil {
 		t.Fatal(err)
 	}
 	event, err = db.Event(ctx, testTenant, "event")
-	if err != nil || event.Deliveries[0].Status != "completed" {
+	if err != nil || event.Deliveries[0].Status != "accepted" {
 		t.Fatalf("receipt regression: %#v %v", event, err)
 	}
 }
@@ -239,8 +222,8 @@ func TestExpiredClaimCannotSend(t *testing.T) {
 	}
 }
 
-// TestPendingCommandsWithinExpirySecond keeps commands visible through the last nanosecond of their lifetime.
-func TestPendingCommandsWithinExpirySecond(t *testing.T) {
+// TestDeliveryWithinExpirySecond keeps commands visible through the last nanosecond of their lifetime.
+func TestDeliveryWithinExpirySecond(t *testing.T) {
 	for _, fraction := range []time.Duration{0, 100 * time.Millisecond} {
 		t.Run(fraction.String(), func(t *testing.T) {
 			db := openTestStore(t)
@@ -251,39 +234,14 @@ func TestPendingCommandsWithinExpirySecond(t *testing.T) {
 			if _, err := db.CreateCommand(ctx, testTenant, "event", "test", []string{"display"}, instruction.NewCommand(instruction.ReloadCommand{}), now.Add(-time.Second), expires); err != nil {
 				t.Fatal(err)
 			}
-			pending, err := db.PendingCommands(ctx, testTenant, "display", now, 128)
-			if err != nil || len(pending) != 1 {
+			pending, err := db.EventAt(ctx, testTenant, "event", now)
+			if err != nil || pending.Deliveries[0].Status != "queued" {
 				t.Fatalf("live command hidden: %#v, %v", pending, err)
 			}
-			pending, err = db.PendingCommands(ctx, testTenant, "display", expires, 128)
-			if err != nil || len(pending) != 0 {
+			pending, err = db.EventAt(ctx, testTenant, "event", expires)
+			if err != nil || pending.Deliveries[0].Status != "expired" {
 				t.Fatalf("expired command visible: %#v, %v", pending, err)
 			}
 		})
-	}
-}
-
-// TestPendingCommandsOrderWithinSecond sorts by creation time, then by event ID for simultaneous commands.
-func TestPendingCommandsOrderWithinSecond(t *testing.T) {
-	db := openTestStore(t)
-	putTestAgent(t, db, "display")
-	ctx := context.Background()
-	now := time.Date(2026, 9, 20, 12, 0, 0, 0, time.UTC)
-	for _, command := range []struct {
-		id     string
-		offset time.Duration
-	}{{"z", 0}, {"b", time.Nanosecond}, {"a", time.Nanosecond}} {
-		if _, err := db.CreateCommand(ctx, testTenant, command.id, "test", []string{"display"}, instruction.NewCommand(instruction.ReloadCommand{}), now.Add(command.offset), now.Add(time.Minute)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	pending, err := db.PendingCommands(ctx, testTenant, "display", now.Add(time.Second), 128)
-	if err != nil || len(pending) != 3 {
-		t.Fatalf("pending commands = %#v, %v", pending, err)
-	}
-	for index, id := range []string{"z", "a", "b"} {
-		if pending[index].EventID != id {
-			t.Fatalf("pending commands out of time order: %#v", pending)
-		}
 	}
 }

@@ -212,11 +212,6 @@ func scanAccount(row rowScanner) (Account, error) {
 	return account, err
 }
 
-// AuthenticateAccount verifies token material and loads global identity in one transaction.
-func (store *Store) AuthenticateAccount(ctx context.Context, tokenID, token string, now time.Time) (Authentication, error) {
-	return store.AuthenticateAccountDigest(ctx, tokenID, sha256.Sum256([]byte(token)), now)
-}
-
 // AuthenticateAccountDigest revalidates a live capability without retaining its bearer secret.
 func (store *Store) AuthenticateAccountDigest(ctx context.Context, tokenID string, want [sha256.Size]byte, now time.Time) (Authentication, error) {
 	tx, err := store.db.BeginTx(ctx, nil)

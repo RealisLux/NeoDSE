@@ -121,6 +121,7 @@ type uiBorderRequest struct {
 
 // uiStatusRequest supplies the local connectivity status rendered by the UI.
 type uiStatusRequest struct {
+	ProxyFailed  bool   `json:"proxy_failed"`
 	Command      string `json:"cmd"`
 	AgentName    string `json:"agent_name"`
 	FriendlyName string `json:"friendly_name,omitempty"`
@@ -182,7 +183,7 @@ func (a *Agent) sendUIRequest(ctx context.Context, payload any) (uiResponse, err
 		}
 	}
 
-	// Playlist acknowledgement can wait for proxy readiness and GTK application.
+	// Allow time for the GTK main thread to apply the command.
 	if err := conn.SetReadDeadline(time.Now().Add(uiCommandResponseTimeout)); err != nil {
 		return response, err
 	}

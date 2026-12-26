@@ -621,9 +621,8 @@ paths:
       tags: [Agent]
       summary: Get the controller-authoritative desired display state
       description: >-
-        Returns the desired content, generation and revision stored by the controller. Available
-        to every functional role in the selected tenant. This describes the configured state;
-        use the live display stream to inspect the current output.
+        Requires content_manager. Returns the configured content, generation and revision.
+        Viewing the current output requires a separate viewer grant.
       parameters: [ { $ref: '#/components/parameters/AgentID' } ]
       responses:
         '200': { description: Complete desired state, content: { application/json: { schema: { $ref: '#/components/schemas/DesiredState' } } } }
@@ -724,9 +723,9 @@ paths:
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { description: Stale group revision or conflicting assignment }
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
-  /api/v1/tenants/{tenantId}/groups/{groupId}/schedules:
-    parameters: [ { $ref: '#/components/parameters/TenantID' }, { $ref: '#/components/parameters/GroupID' }, { $ref: '#/components/parameters/GroupRevision' } ]
-    post:
+  /api/v1/tenants/{tenantId}/groups/{groupId}/schedule:
+    parameters: [ { $ref: '#/components/parameters/TenantID' }, { $ref: '#/components/parameters/GroupID' }, { $ref: '#/components/parameters/GroupRevision' }, { $ref: '#/components/parameters/EditVersion' } ]
+    put:
       tags: [Display groups]
       summary: Publish a weekly schedule as schedule_manager
       requestBody:
@@ -740,7 +739,7 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
-        '409': { description: Stale group revision or conflicting assignment }
+        '409': { $ref: '#/components/responses/EditConflict' }
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
     delete:
       tags: [Display groups]
@@ -752,7 +751,7 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
-        '409': { description: Stale group revision or conflicting assignment }
+        '409': { $ref: '#/components/responses/EditConflict' }
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
   /api/v1/tenants/{tenantId}/agents/broadcast/state:
     parameters: [ { $ref: '#/components/parameters/TenantID' } ]
@@ -769,9 +768,9 @@ paths:
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { description: Stale group revision or conflicting assignment }
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
-  /api/v1/tenants/{tenantId}/agents/broadcast/schedules:
-    parameters: [ { $ref: '#/components/parameters/TenantID' } ]
-    post:
+  /api/v1/tenants/{tenantId}/agents/broadcast/schedule:
+    parameters: [ { $ref: '#/components/parameters/TenantID' }, { $ref: '#/components/parameters/EditVersion' } ]
+    put:
       tags: [Agent broadcast]
       summary: Publish a weekly schedule as schedule_manager
       requestBody:
@@ -785,7 +784,7 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
-        '409': { description: Stale group revision or conflicting assignment }
+        '409': { $ref: '#/components/responses/EditConflict' }
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
     delete:
       tags: [Agent broadcast]
@@ -797,10 +796,10 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
-        '409': { description: Stale group revision or conflicting assignment }
+        '409': { $ref: '#/components/responses/EditConflict' }
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
   /api/v1/tenants/{tenantId}/agents/{agentId}/playlist:
-    parameters: [ { $ref: '#/components/parameters/TenantID' } ]
+    parameters: [ { $ref: '#/components/parameters/TenantID' }, { $ref: '#/components/parameters/EditVersion' } ]
     put:
       tags: [Agent]
       summary: Replace the active playlist
@@ -820,6 +819,7 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/EditConflict' }
         '413': { $ref: '#/components/responses/RequestTooLarge' }
         '415': { $ref: '#/components/responses/UnsupportedMediaType' }
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
@@ -831,7 +831,7 @@ paths:
         `content_manager` within the selected tenant. The controller saves this state even
         when the agent is offline and applies it after reconnect.
       parameters: [ { $ref: '#/components/parameters/AgentID' } ]
-      responses: { '202': { $ref: '#/components/responses/QueuedEvent' }, '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '404': { $ref: '#/components/responses/NotFound' }, '503': { $ref: '#/components/responses/ServiceUnavailable' } }
+      responses: { '202': { $ref: '#/components/responses/QueuedEvent' }, '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '404': { $ref: '#/components/responses/NotFound' }, '409': { $ref: '#/components/responses/EditConflict' }, '503': { $ref: '#/components/responses/ServiceUnavailable' } }
   /api/v1/tenants/{tenantId}/agents/{agentId}/playlist/reload:
     parameters: [ { $ref: '#/components/parameters/TenantID' } ]
     post:
@@ -850,7 +850,7 @@ paths:
         '404': { $ref: '#/components/responses/NotFound' }
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
   /api/v1/tenants/{tenantId}/agents/{agentId}/playlist/sync:
-    parameters: [ { $ref: '#/components/parameters/TenantID' } ]
+    parameters: [ { $ref: '#/components/parameters/TenantID' }, { $ref: '#/components/parameters/EditVersion' } ]
     post:
       tags: [Agent]
       summary: Synchronize the active playlist clock
@@ -871,7 +871,7 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
-        '409': { description: Agent has no authoritative playlist, content: { application/json: { schema: { $ref: '#/components/schemas/APIError' } } } }
+        '409': { $ref: '#/components/responses/EditConflict' }
         '413': { $ref: '#/components/responses/RequestTooLarge' }
         '415': { $ref: '#/components/responses/UnsupportedMediaType' }
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
@@ -914,7 +914,7 @@ paths:
       tags: [Agent]
       summary: Read recent and live display diagnostics
       description: |
-        Requires the system_operator role in this tenant.
+        Requires the support role in this tenant.
         Opens one viewer per connected display for up to five minutes. No query
         parameters or body. The agent filters the most recent 500 journal lines by
         assignment and configured history window, then streams new entries.
@@ -944,8 +944,8 @@ paths:
       tags: [Agent]
       summary: Stream the agent's read-only live display
       description: |
-        Opens a read-only live view of the selected display. Available to every functional
-        role in the selected tenant. Only one viewer per agent is admitted; close or cancel
+        Opens a read-only live view of the selected display. Requires viewer in this
+        tenant. Only one viewer per agent is admitted. Close or cancel
         the response to release the viewer slot. Request bodies are rejected.
 
         **Frame format:** a four-byte unsigned big-endian JPEG byte length followed by
@@ -1088,7 +1088,7 @@ paths:
           schema: { type: string, enum: [restart, reboot, shutdown] }
       responses: { '400': { description: Invalid scope or empty command target }, '409': { description: Stale group revision }, '202': { $ref: '#/components/responses/QueuedEvent' }, '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '404': { $ref: '#/components/responses/NotFound' }, '503': { $ref: '#/components/responses/ServiceUnavailable' } }
   /api/v1/tenants/{tenantId}/groups/{groupId}/playlist:
-    parameters: [ { $ref: '#/components/parameters/TenantID' }, { $ref: '#/components/parameters/GroupID' }, { $ref: '#/components/parameters/GroupRevision' } ]
+    parameters: [ { $ref: '#/components/parameters/TenantID' }, { $ref: '#/components/parameters/GroupID' }, { $ref: '#/components/parameters/GroupRevision' }, { $ref: '#/components/parameters/EditVersion' } ]
     put:
       tags: [Display groups]
       summary: Replace the playlist on all agents in the group
@@ -1101,7 +1101,7 @@ paths:
         content:
           application/json:
             schema: { $ref: '#/components/schemas/PlaylistRequest' }
-      responses: { '204': { description: Saved for future members with no current recipients }, '409': { description: Stale group revision }, '202': { $ref: '#/components/responses/QueuedEvent' }, '400': { description: Invalid playlist or proxy allow URL, content: { application/json: { schema: { $ref: '#/components/schemas/APIError' } } } }, '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '404': { $ref: '#/components/responses/NotFound' }, '503': { $ref: '#/components/responses/ServiceUnavailable' } }
+      responses: { '204': { description: Saved for future members with no current recipients }, '409': { $ref: '#/components/responses/EditConflict' }, '202': { $ref: '#/components/responses/QueuedEvent' }, '400': { description: Invalid playlist or proxy allow URL, content: { application/json: { schema: { $ref: '#/components/schemas/APIError' } } } }, '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '404': { $ref: '#/components/responses/NotFound' }, '503': { $ref: '#/components/responses/ServiceUnavailable' } }
     delete:
       tags: [Display groups]
       summary: Stop the playlist on all agents in the group
@@ -1109,7 +1109,7 @@ paths:
         Clears playlists and restores the waiting screen across agents in the selected group.
         Requires `content_manager`. The default state is saved for offline agents and applied
         after reconnect.
-      responses: { '204': { description: Saved for future members with no current recipients }, '400': { description: Invalid scope or empty command target }, '409': { description: Stale group revision }, '202': { $ref: '#/components/responses/QueuedEvent' }, '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '404': { $ref: '#/components/responses/NotFound' }, '503': { $ref: '#/components/responses/ServiceUnavailable' } }
+      responses: { '204': { description: Saved for future members with no current recipients }, '400': { description: Invalid scope or empty command target }, '409': { $ref: '#/components/responses/EditConflict' }, '202': { $ref: '#/components/responses/QueuedEvent' }, '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '404': { $ref: '#/components/responses/NotFound' }, '503': { $ref: '#/components/responses/ServiceUnavailable' } }
   /api/v1/tenants/{tenantId}/groups/{groupId}/playlist/reload:
     parameters: [ { $ref: '#/components/parameters/TenantID' }, { $ref: '#/components/parameters/GroupID' }, { $ref: '#/components/parameters/GroupRevision' } ]
     post:
@@ -1120,7 +1120,7 @@ paths:
         Requires `content_manager`. Offline targets are rejected in the event outcomes.
       responses: { '400': { description: Invalid scope or empty command target }, '409': { description: Stale group revision }, '202': { $ref: '#/components/responses/QueuedEvent' }, '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '404': { $ref: '#/components/responses/NotFound' }, '503': { $ref: '#/components/responses/ServiceUnavailable' } }
   /api/v1/tenants/{tenantId}/groups/{groupId}/playlist/sync:
-    parameters: [ { $ref: '#/components/parameters/TenantID' }, { $ref: '#/components/parameters/GroupID' }, { $ref: '#/components/parameters/GroupRevision' } ]
+    parameters: [ { $ref: '#/components/parameters/TenantID' }, { $ref: '#/components/parameters/GroupID' }, { $ref: '#/components/parameters/GroupRevision' }, { $ref: '#/components/parameters/EditVersion' } ]
     post:
       tags: [Display groups]
       summary: Synchronize the playlist clock on all agents in the group
@@ -1133,7 +1133,7 @@ paths:
         content:
           application/json:
             schema: { $ref: '#/components/schemas/SyncRequest' }
-      responses: { '204': { description: Saved for future members with no current recipients }, '409': { description: Stale group revision }, '202': { $ref: '#/components/responses/QueuedEvent' }, '400': { description: Invalid synchronization timestamp, content: { application/json: { schema: { $ref: '#/components/schemas/APIError' } } } }, '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '404': { $ref: '#/components/responses/NotFound' }, '503': { $ref: '#/components/responses/ServiceUnavailable' } }
+      responses: { '204': { description: Saved for future members with no current recipients }, '409': { $ref: '#/components/responses/EditConflict' }, '202': { $ref: '#/components/responses/QueuedEvent' }, '400': { description: Invalid synchronization timestamp, content: { application/json: { schema: { $ref: '#/components/schemas/APIError' } } } }, '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '404': { $ref: '#/components/responses/NotFound' }, '503': { $ref: '#/components/responses/ServiceUnavailable' } }
   /api/v1/tenants/{tenantId}/groups/{groupId}/display/volume:
     parameters: [ { $ref: '#/components/parameters/TenantID' }, { $ref: '#/components/parameters/GroupID' }, { $ref: '#/components/parameters/GroupRevision' } ]
     post:
@@ -1229,23 +1229,8 @@ paths:
           application/json:
             schema: { $ref: '#/components/schemas/BorderRequest' }
       responses: { '409': { description: Stale group revision }, '202': { $ref: '#/components/responses/QueuedEvent' }, '400': { description: Invalid border, content: { application/json: { schema: { $ref: '#/components/schemas/APIError' } } } }, '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '404': { $ref: '#/components/responses/NotFound' }, '503': { $ref: '#/components/responses/ServiceUnavailable' } }
-  /api/v1/tenants/{tenantId}/agents/broadcast/{operation}:
-    parameters: [ { $ref: '#/components/parameters/TenantID' } ]
-    post:
-      tags: [Agent broadcast]
-      summary: Run a system operation on all agents in the tenant
-      description: >-
-        Runs host or renderer actions across agents in the selected tenant. Requires
-        `system_operator`. `restart` restarts each GTK UI service. For `reboot` and
-        `shutdown`, each agent reports `accepted` before requesting the Linux host transition.
-      parameters:
-        - name: operation
-          in: path
-          required: true
-          schema: { type: string, enum: [restart, reboot, shutdown] }
-      responses: { '400': { description: Invalid scope or empty command target }, '202': { $ref: '#/components/responses/QueuedEvent' }, '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '404': { $ref: '#/components/responses/NotFound' }, '503': { $ref: '#/components/responses/ServiceUnavailable' } }
   /api/v1/tenants/{tenantId}/agents/broadcast/playlist:
-    parameters: [ { $ref: '#/components/parameters/TenantID' } ]
+    parameters: [ { $ref: '#/components/parameters/TenantID' }, { $ref: '#/components/parameters/EditVersion' } ]
     put:
       tags: [Agent broadcast]
       summary: Replace the playlist on all agents in the tenant
@@ -1258,7 +1243,7 @@ paths:
         content:
           application/json:
             schema: { $ref: '#/components/schemas/PlaylistRequest' }
-      responses: { '204': { description: Saved for future members with no current recipients }, '202': { $ref: '#/components/responses/QueuedEvent' }, '400': { description: Invalid playlist or proxy allow URL, content: { application/json: { schema: { $ref: '#/components/schemas/APIError' } } } }, '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '404': { $ref: '#/components/responses/NotFound' }, '503': { $ref: '#/components/responses/ServiceUnavailable' } }
+      responses: { '204': { description: Saved for future members with no current recipients }, '202': { $ref: '#/components/responses/QueuedEvent' }, '400': { description: Invalid playlist or proxy allow URL, content: { application/json: { schema: { $ref: '#/components/schemas/APIError' } } } }, '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '404': { $ref: '#/components/responses/NotFound' }, '409': { $ref: '#/components/responses/EditConflict' }, '503': { $ref: '#/components/responses/ServiceUnavailable' } }
     delete:
       tags: [Agent broadcast]
       summary: Stop the playlist on all agents in the tenant
@@ -1266,7 +1251,7 @@ paths:
         Clears playlists and restores the waiting screen across agents in the selected tenant.
         Requires `content_manager`. The default state is saved for offline agents and applied
         after reconnect.
-      responses: { '204': { description: Saved for future members with no current recipients }, '400': { description: Invalid scope or empty command target }, '202': { $ref: '#/components/responses/QueuedEvent' }, '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '404': { $ref: '#/components/responses/NotFound' }, '503': { $ref: '#/components/responses/ServiceUnavailable' } }
+      responses: { '204': { description: Saved for future members with no current recipients }, '400': { description: Invalid scope or empty command target }, '202': { $ref: '#/components/responses/QueuedEvent' }, '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '404': { $ref: '#/components/responses/NotFound' }, '409': { $ref: '#/components/responses/EditConflict' }, '503': { $ref: '#/components/responses/ServiceUnavailable' } }
   /api/v1/tenants/{tenantId}/agents/broadcast/playlist/reload:
     parameters: [ { $ref: '#/components/parameters/TenantID' } ]
     post:
@@ -1277,7 +1262,7 @@ paths:
         Requires `content_manager`. Offline targets are rejected in the event outcomes.
       responses: { '400': { description: Invalid scope or empty command target }, '202': { $ref: '#/components/responses/QueuedEvent' }, '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '404': { $ref: '#/components/responses/NotFound' }, '503': { $ref: '#/components/responses/ServiceUnavailable' } }
   /api/v1/tenants/{tenantId}/agents/broadcast/playlist/sync:
-    parameters: [ { $ref: '#/components/parameters/TenantID' } ]
+    parameters: [ { $ref: '#/components/parameters/TenantID' }, { $ref: '#/components/parameters/EditVersion' } ]
     post:
       tags: [Agent broadcast]
       summary: Synchronize the playlist clock on all agents in the tenant
@@ -1290,7 +1275,7 @@ paths:
         content:
           application/json:
             schema: { $ref: '#/components/schemas/SyncRequest' }
-      responses: { '204': { description: Saved for future members with no current recipients }, '202': { $ref: '#/components/responses/QueuedEvent' }, '400': { description: Invalid synchronization timestamp, content: { application/json: { schema: { $ref: '#/components/schemas/APIError' } } } }, '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '404': { $ref: '#/components/responses/NotFound' }, '503': { $ref: '#/components/responses/ServiceUnavailable' } }
+      responses: { '204': { description: Saved for future members with no current recipients }, '202': { $ref: '#/components/responses/QueuedEvent' }, '400': { description: Invalid synchronization timestamp, content: { application/json: { schema: { $ref: '#/components/schemas/APIError' } } } }, '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '404': { $ref: '#/components/responses/NotFound' }, '409': { $ref: '#/components/responses/EditConflict' }, '503': { $ref: '#/components/responses/ServiceUnavailable' } }
   /api/v1/tenants/{tenantId}/agents/broadcast/display/volume:
     parameters: [ { $ref: '#/components/parameters/TenantID' } ]
     post:
@@ -1406,25 +1391,29 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
-  /api/v1/tenants/{tenantId}/agents/{agentId}/schedules:
+  /api/v1/tenants/{tenantId}/agents/{agentId}/schedule:
     parameters: [ { $ref: '#/components/parameters/TenantID' }, { $ref: '#/components/parameters/AgentID' } ]
     get:
       tags: [Scheduler]
       summary: Get an agent's optional weekly display-power schedule
       description: >-
-        Returns the selected agent's optional weekly screen-power schedule. Available to
-        every functional role in the selected tenant. An agent has at most one schedule.
+        Requires schedule_manager. Returns null if no weekly schedule exists.
+        The last power event and its delivery outcome are available while retained.
       responses:
         '200':
           description: Zero or one configured schedule
           content:
             application/json:
-              schema: { type: array, items: { $ref: '#/components/schemas/Schedule' } }
+              schema:
+                oneOf:
+                  - { $ref: '#/components/schemas/Schedule' }
+                  - { type: object, nullable: true, enum: [null] }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
-    post:
+    put:
+      parameters: [ { $ref: '#/components/parameters/EditVersion' } ]
       tags: [Scheduler]
       summary: Create or replace an agent's weekly power schedule
       description: >-
@@ -1436,14 +1425,15 @@ paths:
         content:
           application/json:
             schema: { $ref: '#/components/schemas/Schedule' }
-      responses: { '200': { description: Schedule created or replaced, content: { application/json: { schema: { $ref: '#/components/schemas/Schedule' } } } }, '400': { description: Invalid schedule, content: { application/json: { schema: { $ref: '#/components/schemas/APIError' } } } }, '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '404': { $ref: '#/components/responses/NotFound' }, '413': { $ref: '#/components/responses/RequestTooLarge' }, '415': { $ref: '#/components/responses/UnsupportedMediaType' }, '500': { description: Schedule could not be persisted, content: { application/json: { schema: { $ref: '#/components/schemas/APIError' } } } }, '503': { $ref: '#/components/responses/ServiceUnavailable' } }
+      responses: { '200': { description: Schedule created or replaced, content: { application/json: { schema: { $ref: '#/components/schemas/Schedule' } } } }, '400': { description: Invalid schedule, content: { application/json: { schema: { $ref: '#/components/schemas/APIError' } } } }, '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '404': { $ref: '#/components/responses/NotFound' }, '409': { $ref: '#/components/responses/EditConflict' }, '413': { $ref: '#/components/responses/RequestTooLarge' }, '415': { $ref: '#/components/responses/UnsupportedMediaType' }, '503': { $ref: '#/components/responses/ServiceUnavailable' } }
     delete:
+      parameters: [ { $ref: '#/components/parameters/EditVersion' } ]
       tags: [Scheduler]
       summary: Delete an agent's weekly power schedule
       description: >-
         Removes the selected agent's weekly screen-power schedule. Requires schedule_manager.
         This does not change the screen's current power state.
-      responses: { '204': { description: Deleted }, '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '404': { $ref: '#/components/responses/NotFound' }, '503': { $ref: '#/components/responses/ServiceUnavailable' } }
+      responses: { '204': { description: Deleted }, '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '404': { $ref: '#/components/responses/NotFound' }, '409': { $ref: '#/components/responses/EditConflict' }, '503': { $ref: '#/components/responses/ServiceUnavailable' } }
   /api/v1/service-accounts:
     get:
       tags: [Service accounts]
@@ -1581,6 +1571,14 @@ components:
       scheme: bearer
       bearerFormat: API token
   parameters:
+    EditVersion:
+      name: X-NeoDSE-Version
+      in: header
+      description: >-
+        Reject a stale write with 409. For a single display send generation-revision from state
+        for playlists or version from schedule (none if absent). For bulk writes send
+        content_version or schedule_version from state. Omission permits an unconditional API write.
+      schema: { type: string }
     TenantID:
       name: tenantId
       in: path
@@ -1608,6 +1606,9 @@ components:
       content:
         application/json:
           schema: { $ref: '#/components/schemas/QueuedEvent' }
+    EditConflict:
+      description: The target or saved settings changed, or a synchronization request has no saved playlist. Reload and review before retrying.
+      content: { application/json: { schema: { $ref: '#/components/schemas/APIError' } } }
     AgentOffline:
       description: The target has no live authenticated session; no online-only action was queued
       content:
@@ -1617,7 +1618,7 @@ components:
     Unauthorized: { description: Missing or invalid bearer token, content: { application/json: { schema: { $ref: '#/components/schemas/APIError' } } } }
     Forbidden: { description: Service account tenant role does not authorize the operation, content: { application/json: { schema: { $ref: '#/components/schemas/APIError' } } } }
     NotFound: { description: The tenant is inaccessible or the selected resource does not exist in it, content: { application/json: { schema: { $ref: '#/components/schemas/APIError' } } } }
-    ServiceUnavailable: { description: Required storage is temporarily unavailable, content: { application/json: { schema: { $ref: '#/components/schemas/APIError' } } } }
+    ServiceUnavailable: { description: Required storage or delivery capacity is temporarily unavailable, content: { application/json: { schema: { $ref: '#/components/schemas/APIError' } } } }
     UnsupportedMediaType: { description: Request body must use application/json, content: { application/json: { schema: { $ref: '#/components/schemas/APIError' } } } }
     RequestTooLarge: { description: Request body exceeds the 1 MiB limit, content: { application/json: { schema: { $ref: '#/components/schemas/APIError' } } } }
   schemas:
@@ -1753,12 +1754,12 @@ components:
         - { type: string, enum: [''] }
     TenantRole:
       description: >-
-        Functional roles include viewing. tenant_admin manages membership, enrollment,
+        Functional roles can read display status and event outcomes. Only viewer grants live preview. Only support grants diagnostics. tenant_admin manages membership, enrollment,
         inventory, settings and sounds. schedule_manager manages power schedules. content_manager manages playlists and proxy access,
         alert_operator handles alerts and serial actions, cec_manager controls display
-        power and audio, and system_operator reads display diagnostics and controls process and host lifecycle.
+        power and audio, and system_operator controls process and host lifecycle.
       type: string
-      enum: [tenant_admin, viewer, content_manager, alert_operator, cec_manager, system_operator, schedule_manager]
+      enum: [tenant_admin, viewer, support, content_manager, alert_operator, cec_manager, system_operator, schedule_manager]
     TenantInput:
       type: object
       additionalProperties: false
@@ -1788,7 +1789,7 @@ components:
         roles:
           type: array
           minItems: 1
-          maxItems: 7
+          maxItems: 8
           uniqueItems: true
           items: { $ref: '#/components/schemas/TenantRole' }
     Membership:
@@ -1812,7 +1813,17 @@ components:
             provider: { type: string }
             totp_enabled: { type: boolean }
         global_roles: { type: array, uniqueItems: true, maxItems: 1, items: { type: string, enum: [controller_admin] } }
-        tenants: { type: array, items: { $ref: '#/components/schemas/Tenant' } }
+        tenants:
+          type: array
+          items:
+            allOf:
+              - $ref: '#/components/schemas/Tenant'
+              - type: object
+                required: [capabilities]
+                properties:
+                  capabilities:
+                    type: array
+                    items: { type: string, enum: [targets, groups, view, support, content, schedules, alert, cec, system, tenant_admin, members] }
     APIError:
       type: object
       required: [code, message, request_id]
@@ -1829,7 +1840,8 @@ components:
         name: { type: string, minLength: 1, maxLength: 128, pattern: '^[^\u0000]+$', description: Trimmed UTF-8 name of 1-128 bytes without NUL, example: 'Display operator' }
         description: { type: string, maxLength: 1024 }
         global_roles: { type: array, uniqueItems: true, maxItems: 1, items: { type: string, enum: [controller_admin] } }
-        expires_at: { type: string, format: date-time, nullable: true }
+        expires_at: { type: string, format: date-time, nullable: true, description: New API tokens default to 90 days. Specify expiry or no_expiry on token account replacement. }
+        no_expiry: { type: boolean, description: API tokens only. Cannot be combined with expires_at. }
         disabled: { type: boolean, default: false }
     ServiceAccount:
       type: object
@@ -1867,6 +1879,10 @@ components:
         reminder_enabled: { type: boolean, description: Show minute-by-minute warning banners during the five minutes before power-off. }
         last_on_occurrence: { type: string, readOnly: true }
         last_off_occurrence: { type: string, readOnly: true }
+        last_power_event: { type: string, readOnly: true }
+        last_power_status: { type: string, readOnly: true }
+        last_power_reason: { type: string, readOnly: true }
+        version: { type: string, readOnly: true, description: Version of this schedule on a single display. }
     AgentState:
       type: object
       properties:
@@ -1948,6 +1964,10 @@ components:
             - { type: object, nullable: true, enum: [null] }
         mixed_content: { type: boolean }
         mixed_schedule: { type: boolean }
+        content_version: { type: string, readOnly: true }
+        schedule_version: { type: string, readOnly: true }
+        defaults: { type: integer, description: Number of group defaults affected by publication. }
+        displays: { type: integer, description: Number of displays selected. }
     PageDurations:
       description: One value per URL in playback order. Zero inherits interval. Omit for a single page.
       type: array

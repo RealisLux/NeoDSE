@@ -308,8 +308,8 @@ func TestDisplayAuthorizationTracksAccountChanges(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			relay := &displayRelay{session: server.sessions["agent"], agentID: "agent", authority: authority}
-			if !server.displayAuthorized(ctx, relay) {
+			session := server.sessions["agent"]
+			if !server.streamAuthorized(ctx, authority, "agent", session, capView) {
 				t.Fatal("fresh viewer rejected")
 			}
 			switch change {
@@ -338,7 +338,7 @@ func TestDisplayAuthorizationTracksAccountChanges(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if server.displayAuthorized(ctx, relay) {
+			if server.streamAuthorized(ctx, authority, "agent", session, capView) {
 				t.Fatal("revoked viewer retained access")
 			}
 		})

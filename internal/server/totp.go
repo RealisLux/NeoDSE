@@ -133,7 +133,6 @@ func (s *Server) completeTOTP(w http.ResponseWriter, r *http.Request, challenge,
 	}
 	step, ok := auth.TOTPStep(secret, code, now)
 	if !ok {
-		s.logUnauthenticatedOutcome(r, 401)
 		if s.keepChallenge(key, p) {
 			writeAPIError(w, 400, "invalid code, try again")
 		} else {
@@ -169,6 +168,11 @@ func (s *Server) completeTOTP(w http.ResponseWriter, r *http.Request, challenge,
 		return
 	}
 	if p.newSecret != "" || p.action == "disable" {
+		if p.newSecret != "" {
+			browserAudit(w, p.id, "enroll_totp")
+		} else {
+			browserAudit(w, p.id, "disable_totp")
+		}
 		s.retireLogins(p.id)
 	}
 	s.finishLogin(w, r, p, recovery)

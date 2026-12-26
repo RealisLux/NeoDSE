@@ -5,7 +5,7 @@
 Use this checklist for stable and prerelease tags. See
 [DEVELOPMENT.md](DEVELOPMENT.md) for build/test commands,
 [DEPLOYMENT.md](DEPLOYMENT.md) for installation, and
-[OPERATIONS.md](OPERATIONS.md#upgrades) for rollout.
+[backup and recovery](OPERATIONS.md#backup-and-recovery) for restore checks.
 
 ## Repository controls
 
@@ -39,7 +39,7 @@ On the exact release commit:
   Scans must include all fix states, including won't-fix, and all package paths.
   Ignore rules and VEX cannot bypass the gate; a package exception needs a
   separately reviewed policy change.
-- Review dependencies, action/image pins, Swagger assets, licenses, notices,
+- Review dependencies, action/image pins, licenses, notices,
   package contents and SBOMs. Check that docs, provisioning, configuration,
   OpenAPI, service units and SELinux policy agree.
 - Generate SPDX evidence with `anchore/sbom-action` and scan that SBOM using
@@ -86,11 +86,12 @@ record commit, checksums, host/architecture, commands, results and reviewer:
 
 | Target | Required checks |
 | --- | --- |
-| Debian 13 / Ubuntu 26.04, amd64/arm64 | Client/server install, fresh initialization, upgrade/removal, sandbox, journald, Weston/WebKit/proxy and hardware smoke tests |
-| EL9 / EL10, amd64 | Server install, fresh initialization, upgrade/removal, native policy build, enforcing SELinux operation, denial review and package verification |
+| Debian 13 / Ubuntu 26.04, amd64/arm64 | Client/server install, fresh initialization, same-build restore and removal, sandbox, journald, Weston/WebKit/proxy and hardware smoke tests |
+| EL9 / EL10, amd64 | Server install, fresh initialization, same-build restore and removal, native policy build, enforcing SELinux operation, denial review and package verification |
 
-On installed clients, check that runtime writes stay in the documented volatile
-`/run` directories and browser cookies/cache/state disappear after restart. Test
+On installed clients, check that renderer state stays in the documented volatile
+`/run` directories and browser cookies and cache disappear after restart.
+Managed settings and sound files should persist under `/var/lib/neodse-agent`. Test
 GPU rendering, physical DRM mirroring, configured peripherals and representative
 stream load.
 

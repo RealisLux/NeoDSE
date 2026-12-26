@@ -197,10 +197,18 @@ func TestDirectoryConfiguration(t *testing.T) {
 	}
 	for _, change := range []func(*config.LDAP){
 		func(c *config.LDAP) { c.URL = "http://example.org" },
+		func(c *config.LDAP) { c.URL = "ldaps://directory.test:0" },
+		func(c *config.LDAP) { c.CAFile = "relative" },
+		func(c *config.LDAP) { c.CAFile = c.BindPasswordFile }, // Not a PEM certificate.
+		func(c *config.LDAP) { c.BindPasswordFile += ".missing" },
 		func(c *config.LDAP) { c.URL = "ldap://user:password@example.org" },
 		func(c *config.LDAP) { c.Type = "other" },
 		func(c *config.LDAP) { c.MemberAttribute = "uid" },
 		func(c *config.LDAP) { c.Groups = nil },
+		func(c *config.LDAP) { c.Groups = []config.LDAPGroup{{DN: "cn=team,dc=test"}} },
+		func(c *config.LDAP) {
+			c.Groups = []config.LDAPGroup{{DN: "cn=team,dc=test", Tenants: map[string][]string{first: {}}}}
+		},
 		func(c *config.LDAP) {
 			c.Groups = []config.LDAPGroup{{DN: "cn=team,dc=test", Nested: true, ControllerAdmin: true}}
 		},
@@ -219,6 +227,17 @@ func TestDirectoryConfiguration(t *testing.T) {
 	p, err := NewDirectory(d.cfg, validate)
 	if err != nil || !p.(*directory).startTLS || p.(*directory).tls.InsecureSkipVerify {
 		t.Fatal("TLS upgrade not enforced")
+	}
+}
+
+func TestCancelledDirectoryLogin(t *testing.T) {
+	d, _ := fixture(t)
+	d.address = "127.0.0.1:636"
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	session, err := d.Login(ctx, Credentials{Username: "alice", Password: "pass"}, time.Now())
+	if session != nil || !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled login returned a session or unexpected error: %v", err)
 	}
 }
 

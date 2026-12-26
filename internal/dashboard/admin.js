@@ -7,7 +7,7 @@ import { displayLabel, displayLabels } from "./display.js";
 import { displayConfiguration } from "./settings.js";
 import { isCancelled } from "./api.js";
 
-export const operatorRoles = ["viewer", "content_manager", "alert_operator", "cec_manager", "system_operator", "schedule_manager"];
+export const operatorRoles = ["viewer", "content_manager", "alert_operator", "cec_manager", "system_operator", "schedule_manager", "support"];
 const roleNames = ["tenant_admin", ...operatorRoles];
 
 function element(tag, text = "", className = "") {
@@ -189,7 +189,7 @@ export async function showAdministration(root, view, tenant, accountID, controll
     });
   }
 
-  const tenantAdmin = tenant?.roles.includes("tenant_admin");
+  const tenantAdmin = tenant?.capabilities.includes("tenant_admin");
 
   function roleFields(form, names, roles, self) {
     const fields = names.map((role) => {
@@ -282,7 +282,14 @@ export async function showAdministration(root, view, tenant, accountID, controll
         else if (!expires.value) expires.value = originalExpiry;
       };
       noExpiry.onchange = updateExpiry;
-      updateExpiry();
+      if (local) {
+        local.onchange = () => {
+          noExpiry.checked = local.value === "local";
+          expires.value = noExpiry.checked ? "" : localMinute(new Date(Date.now() + 90 * 86400000));
+          updateExpiry();
+        };
+        local.onchange();
+      } else updateExpiry();
       administrator = input(form, "Controller admin", record.global_roles?.includes("controller_admin"), true);
       disabled = input(form, "Disabled", record.disabled, true);
       disabled.disabled = administrator.disabled = record.id === accountID;
@@ -300,6 +307,7 @@ export async function showAdministration(root, view, tenant, accountID, controll
         if (local) data.local = local.value === "local";
         data.disabled = disabled.checked;
         data.expires_at = null;
+        if (!(record.local || data.local) && !expires.value) data.no_expiry = true;
         if (expires.value) {
           // Preserve the exact instant, including seconds, on unrelated edits.
           const unchanged = expires.value === originalExpiry;
@@ -325,6 +333,8 @@ export async function showAdministration(root, view, tenant, accountID, controll
       ? (record.local ? "Local user" : "API service account") + (record.global_roles?.includes("controller_admin") ? " · Controller admin" : "") + (record.disabled ? " · Disabled" : "")
       : `${record.agent_count} displays`;
     info.append(element("strong", record.name), element("p", status), identifier(editingAccounts ? "Account ID" : "Tenant ID", record.id));
+    if (editingAccounts && !record.local)
+      info.append(element("p", record.expires_at ? "Token expires " + new Date(record.expires_at).toLocaleString() : "Token has no expiry"));
     if (record.description) info.append(element("p", record.description));
     row.append(info, button("Edit", () => editor(record)));
     if (editingAccounts) {

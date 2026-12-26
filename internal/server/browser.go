@@ -70,6 +70,23 @@ func (s *Server) forgetBrowser(key sessionKey) {
 // custom same-origin header. Every subsequent operation also proves knowledge
 // of this session's nonce, including reads from other tabs after account changes.
 func (s *Server) browserRoute(w http.ResponseWriter, r *http.Request) {
+	tracked := &statusWriter{ResponseWriter: w, status: http.StatusOK}
+	s.handleBrowserSession(tracked, r)
+	if tracked.actor != "" {
+		s.logAPIOutcome(r, tracked.actor, tracked.status, tracked.fields...)
+	} else if tracked.status >= 400 {
+		s.logUnauthenticatedOutcome(r, tracked.status)
+	}
+}
+
+func browserAudit(w http.ResponseWriter, actor, action string) {
+	if tracked, ok := w.(*statusWriter); ok {
+		tracked.actor = actor
+		auditFields(w, "credential_action", action)
+	}
+}
+
+func (s *Server) handleBrowserSession(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet && r.Method != http.MethodPost && r.Method != http.MethodDelete {
 		writeMethodNotAllowed(w, http.MethodDelete, http.MethodGet, http.MethodPost)
 		return
@@ -98,6 +115,7 @@ func (s *Server) browserRoute(w http.ResponseWriter, r *http.Request) {
 			writeAPIError(w, 401, "unauthorized")
 			return
 		}
+		browserAudit(w, b.accountID, "logout")
 		s.forgetBrowser(key)
 		setBrowserCookie(w, "", -1)
 		w.WriteHeader(204)
@@ -225,7 +243,6 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request, b *browserSession
 			writeAPIError(w, 503, "authentication unavailable")
 			return
 		}
-		s.logUnauthenticatedOutcome(r, 401)
 		writeAPIError(w, 401, "invalid credentials or no access")
 		return
 	}
@@ -246,6 +263,7 @@ func (s *Server) changePassword(w http.ResponseWriter, r *http.Request, current,
 		writeAPIError(w, 401, "session expired, sign in again")
 		return
 	}
+	browserAudit(w, p.ServiceAccountID, "change_password")
 	if p.profile.Provider != "local" {
 		writeAPIError(w, 403, "change your password through your directory service")
 		return
@@ -257,7 +275,6 @@ func (s *Server) changePassword(w http.ResponseWriter, r *http.Request, current,
 	ctx := r.Context()
 	version, err := s.store.LoginLocal(ctx, p.profile.Username, current, s.now())
 	if errors.Is(err, store.ErrNotFound) {
-		s.logAPIOutcome(r, p.ServiceAccountID, 400, "action", "change_password")
 		writeAPIError(w, 400, "current password is incorrect")
 		return
 	}
@@ -278,7 +295,6 @@ func (s *Server) changePassword(w http.ResponseWriter, r *http.Request, current,
 	}
 	s.retireLogins(p.ServiceAccountID)
 	setBrowserCookie(w, "", -1)
-	s.logAPIOutcome(r, p.ServiceAccountID, 204, "action", "change_password")
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -314,6 +330,7 @@ func (s *Server) completePassword(w http.ResponseWriter, r *http.Request, challe
 		return
 	}
 	p.id = user.AccountID
+	browserAudit(w, p.id, "set_password")
 	p.expires = now.Add(5 * time.Minute)
 	s.startTOTP(w, r, p)
 }
@@ -340,7 +357,10 @@ func (s *Server) issueBrowserSession(w http.ResponseWriter, r *http.Request, ses
 	s.browsers[sha256.Sum256([]byte(secret))] = b
 	s.browserMu.Unlock()
 	setBrowserCookie(w, secret, 0)
-	s.logAPIOutcome(r, p.id, 200, "provider", p.provider)
+	if tracked, ok := w.(*statusWriter); ok && tracked.actor == "" {
+		browserAudit(w, p.id, "login")
+	}
+	auditFields(w, "provider", p.provider)
 	result := map[string]string{"csrf": b.csrf}
 	if recovery != "" {
 		result["recovery_code"] = recovery

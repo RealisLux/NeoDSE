@@ -23,6 +23,7 @@ const (
 	RoleTenantAdmin     Role = "tenant_admin"
 	RoleScheduleManager Role = "schedule_manager"
 	RoleViewer          Role = "viewer"
+	RoleSupport         Role = "support"
 	RoleContentManager  Role = "content_manager"
 	RoleAlertOperator   Role = "alert_operator"
 	RoleCECManager      Role = "cec_manager"
@@ -30,7 +31,7 @@ const (
 )
 
 var functionalRoles = map[Role]bool{
-	RoleViewer: true, RoleContentManager: true, RoleAlertOperator: true,
+	RoleViewer: true, RoleSupport: true, RoleContentManager: true, RoleAlertOperator: true,
 	RoleCECManager: true, RoleSystemOperator: true, RoleScheduleManager: true,
 }
 
@@ -40,6 +41,9 @@ const (
 	capIdentity   capability = "identity"
 	capGroups     capability = "groups"
 	capView       capability = "view"
+	capSupport    capability = "support"
+	capTargets    capability = "targets"
+	capScope      capability = "scope"
 	capContent    capability = "content"
 	capAlert      capability = "alert"
 	capCEC        capability = "cec"
@@ -75,8 +79,14 @@ func (p Principal) has(c capability) bool {
 	case capSchedules:
 		return p.Roles[RoleScheduleManager]
 	case capGroups:
-		return p.has(capTenant) || p.has(capView)
+		return p.has(capTenant) || p.has(capTargets)
 	case capView:
+		return p.Roles[RoleViewer]
+	case capSupport:
+		return p.Roles[RoleSupport]
+	case capScope:
+		return p.has(capContent) || p.has(capSchedules)
+	case capTargets:
 		for role, assigned := range p.Roles {
 			if assigned && functionalRoles[role] {
 				return true
@@ -131,7 +141,7 @@ func (s *Server) authMiddleware(next http.HandlerFunc) http.HandlerFunc {
 		tracked := &statusWriter{ResponseWriter: w, status: http.StatusOK}
 		next(tracked, authorized)
 		if tracked.status >= 400 || (r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions) {
-			s.logAPIOutcome(authorized, p.ServiceAccountID, tracked.status)
+			s.logAPIOutcome(authorized, p.ServiceAccountID, tracked.status, tracked.fields...)
 		}
 	}
 }
@@ -140,6 +150,15 @@ type statusWriter struct {
 	http.ResponseWriter
 	status int
 	wrote  bool
+	fields []any
+	actor  string
+}
+
+// auditFields adds only explicitly selected, non-sensitive metadata to this request's single outcome.
+func auditFields(w http.ResponseWriter, fields ...any) {
+	if tracked, ok := w.(*statusWriter); ok {
+		tracked.fields = append(tracked.fields, fields...)
+	}
 }
 
 // WriteHeader records only the first response status for security-outcome logging.
@@ -241,4 +260,27 @@ func requireCapability(w http.ResponseWriter, r *http.Request, c capability) boo
 		return false
 	}
 	return true
+}
+
+// streamAuthorized checks the original session, current tenant grant and same
+// enrolled device before capture, after setup and throughout either stream.
+func (s *Server) streamAuthorized(ctx context.Context, authority auth.Session, agent string, session *agentSession, required capability) bool {
+	ctx, cancel := context.WithTimeout(ctx, storeOperationTimeout)
+	defer cancel()
+	if authority == nil || session == nil {
+		return false
+	}
+	user, err := authority(ctx, s.now())
+	if err != nil {
+		return false
+	}
+	tenant := session.tenantID
+	roles := user.Grants[tenant]
+	if user.Grants == nil {
+		roles, err = s.store.TenantRoles(ctx, user.Authentication, tenant)
+	}
+	if err != nil || !(Principal{Roles: tenantRoleSet(roles)}).has(required) {
+		return false
+	}
+	return s.authenticatedSession(ctx, agent) == session
 }

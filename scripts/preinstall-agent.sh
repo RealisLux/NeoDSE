@@ -6,12 +6,6 @@
 
 set -Eeuo pipefail
 
-# This release changes the device identity and database format. Refuse a legacy host before any package files change.
-if [[ -e /etc/neodse/transport.yaml ]] || grep -qsE '^[[:space:]]*(wireguard_interface|transport_psk):' /etc/neodse/{agent,server}.yaml; then
-    echo 'Legacy NeoDSE enrollment found. Install the direct WSS release on a clean host.' >&2
-    exit 1
-fi
-
 SYSTEM_UID_MAX="$(awk '$1 == "SYS_UID_MAX" { value=$2 } END { print value == "" ? 999 : value }' /etc/login.defs)"
 SYSTEM_GID_MAX="$(awk '$1 == "SYS_GID_MAX" { value=$2 } END { print value == "" ? 999 : value }' /etc/login.defs)"
 readonly SYSTEM_UID_MAX SYSTEM_GID_MAX
@@ -70,11 +64,6 @@ fi
 validate_service_user neodse-agent neodse-agent /nonexistent neodse-ipc video audio dialout
 validate_service_user neodse-ui neodse-ipc /nonexistent video render
 usermod -aG neodse-ipc neodse-agent
-for group in video audio dialout; do
-    if getent group "$group" >/dev/null 2>&1; then
-        usermod -aG "$group" neodse-agent
-    fi
-done
 for group in video render; do
     if getent group "$group" >/dev/null 2>&1; then
         usermod -aG "$group" neodse-ui

@@ -80,12 +80,6 @@ func (s *Server) handleStatus(agentID string, payload []byte) bool {
 	if checkSignedTimestamp("status", message.Timestamp, err == nil && protocol.Verify(message.Signature, expected)) != nil {
 		return false
 	}
-	storeContext, cancel := boundedStoreContext()
-	defer cancel()
-	if err := s.store.SaveStatus(storeContext, session.tenantID, message, time.Now().UTC()); err != nil {
-		s.resetAgentConnection(agentID, session)
-		return false
-	}
 	if r := message.Settings; r != nil {
 		if len(r.Revision) > 64 || len(r.Applied) > 64 || len(r.Issue) > 256 || len(r.Devices) > 64 {
 			return false
@@ -95,6 +89,14 @@ func (s *Server) handleStatus(agentID string, payload []byte) bool {
 				return false
 			}
 		}
+	}
+	storeContext, cancel := boundedStoreContext()
+	defer cancel()
+	if err := s.store.SaveStatus(storeContext, session.tenantID, message, time.Now().UTC()); err != nil {
+		s.resetAgentConnection(agentID, session)
+		return false
+	}
+	if r := message.Settings; r != nil {
 		session.report.Store(r)
 	}
 	session.lastReceived = message.Sequence

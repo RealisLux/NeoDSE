@@ -20,6 +20,13 @@ import (
 	"github.com/RealisLux/NeoDSE/internal/wire"
 )
 
+func upstreamOutcome(err error) string {
+	if errors.Is(err, errAddressDenied) {
+		return "network_denied"
+	}
+	return "upstream_failed"
+}
+
 type proxyRequest struct {
 	ctx                context.Context
 	cancel             context.CancelFunc
@@ -194,8 +201,7 @@ func (p *Proxy) forwardHTTP(w http.ResponseWriter, r *http.Request, request *pro
 	// #nosec G704 -- EXC-PROXY-AUTHORIZED-DIAL: authorization precedes one filtered resolution and a direct approved-IP dial.
 	response, err := p.proxyClient.Do(outbound)
 	if err != nil {
-		request.outcome = "upstream_failed"
-		log.Printf("! Proxy upstream request failed request_id=%d agent=%s target=%s", request.id, request.loggedAgentID, target.address)
+		request.outcome = upstreamOutcome(err)
 		http.Error(w, "upstream error", http.StatusBadGateway)
 		return
 	}
@@ -222,7 +228,7 @@ func (p *Proxy) handleConnect(w http.ResponseWriter, request *proxyRequest, targ
 	defer cancel()
 	upstream, err := p.dialDestination(dialContext, "tcp", target.address)
 	if err != nil {
-		request.outcome = "upstream_failed"
+		request.outcome = upstreamOutcome(err)
 		http.Error(w, "upstream unavailable", http.StatusBadGateway)
 		return
 	}

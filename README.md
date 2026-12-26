@@ -31,17 +31,18 @@ pages to display.
 | Debian 13 or Ubuntu 26.04 | `amd64`, `arm64` | `amd64`, `arm64` |
 | Enterprise Linux 9 or 10 | `amd64` | — |
 
-Expose the agent WSS listener (default TCP 8443) to display networks. Keep the API on
-loopback or a restricted management LAN and the content proxy on loopback. Review [network isolation](docs/FIREWALL.md#network-isolation)
+Expose the agent WSS listener (default IPv4 TCP 8443) to display networks. Keep the API on
+IPv4 loopback or a restricted private IPv4 LAN and the content proxy on loopback. Review [network isolation](docs/FIREWALL.md#network-isolation)
 and the [security model](SECURITY.md#security-model) before deployment,
 especially for an Internet-facing controller.
 
-- **First installation.** Follow the [deployment guide](docs/DEPLOYMENT.md) to
-  install the packages, create a tenant and enroll a display.
-- **First playlist.** [Grant an operator access to a tenant](docs/OPERATIONS.md#accounts-and-roles),
-  [sign in to the dashboard](docs/OPERATIONS.md#dashboard) and
-  [publish content](docs/OPERATIONS.md#content-and-schedules).
-- **Existing installation.** Follow [upgrades and restoration](docs/OPERATIONS.md#upgrades).
+**[Install NeoDSE and show your first page](docs/DEPLOYMENT.md)**. Use the
+same build on both hosts and start with a fresh controller database. This
+pre-production build cannot open databases from earlier builds. Keep any
+existing test data separate.
+
+For an enrolled display, go straight to [publishing content](docs/OPERATIONS.md#content-and-schedules)
+or [troubleshooting](docs/DEPLOYMENT.md#troubleshooting).
 
 ## Documentation
 
@@ -57,13 +58,15 @@ The [API reference](docs/README.md#api-reference) includes the route map and Ope
   choose how long each stays visible and synchronize playback. Publish to one display,
   a group or the whole tenant. Saved content returns when a display
   reconnects.
-- **Fleet management.** Manage groups and weekly power schedules, check live
-  output and track command results through the dashboard or API.
+- **Fleet management.** Manage groups and weekly power schedules, request a
+  live preview and track command results through the dashboard or API.
 - **Displays and alerts.** Schedule screen power, control HDMI-CEC and audio,
   show banners, play sounds and operate supported serial devices.
+  [Grant device access](docs/CONFIGURATION.md#sound-and-peripherals) for the hardware you use.
 - **Access control.** Sign in with a local password or [OpenLDAP and Active Directory group memberships](docs/CONFIGURATION.md#dashboard-authentication).
-  Enable [TOTP verification](docs/CONFIGURATION.md#two-step-verification-totp) for either method. Use API tokens for automation. Combine controller administration with independent admin and operator roles in each
-  tenant. The browser uses the agent's loopback relay and an authenticated proxy
+  Enable [TOTP verification](docs/CONFIGURATION.md#two-step-verification-totp) for either method. Use scoped API tokens for automation. Grant
+  [tenant roles](docs/OPERATIONS.md#accounts-and-roles) separately for live preview,
+  diagnostics, content and control. The browser uses the agent's loopback relay and an authenticated proxy
   that checks per-display permissions and permitted content networks.
   [HTTPS tunnel limits](SECURITY.md#residual-risks) apply.
 
@@ -74,7 +77,7 @@ The [API reference](docs/README.md#api-reference) includes the route map and Ope
 - **Live viewing is read-only, with one viewer per display.** On affected Weston
   versions (observed with 14.0.2), scaling or rotation can crop or rotate the
   live image incorrectly even when the physical display is correct.
-- **Networking.** Displays can reach the WSS endpoint over IPv4 or IPv6. The content proxy requires IPv4 connectivity to approved destinations.
+- **Networking.** Choose IPv4 or IPv6 for the WSS listener. The management API and content proxy require IPv4.
 - **Safety-critical use.** NeoDSE has not been qualified as a safety-critical
   alarm or protective-control system. Check [command results](docs/OPERATIONS.md#monitoring)
   and physical behavior, and validate connected equipment before relying on it.

@@ -27,12 +27,12 @@ func TestFileSnapshotRestoresExistingAndMissingTargets(t *testing.T) {
 		t.Fatal(err)
 	}
 	existingSnapshot, err := SnapshotFile(existing, 64)
-	if err != nil || !existingSnapshot.Exists() {
-		t.Fatalf("snapshot existing: exists=%v err=%v", existingSnapshot.Exists(), err)
+	if err != nil || !existingSnapshot.exists {
+		t.Fatalf("snapshot existing: exists=%v err=%v", existingSnapshot.exists, err)
 	}
 	missingSnapshot, err := SnapshotFile(missing, 64)
-	if err != nil || missingSnapshot.Exists() {
-		t.Fatalf("snapshot missing: exists=%v err=%v", missingSnapshot.Exists(), err)
+	if err != nil || missingSnapshot.exists {
+		t.Fatalf("snapshot missing: exists=%v err=%v", missingSnapshot.exists, err)
 	}
 	if err := AtomicWrite(existing, []byte("changed"), 0o600); err != nil {
 		t.Fatal(err)

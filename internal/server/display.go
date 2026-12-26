@@ -7,7 +7,6 @@ package server
 
 import (
 	"bytes"
-	"context"
 	"encoding/binary"
 	"errors"
 	"image/jpeg"
@@ -15,7 +14,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/RealisLux/NeoDSE/internal/auth"
 	"github.com/RealisLux/NeoDSE/internal/identity"
 	"github.com/RealisLux/NeoDSE/internal/keyderivation"
 	"github.com/RealisLux/NeoDSE/internal/protocol"
@@ -28,14 +26,14 @@ const (
 )
 
 type displayRelay struct {
-	authority auth.Session
-	agentID   string
-	streamID  string
-	session   *agentSession
-	control   chan protocol.Display
-	frames    chan []byte
-	done      chan struct{}
-	once      sync.Once
+	viewerID string
+	agentID  string
+	streamID string
+	session  *agentSession
+	control  chan protocol.Display
+	frames   chan []byte
+	done     chan struct{}
+	once     sync.Once
 }
 
 // newDisplayRelay allocates the control queue and the single pending frame slot.
@@ -78,9 +76,23 @@ func (s *Server) displayStreamRoute(w http.ResponseWriter, r *http.Request) {
 	}
 	p, _ := principalFor(r)
 	relay := newDisplayRelay(agentID, identity.RandomHex(16), agentSession)
-	relay.authority = p.authority
+	relay.viewerID = p.ServiceAccountID
+	authorized := func() bool {
+		return s.streamAuthorized(r.Context(), p.authority, agentID, agentSession, capView)
+	}
+	if !authorized() {
+		writeAPIError(w, http.StatusForbidden, "display access revoked")
+		return
+	}
 	if !s.installDisplayRelay(relay) {
-		writeAPIError(w, http.StatusConflict, "another display viewer is active")
+		s.mu.RLock()
+		current := s.displayRelays[agentID]
+		s.mu.RUnlock()
+		if current != nil && current.session == agentSession {
+			writeAPIError(w, http.StatusConflict, "Live preview is in use by account "+current.viewerID)
+		} else {
+			writeAPIError(w, http.StatusConflict, "agent display session changed")
+		}
 		return
 	}
 	defer s.removeDisplayRelay(relay)
@@ -107,7 +119,7 @@ func (s *Server) displayStreamRoute(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if !s.displayAuthorized(r.Context(), relay) || s.sessionFor(agentID) != relay.session {
+	if !authorized() {
 		writeAPIError(w, http.StatusForbidden, "display access revoked")
 		return
 	}
@@ -121,6 +133,7 @@ func (s *Server) displayStreamRoute(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Accel-Buffering", "no")
 	w.WriteHeader(http.StatusOK)
+	s.logAPIOutcome(r, p.ServiceAccountID, http.StatusOK)
 	if err := response.Flush(); err != nil {
 		return
 	}
@@ -154,7 +167,7 @@ func (s *Server) displayStreamRoute(w http.ResponseWriter, r *http.Request) {
 			// Capture closed or failed on the agent after the stream started.
 			return
 		case <-authorizationTicker.C:
-			if s.sessionFor(relay.agentID) != relay.session || !s.displayAuthorized(r.Context(), relay) {
+			if !authorized() {
 				return
 			}
 		case <-relay.done:
@@ -266,27 +279,4 @@ func (s *Server) handleDisplayFrame(agentID string, payload []byte) error {
 		relay.close()
 	}
 	return nil
-}
-
-// displayAuthorized fails closed when the originating token, scope, or account loses authority.
-func (s *Server) displayAuthorized(ctx context.Context, relay *displayRelay) bool {
-	ctx, cancel := context.WithTimeout(ctx, storeOperationTimeout)
-	defer cancel()
-	if relay.authority == nil || relay.session == nil {
-		return false
-	}
-	user, err := relay.authority(ctx, s.now())
-	if err != nil {
-		return false
-	}
-	tenant := relay.session.tenantID
-	roles := user.Grants[tenant]
-	if user.Grants == nil {
-		roles, err = s.store.TenantRoles(ctx, user.Authentication, tenant)
-	}
-	if err != nil || !(Principal{Roles: tenantRoleSet(roles)}).has(capView) {
-		return false
-	}
-	exists, err := s.store.AgentExists(ctx, tenant, relay.agentID)
-	return err == nil && exists
 }

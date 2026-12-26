@@ -16,19 +16,20 @@ identity. Browser state is temporary, under `/run/neodse-ui`.
 | Boundary | Controls |
 | --- | --- |
 | Dashboard | Revocable in-memory sessions, secure HttpOnly cookies, CSRF headers and idle and absolute timeouts. Local passwords use salted Argon2id. [TOTP](docs/CONFIGURATION.md#two-step-verification-totp) supports optional or required enrollment for local and directory users. Direct API bearer credentials remain single-factor. Optional LDAP uses verified TLS, direct membership by default, opt-in nested AD groups and one-minute rechecks. |
-| Operator API | HTTPS, scoped bearer tokens, optional expiry, hashed token storage and redacted mutation/denial auditing at `verbose` or `debug` |
+| Operator API | HTTPS, scoped bearer tokens with hashed storage and a default 90-day lifetime. Redacted audit records for changes, stream openings and denials at `info`. |
 | Controller administration | `controller_admin` manages global identities, credentials, tenants and tenant admin grants. It can assign itself explicit tenant roles. Protect controller administrator credentials and use separate service accounts for automation. Root can restore access with `neodse-server recover-admin`. |
 | Tenant administration | `tenant_admin` manages display enrollment, groups, settings, sounds and other accounts’ functional roles in one tenant. Neither administrative role grants live screen access or operator commands. |
 | Database at rest | Default SQLite stores public-key fingerprints, token digests, playlists and operational data. Optional AES-256-XTS encryption covers SQLite, WAL and journal. A passphrase-derived Argon2id key protects the database key with AES-256-GCM. Encrypted controllers require a local root unlock. |
 | Agent messages | Enrolled P-256 client key, TLS 1.3 channel-bound keys, session IDs, sequence and expiry checks. |
-| Network | An agent-only WSS listener accepts enrollment, control and session-bound proxy streams. The management API uses a separate private listener and the content proxy binds to loopback. |
+| Network | An agent-only WSS listener accepts enrollment, control and session-bound proxy streams on one address family. The management API uses private or loopback IPv4. The content proxy binds to IPv4 loopback. |
 | Connection admission | TCP socket limits apply before HTTP/TLS parsing, use the actual source address, and count upgraded connections until close. Management API traffic has a separate budget from local proxy authorization; per-display proxy quotas apply only after authentication |
 | Web content | WebKit uses a loopback relay; the proxy checks each destination, resolves IPv4 and rejects prohibited address classes |
-| Local control | Restricted Unix sockets, peer credentials, fixed executables/arguments and narrow sudo rules |
+| Local control | Restricted Unix sockets, peer credentials, fixed executables and a privileged systemd stop hook for reserved agent exits |
 | Local live capture | Certificate-verified VeNCrypt TLS before one-use PAM authentication; root-controlled trust and private key delivered only to Weston |
 | Services | Separate Unix identities, systemd confinement and Enterprise Linux SELinux policy |
 
-Live views check session or token validity, tenant access and display ownership before streaming,
+Grant `viewer` for live images and `support` for diagnostic logs. Neither grant
+authorizes host commands. Each stream checks session or token validity, tenant access and display ownership before streaming,
 after capture starts and every five seconds. Revocation or a failed authorization
 lookup ends the stream. A frame write can delay a periodic check by up to its
 15-second deadline; authorization lookups time out after six seconds.
@@ -72,7 +73,7 @@ process core dumps before loading secrets. Host swap protection remains
 necessary for maintenance commands, as described under
 [residual risks](#residual-risks).
 
-- Rotate service-account tokens through the API. Dashboard logout revokes only the browser session.
+- Rotate service-account tokens through the API. Rotation keeps the [account expiry](docs/OPERATIONS.md#accounts-and-roles). Dashboard logout revokes only the browser session.
 - Protect LDAP group administration as a source of controller privileges. When enabling [nested AD groups](docs/CONFIGURATION.md#active-directory-nested-groups-agdlp), review who can modify each group in the chain. Once the directory reflects a membership change, it may take a minute to reach an active session, plus the next stream check. Restart the controller to invalidate all dashboard sessions immediately.
 - Local password resets revoke sessions and require a new password at the next sign-in. Share temporary passwords securely. They expire after 30 minutes. Existing two-step verification still applies.
 - Replace a compromised key through **Enroll display** in the original tenant. Verify the display and choose the existing ID before approving the new key.
@@ -85,7 +86,7 @@ necessary for maintenance commands, as described under
 
 ## Operations
 
-For [backups and restoration](docs/OPERATIONS.md#upgrades), stop database writers,
+For [backups and restoration](docs/OPERATIONS.md#backup-and-recovery), stop database writers,
 encrypt saved state and configuration, and test restoration on an isolated host.
 Restored credentials regain their authority; rotate them if custody is uncertain.
 
@@ -93,8 +94,8 @@ If you suspect a compromise, isolate the peer, disable affected accounts, preser
 the database and journals read-only, verify the release checksum and rotate
 credentials at the affected boundaries. Rebuild hosts whose integrity is uncertain.
 
-To decommission a display, run `neodse-server remove-agent --tenant "$TENANT_ID" ID`, which also deletes its
-web policy, then `neodse-agent remove-config` locally.
+To [decommission a display](docs/DEPLOYMENT.md#rotate-or-remove-a-display), revoke
+its enrollment in **Display inventory**, then run `sudo neodse-agent remove-config` locally.
 
 ## Residual risks
 

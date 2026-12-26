@@ -1,17 +1,353 @@
-# Deployment
+# Show your first page
 
-[All documentation](README.md)
+[All documentation](README.md) · [Troubleshooting](#troubleshooting)
 
-Install the server package on the controller and a client package on each display.
-For an existing installation, follow [upgrades and restoration](OPERATIONS.md#upgrades).
+Use one **controller** to manage content and one **display** connected to a
+screen. The example uses two clean Debian 13 amd64 hosts, a local administrator
+and a page that opens without signing in. You can manage both hosts over SSH.
+No API token, LDAP server or HDMI-CEC hardware is needed.
 
-Follow these phases in order:
+**Use the same build on both hosts.** This build requires a fresh controller
+database. It refuses the earlier database format. Keep existing data and
+credentials separate. [Recovery](OPERATIONS.md#backup-and-recovery) requires
+the matching build and saved configuration.
 
-1. [Install](#install) the verified packages on the controller and displays.
-2. [Bootstrap](#bootstrap) the controller and save its first administrator setup code.
-3. [Authorize content networks](#authorize-content-networks).
-4. [Enroll the displays](#provision-displays) with a short pairing code.
-5. [Verify enrollment](#verify-enrollment) before using the dashboard or API.
+| Step | Where | What you should see |
+| --- | --- | --- |
+| [1. Install](#install) | Both hosts | Client waiting for enrollment |
+| [2. Bootstrap](#bootstrap) | Controller | One-time administrator code and a responding health check |
+| [3. Permit the page](#authorize-content-networks) | Controller | Active content proxy |
+| [4. Sign in](#sign-in) | Workstation | A tenant with enrollment and publishing permissions |
+| [5. Pair](#provision-displays) | Display and workstation | One online display |
+| [6. Publish](#publish-a-page) | Workstation | Your page on the physical screen |
+
+## Before you start
+
+- Choose a supported host with systemd for each role. Apply OS updates, check
+  [hardware requirements](#hardware-and-hosting) and [synchronize both clocks](#time-synchronization).
+  Keep controller swap disabled or encrypted, including during maintenance.
+  Have administrator access on both hosts and install `curl` and `openssl`
+  on the controller for the checks below.
+- Replace `signage.example.net` throughout with a controller name the display can resolve.
+  Permit IPv4 TCP 8443 from the display network. Apply [firewall rules](FIREWALL.md#controller-traffic)
+  before starting the controller. Keep management on loopback.
+- Pick a simple HTTPS page that the controller can reach, for example
+  `https://pages.example.net/lobby`. Find the IPv4 addresses of the page and any
+  services it loads. The example uses one content server at `10.20.0.15`.
+- Use dedicated hosts. Review the [security model](../SECURITY.md#security-model)
+  and [host hardening responsibilities](../SECURITY.md#host-hardening-out-of-scope).
+  Keep security updates enabled, including WebKitGTK on the display.
+
+## Packages
+
+Use a [native build](DEVELOPMENT.md#build-packages) from this checkout or
+download a matching tagged [release](https://github.com/RealisLux/NeoDSE/releases).
+Local packages and checksums are in `dist/`.
+
+| Operating system | Package filename pattern |
+| --- | --- |
+| Debian 13 | `NeoDSE-{client,server}_<version>_debian13_{amd64,arm64}.deb` |
+| Ubuntu 26.04 | `NeoDSE-{client,server}_<version>_ubuntu26.04_{amd64,arm64}.deb` |
+| Enterprise Linux 9 or 10 | `NeoDSE-server_<version>_el{9,10}_amd64.rpm` |
+
+<details>
+<summary>Download and verify a public release with the GitHub CLI</summary>
+
+Run this Bash example on a workstation. Substitute the published version,
+distribution and architecture. Use a new directory and a trusted source for
+the manifest. Stop if any check fails.
+
+```bash
+(
+  set -eu
+  version=1.0.0
+  directory="neodse-$version"
+  mkdir "$directory"
+  cd "$directory"
+  for role in server client; do
+    package="NeoDSE-${role}_${version}_debian13_amd64.deb"
+    gh release download "v$version" --repo RealisLux/NeoDSE \
+      --pattern "$package" --pattern "$package.sha256"
+    test -s "$package" && test -s "$package.sha256" || exit 1
+    gh attestation verify "$package" --repo RealisLux/NeoDSE
+    dpkg-deb --field "$package" Package Version Architecture
+  done
+  gh release download "v$version" --repo RealisLux/NeoDSE --pattern SHA256SUMS
+  sha256sum --check SHA256SUMS --ignore-missing
+)
+```
+
+The manifest covers all release packages and their checksum files. Check that
+both packages and both sidecars appear with `OK`. Only public releases have
+GitHub provenance attestations. For RPM metadata use
+`rpm -qp --queryformat '%{NAME} %{VERSION}-%{RELEASE} %{ARCH}\n' PACKAGE.rpm`.
+
+</details>
+
+## Install
+
+Transfer the verified server package to the controller and the client package
+to the display. Run each command in the directory containing that host’s
+package. Substitute the exact filename you verified.
+
+**On the controller** install the server. Its services wait for bootstrap.
+
+```bash
+sudo apt update
+sudo apt install ./NeoDSE-server_1.0.0_debian13_amd64.deb
+```
+
+<details>
+<summary>Enterprise Linux controller</summary>
+
+Use the matching RPM and check the installed SELinux policy.
+
+```bash
+sudo dnf install ./NeoDSE-server_1.0.0_el9_amd64.rpm
+rpm -q neodse-server
+sudo semodule -l | grep '^neodse'
+getenforce
+```
+
+</details>
+
+**On the display** install the client with the screen connected.
+
+```bash
+sudo apt update
+sudo apt install ./NeoDSE-client_1.0.0_debian13_amd64.deb
+```
+
+The waiting screen should say **Enrollment required**. On a headless host,
+Weston and GTK wait for a connected display. The enabled Weston service starts
+on hotplug. See [display session checks](OPERATIONS.md#display-session-checks)
+if the screen stays blank. Review [local host power controls](OPERATIONS.md#restrict-host-power-actions)
+before giving anyone system operator access.
+
+## Bootstrap
+
+### Controller
+
+Choose a storage mode **before** running bootstrap. The default uses plaintext
+SQLite and starts unattended. The default display connection uses IPv4. For
+IPv6-only WSS, add `--agent-listen '[::]:8443'` and use IPv6 for the display
+firewall rule and controller DNS record. Run bootstrap once on the controller.
+
+```bash
+sudo neodse-server bootstrap --agent-url wss://signage.example.net:8443
+```
+
+For encrypted SQLite, append `--encrypt-database` to that command. Store the
+passphrase separately and run `sudo neodse-server unlock` now and after each
+restart. Read [what stays offline while locked](OPERATIONS.md#unlocking-the-controller).
+
+Save the printed **administrator code** privately. It expires in 30 minutes.
+Bootstrap starts the services and creates separate TLS certificates for the
+dashboard and the display connection. Check the API and record the **display
+listener** fingerprint for step 5.
+
+```bash
+curl --fail --cacert /etc/neodse/server.crt https://127.0.0.1:9000/healthz
+openssl x509 -in /etc/neodse/agent-listener.crt -outform DER | sha256sum
+```
+
+### Controller firewall
+
+The default `0.0.0.0:8443` listens on all IPv4 interfaces. A specific
+`--agent-listen IP:PORT` restricts WSS to one local address.
+[Verify listener addresses and firewall access](FIREWALL.md#verify-firewall-access).
+The IPv4 management API defaults to `127.0.0.1:9000`. Leave the proxy on loopback.
+
+## Authorize content networks
+
+The proxy initially denies every destination. On the controller, run
+`sudoedit /etc/neodse/proxy.yaml`. Under the existing `proxy:` key, **replace**
+`authorized_networks: []` with the following lines. Use your content server’s
+actual IPv4 address. Match the indentation of the other keys under `proxy:`
+and keep all other generated fields.
+
+```yaml
+    authorized_networks:
+        - 10.20.0.15/32
+```
+
+Preserve ownership `root:neodse-proxy` and mode `0640`. Apply the file and
+check that the service reports `active`.
+
+```bash
+sudo systemctl restart neodse-proxy
+sudo systemctl is-active neodse-proxy
+```
+
+Two checks must pass. The proxy requires an approved IPv4 destination.
+The playlist authorizes web origins by scheme, host and port. Include extra
+origins for assets or redirects when you [publish](#publish-a-page).
+See the [proxy reference](CONFIGURATION.md#proxy) for multiple addresses.
+
+## Sign in
+
+From a workstation, keep this SSH tunnel open. Replace the SSH user and host.
+On the controller itself, skip the tunnel.
+
+```bash
+ssh -N -L 127.0.0.1:9000:127.0.0.1:9000 administrator@signage.example.net
+```
+
+Obtain the public management certificate `/etc/neodse/server.crt` over a
+trusted channel and establish browser trust through your organization’s
+approved process. Resolve certificate warnings before entering credentials.
+
+1. Open `https://127.0.0.1:9000/`. If asked, choose **Local account**. Enter
+   `initial-admin` and use the administrator code as the password. Choose a
+   permanent password of at least 15 characters.
+2. Open **Controller administration → Tenants** and create a tenant, for
+   example **North campus**. A tenant groups displays and the accounts allowed to use them.
+3. Select **North campus** in the sidebar and open **Permissions**. In your own row
+   check **Tenant admin** for enrollment and **Content manager** for publishing.
+   Select **Save**. Controller administration alone grants neither permission.
+
+For everyday use, [give each operator their own account](OPERATIONS.md#accounts-and-roles).
+For direct management access, see [LAN configuration](CONFIGURATION.md#lan-api-access).
+
+## Provision displays
+
+### Interactive setup
+
+Run this on the display. The command creates the device identity, writes
+`/etc/neodse/agent.yaml`, enables the agent at boot and starts it.
+
+```bash
+sudo neodse-agent enroll --server wss://signage.example.net:8443 --friendly-name "Lobby"
+```
+
+For a self-signed certificate, compare the entire fingerprint with the one
+you obtained on the controller. Type `yes` only if they match. For a private
+CA, supply `--ca-file /path/to/ca.pem`. System trust also works.
+
+The **pairing code** appears on the display and in the terminal. It is valid
+for five minutes. On a headless display, repeat the same command to see a
+current code. Keep the display’s private key unique and on that host.
+
+### Approve the display
+
+1. In the dashboard, check that you are in **North campus**. Open **Tenant
+   administration → Enroll display**. Enter the pairing code and choose
+   **Review display**.
+2. Confirm the code came from the intended physical screen or a trusted
+   installer. Check the reported hostname and version. Choose **New display**
+   and **Approve enrollment**.
+3. Wait for the agent to connect. It checks every few seconds at first,
+   then about once a minute. It keeps the assigned display ID while enrolled.
+
+<details>
+<summary>Configure a client from a file</summary>
+
+### Configure the display after installation
+
+Use this file-based method only if you skipped interactive setup.
+
+On a new display, create `/etc/neodse/agent.yaml` using the
+[agent configuration example](CONFIGURATION.md#agent). Use the controller's
+agent listener address. For the default self-signed controller, copy the
+public `agent-listener.crt` over a trusted channel and reference it with
+`agent.ca_file`.
+
+```bash
+sudo chown root:neodse-agent /etc/neodse/agent.yaml
+sudo chmod 0640 /etc/neodse/agent.yaml
+sudo systemctl enable --now neodse-agent.service
+```
+
+The service creates a unique device identity and GTK displays a pairing
+code. [Approve it in the dashboard](#approve-the-display). Restart the service
+if you edit the file while it is running.
+
+For externally issued device certificates, see [agent identity paths](CONFIGURATION.md#agent).
+
+</details>
+
+### Verify enrollment
+
+Choose **Display fleet** and select the display. Verify that it is online.
+With the [API helper](OPERATIONS.md#api-access), you can also check
+`GET /api/v1/tenants/{tenantId}/agents/{agentId}` for recent state and
+`is_authenticated: true`.
+
+If the display stays offline, run these commands on the display.
+
+```bash
+sudo systemctl status neodse-agent neodse-weston neodse-ui
+sudo journalctl -u neodse-agent --since '-10 minutes'
+```
+
+## Publish a page
+
+1. In the dashboard header, choose **Single display** and select **Lobby**.
+   Open **Playlists**.
+2. Enter your page URL. For a page on `https://pages.example.net/lobby` that
+   loads assets from `https://assets.example.net`, enter the second origin
+   under **Supporting web origins**. Approve its network on the controller too.
+3. Check the display name on **Publish** and review the allowed origins before confirming. Check **Activity log**
+   and look at the physical screen. An applied playlist can still contain
+   a page that fails to load.
+
+When enrollment is complete, you can add `disable_pairing: true` under the
+existing `server:` key in `/etc/neodse/server.yaml` and restart `neodse-server`. Unlock it if encrypted.
+Enrolled displays reconnect. Continue with [groups and schedules](OPERATIONS.md#groups-and-publication)
+or [display settings](CONFIGURATION.md#controller-managed-settings). For sound,
+HDMI-CEC or serial devices, [grant the agent local device access](CONFIGURATION.md#sound-and-peripherals).
+
+## Troubleshooting
+
+Start with the symptom below and the affected host's journal.
+
+| Symptom | First checks |
+| --- | --- |
+| API and dashboard are unreachable after a controller restart | `Controller database is locked` in the `neodse-server` journal. [Unlock](OPERATIONS.md#unlocking-the-controller) it with `sudo neodse-server unlock`. |
+| Display cannot connect | Check endpoint DNS and TCP reachability, clock synchronization, certificate hostname and expiry, the stored trust anchor and the controller journal. |
+| Dashboard opens, but web content does not load | Look for [`Proxy content unavailable` outcomes](OPERATIONS.md#local-service-logs), capacity warnings or `Proxy authorization unavailable` in the proxy journal. Check that the controller and website certificates are valid and the page opens without signing in. |
+| Weston or the UI is inactive | Connected DRM display, Weston journal and `/run/user/<neodse-ui UID>/wayland-0`. Connecting a display starts Weston unless `neodse-weston.service` is disabled. |
+| Banner or sound is missing | Event result, agent connection, waiting-screen overlay setting, sound assignment, **Check status** in Display settings and ALSA output. |
+| CEC or a serial action fails | Enabled hardware configuration, adapter/device access, CEC support or the peripheral's AT protocol, and the event result. |
+| Live view is unavailable | Verify the `viewer` role, select **Start live preview**, and check the agent and Weston. Only one viewer per display is supported. |
+
+See [result tracking](OPERATIONS.md#monitoring) and
+[content compatibility](CONFIGURATION.md#content-compatibility) for details.
+Inspect the service journals on the controller.
+
+```bash
+sudo journalctl -b -u neodse-server -u neodse-proxy
+```
+
+On the display, inspect the journals, unit definitions and Wayland socket.
+
+```bash
+sudo journalctl -b -u neodse-agent -u neodse-weston -u neodse-ui
+systemctl cat neodse-weston.service neodse-ui.service
+ui_uid=$(id -u neodse-ui)
+sudo -u neodse-ui test -S "/run/user/${ui_uid}/wayland-0"
+```
+
+After changing display units, run `sudo systemctl daemon-reload`, restart
+`neodse-weston.service`, then `neodse-ui.service`. See
+[display configuration](CONFIGURATION.md#controller-managed-settings) for appearance settings.
+
+## Rotate or remove a display
+
+Start enrollment on the new display. Review the code in the original tenant,
+choose **Replace** for the existing display and confirm its ID.
+Approval revokes the old key and preserves the ID, content and schedules.
+To rotate the key on the same host, run `sudo neodse-agent remove-config`
+locally before enrolling again.
+
+To decommission a display, sign in as a tenant administrator and choose
+**Display inventory → Remove display** in the original tenant. Check the ID
+before confirming. Run `sudo neodse-agent remove-config` on the display.
+The local command also clears the [settings and audio cache](CONFIGURATION.md#offline-startup)
+and restarts an active Weston session to reset the display.
+Removal clears desired state, web policy, schedules and delivery targets.
+To move a display, decommission it and enroll it in the destination tenant.
+It will receive a new ID.
 
 ## Hardware and hosting
 
@@ -21,7 +357,7 @@ Ubuntu 26.04 on `amd64` or `arm64`; these targets do not certify individual boar
 or GPU models.
 
 Controllers can run headless on a physical server, VM or cloud host with systemd. Packages cover the same targets, plus Enterprise Linux 9/10 on `amd64`.
-See the [package matrix](#packages) below.
+See the [package matrix](#packages).
 
 Use a dedicated display host with a connected DRM/KMS output and graphics
 drivers that work with the distribution's Weston DRM/VNC backends and
@@ -62,331 +398,3 @@ they are issued, and synchronized playlists use wall-clock time. On isolated
 networks, provide an internal NTP server that every host can reach. A board
 without a battery-backed real-time clock starts with a stale clock after power
 loss and connects only once NTP has corrected it.
-
-## Packages
-
-Download the matching package, its `.sha256` file and `SHA256SUMS` from a tagged
-[GitHub Release](https://github.com/RealisLux/NeoDSE/releases), or
-[build natively](DEVELOPMENT.md#build-packages). The manifest covers packages and
-their checksum files.
-
-| Target | Package stem |
-| --- | --- |
-| Debian 13 client/server | `NeoDSE-{client,server}_<version>_debian13_{amd64,arm64}` |
-| Ubuntu 26.04 client/server | `NeoDSE-{client,server}_<version>_ubuntu26.04_{amd64,arm64}` |
-| EL9/EL10 server | `NeoDSE-server_<version>_el{9,10}_amd64` |
-
-Example download; replace the version and package target:
-
-```bash
-gh release download v1.0.0 --repo RealisLux/NeoDSE \
-  --pattern 'NeoDSE-server_1.0.0_ubuntu26.04_amd64.deb*' \
-  --pattern SHA256SUMS --dir artifacts/server
-cd artifacts/server
-package=NeoDSE-server_1.0.0_ubuntu26.04_amd64.deb
-for suffix in '' .sha256; do
-  test -s "$package$suffix" || { echo "Missing $package$suffix" >&2; exit 1; }
-done
-sha256sum --check SHA256SUMS --ignore-missing
-dpkg-deb --field NeoDSE-server_1.0.0_ubuntu26.04_amd64.deb Package Version Architecture
-gh attestation verify NeoDSE-server_1.0.0_ubuntu26.04_amd64.deb --repo RealisLux/NeoDSE
-```
-
-Use a new download directory. The presence check prevents `--ignore-missing`
-from hiding missing files when verifying one target from the full manifest.
-
-Obtain checksums through a trusted release channel. Public GitHub releases also
-provide build provenance attestations; private releases and local builds do not.
-For RPM metadata, use `rpm -qp --queryformat
-'%{NAME} %{VERSION}-%{RELEASE} %{ARCH}\n' PACKAGE.rpm`.
-
-Local builds write packages and checksums to `dist/`. CI retains SBOMs and
-vulnerability reports as artifacts.
-
-## Install
-
-Initial installation is supported only on clean controller and display hosts: a
-freshly installed supported operating system, booted with systemd, with no
-unrelated workloads and no earlier NeoDSE configuration or data. Packages install
-the service manager, service dependencies and CA certificates, but do not
-switch an existing host's init system.
-
-Match the package to the distribution, major version and architecture. Before
-installing, enable the distribution's security and updates repositories, apply
-current updates and the required host and network security settings. Keep those
-updates enabled: clients use the distribution's WebKitGTK runtime, which
-installing NeoDSE alone may not update. After updates, restart the display
-services (or reboot if required) and repeat the display/proxy checks.
-
-Additional host hardening of both controller servers and display clients is
-outside NeoDSE's scope and remains the deployment administrator's responsibility.
-Examples include disabling unused USB ports or devices, restricting local TTY
-consoles, hardening SSH access, disabling unnecessary host services and configuring
-host storage encryption (disks or volumes). Apply and validate these measures
-according to the site's security policy and hosting environment; NeoDSE packages
-do not enforce them. Host storage encryption complements NeoDSE's built-in
-database encryption. The host and network requirements documented in this guide
-still apply.
-See [host hardening](../SECURITY.md#host-hardening-out-of-scope).
-
-On the controller, disable swap or ensure it is encrypted before bootstrap and
-maintenance commands. Those commands handle database secrets outside the server
-service's swap limit. Keep that host setting in place after reboot.
-
-Choose the instructions for your distribution and substitute the verified package filenames.
-
-<details>
-<summary>Debian 13 or Ubuntu 26.04 controller and displays</summary>
-
-On the controller, install the server package.
-
-```bash
-sudo apt update
-sudo apt install ./NeoDSE-server_1.0.0_debian13_amd64.deb
-```
-
-On each display, install the client package.
-
-```bash
-sudo apt update
-sudo apt install ./NeoDSE-client_1.0.0_debian13_amd64.deb
-```
-
-</details>
-
-<details>
-<summary>Enterprise Linux 9 or 10 controller (amd64)</summary>
-
-Install the matching server RPM, then check the package and SELinux policy.
-
-```bash
-sudo dnf install ./NeoDSE-server_1.0.0_el9_amd64.rpm
-rpm -q neodse-server
-sudo semodule -l | grep '^neodse'
-getenforce
-```
-
-</details>
-
-Installation creates service accounts and systemd units; RPMs also install the
-SELinux policy, which erasing the RPM removes again. Server services stay
-stopped until bootstrap. The agent starts only if `/etc/neodse/agent.yaml`
-exists and connects after enrollment.
-
-On a fresh installation, GTK shows **Enrollment required** on a connected display.
-On a headless host, Weston and GTK stay stopped while the configured agent remains available. After
-connecting a display, the packaged udev rule starts `neodse-weston.service` if it
-is enabled; the renderer follows when Weston is ready. See
-[DRM and VNC configuration](CONFIGURATION.md#weston-drm-and-vnc-outputs).
-
-## Bootstrap
-
-### Controller
-
-Use a clean host and a hostname reachable by every display. The agent listener defaults to TCP 8443 on IPv4. Set `--agent-listen` to choose a specific address or an IPv6 listener. The management API defaults to `127.0.0.1:9000`.
-
-```bash
-sudo neodse-server bootstrap --agent-url wss://signage.example.net:8443
-```
-
-Keep the one-time administrator code private. It expires after 30 minutes. Bootstrap generates two self-signed certificates with independent keys. The management certificate covers the loopback IP for the local proxy. The agent listener certificate covers the hostname or IP in `--agent-url`. Either listener can use a certificate from your own CA. SQLite starts unattended by default. To encrypt SQLite, supply `--encrypt-database` at bootstrap, choose a passphrase and run `sudo neodse-server unlock` after each start.
-
-**Moving from a previous release** requires a fresh controller database.
-Back up the existing deployment first. The controller rejects databases
-created before the display group schema. Bootstrap a clean installation,
-recreate tenants and accounts, assign roles and re-enroll displays.
-Deploy the controller, agent and GTK renderer together.
-
-### Controller firewall
-
-Allow display access to the agent listener. Restrict management access to its own network. See [firewall configuration](FIREWALL.md).
-
-## Authorize content networks
-
-The proxy initially denies all web-content destinations because
-`proxy.authorized_networks` is empty. Before publishing a playlist, add the IPv4
-networks for its pages and supporting services to `/etc/neodse/proxy.yaml` on the
-controller. Keep the generated listener, backend, credentials and certificate fields.
-
-For example, add this field inside the existing `proxy:` mapping:
-
-```yaml
-  authorized_networks:
-    - 10.20.0.0/16
-    - 192.168.50.0/24
-```
-
-Replace these example networks with your deployment's destination networks.
-Preserve the file's `root:neodse-proxy` ownership and `0640` mode, then apply it:
-
-```bash
-sudo systemctl restart neodse-proxy
-sudo systemctl status neodse-proxy --no-pager
-```
-
-Content needs both network and origin authorization: this list permits addresses;
-playlist URLs and `proxy_allow` permit origins. DNS names must resolve to eligible
-IPv4 addresses in an allowed network. See [proxy configuration](CONFIGURATION.md#proxy)
-and [content access](ARCHITECTURE.md#content-access) for the full rules.
-
-## Provision displays
-
-At `https://127.0.0.1:9000/`, sign in as `initial-admin` (or your chosen administrator name) with the bootstrap code in the password field. Set a permanent password. For routine access, create [local users](OPERATIONS.md#dashboard) or configure [directory groups](CONFIGURATION.md#dashboard-authentication).
-Bootstrap creates a `controller_admin` account with no tenant roles. Under
-**Controller administration → Tenants**, create a tenant for each independent
-group of displays. Select a tenant in the sidebar and open **Permissions**.
-
-For a single-account installation, find your own row, select **Tenant admin**
-and the functional roles you need, then save. Select **Content manager** to
-publish playlists. Repeat only for tenants you manage. To delegate, create
-a global account under **Accounts** and grant it **Tenant admin** in the
-chosen tenant. See [accounts and roles](OPERATIONS.md#accounts-and-roles).
-
-### Configure the display after installation
-
-On a new display, create `/etc/neodse/agent.yaml` using the
-[agent configuration example](CONFIGURATION.md#agent). Use the controller's
-agent listener address. For the default self-signed controller, copy the
-public `agent-listener.crt` over a trusted channel and reference it with
-`agent.ca_file`, or use the interactive workflow below.
-
-```bash
-sudo chown root:neodse-agent /etc/neodse/agent.yaml
-sudo chmod 0640 /etc/neodse/agent.yaml
-sudo systemctl start neodse-agent.service
-```
-
-The service creates a unique device identity and GTK displays a pairing
-code. The agent checks for approval automatically. Restart the service if
-you edit the file while it is running.
-
-### Interactive setup
-
-The CLI can configure the same file, verify a self-signed certificate and
-print a pairing code on a headless host. The friendly name is optional.
-Multiple displays can share the same name and hostname.
-
-```bash
-sudo neodse-agent enroll --server wss://signage.example.net:8443 --friendly-name "Lobby"
-```
-
-Use system trust or add `--ca-file /path/to/ca.pem` for a private CA.
-For a self-signed certificate, compare the fingerprint shown at the prompt
-with the controller’s agent listener certificate before typing `yes`. Obtain
-the fingerprint over a trusted channel by running this on the controller.
-
-```bash
-openssl x509 -in /etc/neodse/agent-listener.crt -outform DER | sha256sum
-```
-
-The command creates `/etc/neodse/agent.crt` and `/etc/neodse/agent.key`,
-prints a code such as `K7MP-4XRT` and starts the agent. For an externally
-issued identity, install the P-256 client leaf certificate and matching
-private key at those paths before running the command.
-
-### Approve the display
-
-1. In the dashboard, select the destination tenant as a tenant administrator.
-2. Open **Tenant administration → Enroll display**. Enter the code from the GTK
-   waiting screen or terminal and select **Review display**.
-3. Verify the tenant, hostname and agent version against the physical display.
-   Choose **New display**, edit the friendly name if needed and select
-   **Approve enrollment**. The agent connects automatically.
-
-The controller generates an immutable display ID when it approves a new
-display. The code is single-use and expires in five minutes. GTK hides the
-expired code and stays on the enrollment screen while requesting a fresh one.
-Approval takes effect on the next [automatic check](ARCHITECTURE.md#enrollment),
-usually within five seconds at first and about a minute after a long wait.
-On a headless display, rerun the same enrollment command
-to see the current code. A restart or lost reply is safe while the display
-retains its private key.
-
-For local administration, the controller’s root CLI accepts the same code at
-a hidden prompt. Use the tenant ID from **Controller administration → Tenants**.
-
-```bash
-read -rp 'Tenant ID: ' TENANT_ID
-sudo neodse-server approve-agent --tenant "$TENANT_ID" --friendly-name "Lobby"
-```
-
-Set `server.disable_pairing: true` in the controller configuration and restart
-the service to close enrollment. Existing displays can still reconnect.
-
-After approval, choose **Tenant administration → Display settings** to configure
-the tenant defaults or override individual displays. See the
-[client configuration guide](CONFIGURATION.md#agent).
-
-## Verify enrollment
-
-On the controller, check the services and API listener.
-
-```bash
-sudo systemctl status neodse-server neodse-proxy
-curl --fail --cacert /etc/neodse/server.crt https://127.0.0.1:9000/healthz
-```
-
-On the display, check the display services and agent journal.
-
-```bash
-sudo systemctl status neodse-agent neodse-weston neodse-ui
-sudo journalctl -u neodse-agent --since '-10 minutes'
-```
-
-With the [authenticated API helper](OPERATIONS.md#api-access), request
-`/api/v1/tenants/{tenantId}/agents/{agentId}`. Confirm recent state and `is_authenticated: true`.
-
-Once the display is authenticated, [create a scoped operator account](OPERATIONS.md#accounts-and-roles)
-and [publish the first playlist](OPERATIONS.md#content-and-schedules).
-
-## Troubleshooting
-
-Start with the symptom below and the affected host's journal.
-
-| Symptom | First checks |
-| --- | --- |
-| API and dashboard are unreachable after a controller restart | `Controller database is locked` in the `neodse-server` journal. [Unlock](OPERATIONS.md#unlocking-the-controller) it with `sudo neodse-server unlock`. |
-| Display cannot connect | Check endpoint DNS and TCP reachability, clock synchronization, certificate hostname and expiry, the stored trust anchor and the controller journal. |
-| Dashboard opens, but web content does not load | Nonempty `proxy.authorized_networks`, playlist and supporting origins, eligible IPv4 resolution, trusted website certificates, pages accessible without signing in, controller certificate expiry, and capacity or `Proxy authorization unavailable` warnings in the proxy journal. |
-| Weston or the UI is inactive | Connected DRM display, Weston journal and `/run/user/<neodse-ui UID>/wayland-0`. Connecting a display starts Weston unless `neodse-weston.service` is disabled. |
-| Banner or sound is missing | Event result, agent connection, waiting-screen overlay setting, sound assignment, **Check status** in Display settings and ALSA output. |
-| CEC or a serial action fails | Enabled hardware configuration, adapter/device access, CEC support or the peripheral's AT protocol, and the event result. |
-| Live view is unavailable | Agent and Weston state, tenant membership and another active viewer. Only one viewer per display is supported. |
-
-See [result tracking](OPERATIONS.md#monitoring) and
-[content compatibility](CONFIGURATION.md#content-compatibility) for details.
-Inspect the service journals on the controller.
-
-```bash
-sudo journalctl -b -u neodse-server -u neodse-proxy
-```
-
-On the display, inspect the journals, unit definitions and Wayland socket.
-
-```bash
-sudo journalctl -b -u neodse-agent -u neodse-weston -u neodse-ui
-systemctl cat neodse-weston.service neodse-ui.service
-ui_uid=$(id -u neodse-ui)
-sudo -u neodse-ui test -S "/run/user/${ui_uid}/wayland-0"
-```
-
-After changing display units, run `sudo systemctl daemon-reload`, restart
-`neodse-weston.service`, then `neodse-ui.service`. See
-[display configuration](CONFIGURATION.md#controller-managed-settings) for appearance settings.
-
-## Rotate or remove a display
-
-Start enrollment on the new display. Review the code in the original tenant,
-choose **Replace** for the existing display and confirm its ID. The CLI
-equivalent is `sudo neodse-server approve-agent --tenant "$TENANT_ID" --replace "$AGENT_ID"`.
-Approval revokes the old key and preserves the ID, content and schedules.
-To rotate the key on the same host, run `sudo neodse-agent remove-config`
-locally before enrolling again.
-
-To decommission a display, run `sudo neodse-server remove-agent --tenant "$TENANT_ID" "$AGENT_ID"`
-on the controller and `sudo neodse-agent remove-config` on the display.
-The local command also clears the [settings and audio cache](CONFIGURATION.md#offline-startup)
-and restarts an active Weston session to reset the display.
-Removal clears desired state, web policy, schedules and delivery targets.
-To move a display, decommission it and enroll it in the destination tenant.
-It will receive a new ID.

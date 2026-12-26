@@ -39,7 +39,8 @@ gboolean webview_is_ready_for_remote_content(void);
 void webview_show_pairing(
     const char* code, const char* hostname, const char* version, gint64 expires_at);
 void webview_set_default_status(const char* agent_name, const char* friendly_name,
-    const char* agent_ip, const char* stage, const char* severity, const char* message);
+    const char* agent_ip, const char* stage, const char* severity, const char* message,
+    gboolean proxy_failed);
 
 /* Both transient alerts follow banner visibility settings. */
 void webview_show_banner(const char* message, const char* severity, guint duration_seconds);

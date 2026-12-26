@@ -206,8 +206,10 @@ func (a *Agent) enrollmentChanged(ctx context.Context) bool {
 // assignment cannot repopulate the disk cache.
 func (a *Agent) discardSettings() bool {
 	a.publishSettings(settings.Snapshot{Values: settings.Defaults()}, false)
-	if err := a.cache.clear(); err != nil {
-		a.infof("! Cannot remove previous display settings: %v", err)
+	if a.cache != nil {
+		if err := a.cache.clear(); err != nil {
+			a.infof("! Cannot remove previous display settings: %v", err)
+		}
 	}
 	a.sounds.Store(nil)
 	if a.stageOutput() {

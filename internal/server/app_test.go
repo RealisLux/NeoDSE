@@ -71,7 +71,7 @@ func TestServiceAccountNameConflictsReturnConflict(t *testing.T) {
 		{http.MethodPut, "/api/v1/service-accounts/" + second.ID},
 	} {
 		request := httptest.NewRequest(operation.method, operation.path,
-			strings.NewReader(`{"name":"operator","global_roles":[]}`))
+			strings.NewReader(`{"name":"operator","global_roles":[],"no_expiry":true}`))
 		request.Header.Set("Authorization", "Bearer "+token)
 		request.Header.Set("Content-Type", "application/json")
 		response := httptest.NewRecorder()
@@ -182,6 +182,7 @@ func TestActiveAdministratorCannotRemoveItsOwnAccess(t *testing.T) {
 	}
 	expiry := time.Now().UTC().Add(time.Hour).Format(time.RFC3339)
 	for name, body := range map[string]string{
+		"extend":  `{"name":"test administrator","global_roles":["controller_admin"],"no_expiry":true}`,
 		"disable": `{"name":"test administrator","global_roles":["controller_admin"],"disabled":true}`,
 		"demote":  `{"name":"test administrator","global_roles":[]}`,
 		"expire":  fmt.Sprintf(`{"name":"test administrator","global_roles":["controller_admin"],"expires_at":%q}`, expiry),
@@ -190,7 +191,12 @@ func TestActiveAdministratorCannotRemoveItsOwnAccess(t *testing.T) {
 			t.Errorf("%s own account status=%d body=%s", name, response.Code, response.Body.String())
 		}
 	}
-	if response := call(http.MethodPut, "/api/v1/service-accounts/"+identity.ID, `{"name":"renamed administrator","global_roles":["controller_admin"]}`); response.Code != http.StatusOK {
+	current, err := server.store.Account(t.Context(), identity.ID)
+	if err != nil || current.ExpiresAt == nil {
+		t.Fatal("administrator token missing default expiry", err)
+	}
+	edit := fmt.Sprintf(`{"name":"renamed administrator","global_roles":["controller_admin"],"expires_at":%q}`, current.ExpiresAt.Format(time.RFC3339Nano))
+	if response := call(http.MethodPut, "/api/v1/service-accounts/"+identity.ID, edit); response.Code != http.StatusOK {
 		t.Fatalf("permitted self-update status=%d body=%s", response.Code, response.Body.String())
 	}
 	account, recovered, err := server.store.RestoreAdministrator(context.Background(), "renamed administrator", time.Now().UTC())
@@ -219,14 +225,13 @@ func TestAPIAuditLogLevels(t *testing.T) {
 		name  string
 		level string
 		args  []string
-		logs  bool
 	}{
 		{name: "default"},
 		{name: "info", level: "info"},
-		{name: "verbose", level: "verbose", logs: true},
-		{name: "debug", level: "debug", logs: true},
-		{name: "verbose flag", level: "info", args: []string{"--verbose"}, logs: true},
-		{name: "debug flag", level: "info", args: []string{"--debug"}, logs: true},
+		{name: "verbose", level: "verbose"},
+		{name: "debug", level: "debug"},
+		{name: "verbose flag", level: "info", args: []string{"--verbose"}},
+		{name: "debug flag", level: "info", args: []string{"--debug"}},
 	} {
 		t.Run(mode.name, func(t *testing.T) {
 			cfg := Config{}
@@ -258,7 +263,7 @@ func TestAPIAuditLogLevels(t *testing.T) {
 					t.Fatalf("%s response status=%d, want %d", item.method, response.Code, item.status)
 				}
 				logged := output.String()
-				wantLog := mode.logs && (item.status >= 400 || item.method == "POST")
+				wantLog := item.status >= 400 || item.method == "POST"
 				if strings.Contains(logged, "API audit") != wantLog {
 					t.Fatalf("%s status=%d audit=%q, want log=%t", item.method, item.status, logged, wantLog)
 				}
@@ -424,7 +429,7 @@ func TestSecurityHeaders(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 	}))
 	recorder := httptest.NewRecorder()
-	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/docs/", nil))
+	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/openapi.yaml", nil))
 	for header, want := range map[string]string{
 		"Content-Security-Policy":      "frame-ancestors 'none'",
 		"Strict-Transport-Security":    "max-age=31536000",
@@ -460,8 +465,8 @@ func TestRouteRegistryContainsEveryDocumentedPath(t *testing.T) {
 		testBase + "/agents/broadcast/sound/info", testBase + "/agents/broadcast/serial",
 		testBase + "/agents/broadcast/banner",
 		testBase + "/agents/broadcast/border",
-		testBase + "/agents/broadcast/restart", testBase + "/events/event-1",
-		testBase + "/agents/display-01/schedules",
+		testBase + "/events/event-1",
+		testBase + "/agents/display-01/schedule",
 		"/api/v1/service-accounts", "/api/v1/service-accounts/account-1", "/api/v1/service-accounts/account-1/rotate-token",
 		testBase + "/system/status",
 	}
@@ -543,11 +548,11 @@ func TestBroadcastReloadUsesContentCapability(t *testing.T) {
 	var delivered []instruction.CommandType
 	server.sendOverride = func(_ string, frame protocol.Frame) error {
 		if frame.Type != "command" {
-			t.Fatalf("unexpected frame=%#v", frame)
+			t.Errorf("unexpected frame=%#v", frame)
 		}
 		var message protocol.Command
 		if err := protocol.Decode(frame.Payload, &message); err != nil {
-			t.Fatal(err)
+			return err
 		}
 		delivered = append(delivered, message.Command.Type())
 		return nil
@@ -564,6 +569,7 @@ func TestBroadcastReloadUsesContentCapability(t *testing.T) {
 	reload.Header.Set("Authorization", "Bearer "+token)
 	reloadResponse := httptest.NewRecorder()
 	handler.ServeHTTP(reloadResponse, reload)
+	server.dispatch.workers.Wait()
 	if reloadResponse.Code != http.StatusAccepted {
 		t.Fatalf("reload status=%d body=%s", reloadResponse.Code, reloadResponse.Body.String())
 	}
@@ -575,7 +581,7 @@ func TestBroadcastReloadUsesContentCapability(t *testing.T) {
 	restart.Header.Set("Authorization", "Bearer "+token)
 	restartResponse := httptest.NewRecorder()
 	handler.ServeHTTP(restartResponse, restart)
-	if restartResponse.Code != http.StatusForbidden {
+	if restartResponse.Code != http.StatusNotFound {
 		t.Fatalf("restart status=%d body=%s", restartResponse.Code, restartResponse.Body.String())
 	}
 }
@@ -586,10 +592,10 @@ func TestBannerRouteDispatchesTypedTransientCommand(t *testing.T) {
 	var delivered protocol.Command
 	server.sendOverride = func(agentID string, frame protocol.Frame) error {
 		if agentID != "display-01" || frame.Type != "command" {
-			t.Fatalf("delivery agent=%q frame=%#v", agentID, frame)
+			t.Errorf("delivery agent=%q frame=%#v", agentID, frame)
 		}
 		if err := protocol.Decode(frame.Payload, &delivered); err != nil {
-			t.Fatal(err)
+			return err
 		}
 		return nil
 	}
@@ -600,6 +606,7 @@ func TestBannerRouteDispatchesTypedTransientCommand(t *testing.T) {
 	request.Header.Set("Content-Type", "application/json")
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
+	server.dispatch.workers.Wait()
 	if response.Code != http.StatusAccepted {
 		t.Fatalf("banner status=%d body=%s", response.Code, response.Body.String())
 	}
@@ -614,6 +621,7 @@ func TestBannerRouteDispatchesTypedTransientCommand(t *testing.T) {
 	request.Header.Set("Content-Type", "application/json")
 	response = httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
+	server.dispatch.workers.Wait()
 	if response.Code != http.StatusBadRequest {
 		t.Fatalf("invalid banner status=%d body=%s", response.Code, response.Body.String())
 	}
@@ -626,10 +634,10 @@ func TestPlaylistReloadRouteDispatchesTypedOnlineCommand(t *testing.T) {
 	var delivered protocol.Command
 	server.sendOverride = func(agentID string, frame protocol.Frame) error {
 		if agentID != "display-01" || frame.Type != "command" {
-			t.Fatalf("delivery agent=%q frame=%#v", agentID, frame)
+			t.Errorf("delivery agent=%q frame=%#v", agentID, frame)
 		}
 		if err := protocol.Decode(frame.Payload, &delivered); err != nil {
-			t.Fatal(err)
+			return err
 		}
 		return nil
 	}
@@ -638,6 +646,7 @@ func TestPlaylistReloadRouteDispatchesTypedOnlineCommand(t *testing.T) {
 	request.Header.Set("Authorization", "Bearer "+token)
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
+	server.dispatch.workers.Wait()
 	if response.Code != http.StatusAccepted {
 		t.Fatalf("reload status=%d body=%s", response.Code, response.Body.String())
 	}
@@ -650,6 +659,7 @@ func TestPlaylistReloadRouteDispatchesTypedOnlineCommand(t *testing.T) {
 	request.Header.Set("Authorization", "Bearer "+token)
 	response = httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
+	server.dispatch.workers.Wait()
 	if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), `"code":"agent_offline"`) {
 		t.Fatalf("offline reload status=%d body=%s", response.Code, response.Body.String())
 	}
@@ -662,7 +672,7 @@ func TestPlaylistSyncMarksTimingOnlyApplication(t *testing.T) {
 	var delivered protocol.DesiredState
 	server.sendOverride = func(_ string, frame protocol.Frame) error {
 		if frame.Type != "desired_state" {
-			t.Fatalf("frame type=%q", frame.Type)
+			t.Errorf("frame type=%q", frame.Type)
 		}
 		return protocol.Decode(frame.Payload, &delivered)
 	}
@@ -673,6 +683,7 @@ func TestPlaylistSyncMarksTimingOnlyApplication(t *testing.T) {
 	request.Header.Set("Content-Type", "application/json")
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
+	server.dispatch.workers.Wait()
 	if response.Code != http.StatusAccepted {
 		t.Fatalf("playlist status=%d body=%s", response.Code, response.Body.String())
 	}
@@ -683,6 +694,7 @@ func TestPlaylistSyncMarksTimingOnlyApplication(t *testing.T) {
 	request.Header.Set("Content-Type", "application/json")
 	response = httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
+	server.dispatch.workers.Wait()
 	if response.Code != http.StatusAccepted {
 		t.Fatalf("sync status=%d body=%s", response.Code, response.Body.String())
 	}
@@ -758,6 +770,7 @@ func TestPlaylistIntervalRules(t *testing.T) {
 		response := httptest.NewRecorder()
 		before := sent
 		handler.ServeHTTP(response, request)
+		server.dispatch.workers.Wait()
 		if response.Code != test.status {
 			t.Fatalf("%s urls=%s interval=%d status=%d body=%s", test.route, test.urls, test.interval, response.Code, response.Body.String())
 		}
@@ -795,8 +808,8 @@ func TestAgentRoutesReportMissingAgentsAndUnavailableStorage(t *testing.T) {
 		{http.MethodPost, "serial", `{"command":"info"}`},
 		{http.MethodPost, "banner", `{"message":"Notice","severity":"info","duration_seconds":5}`},
 		{http.MethodPost, "border", `{"severity":"warning","duration_seconds":30}`},
-		{http.MethodGet, "schedules", ""},
-		{http.MethodDelete, "schedules", ""},
+		{http.MethodGet, "schedule", ""},
+		{http.MethodDelete, "schedule", ""},
 	}
 	send := func(method, path, body string) int {
 		request := httptest.NewRequest(method, path, strings.NewReader(body))
@@ -927,7 +940,7 @@ func testServerWithAgents(t *testing.T, cfg Config, agents ...string) *Server {
 	if err := database.CreateTenant(t.Context(), testTenant, "Test", "", time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = server.store.Close() })
+	t.Cleanup(func() { server.dispatch.workers.Wait(); _ = server.store.Close() })
 	for _, id := range agents {
 		fingerprint := fmt.Sprintf("%x", sha256.Sum256([]byte(id)))
 		if err := enrollTestKey(t.Context(), server.store, id, fingerprint, false, time.Now()); err != nil {
@@ -948,7 +961,7 @@ func testAPI(t *testing.T, server *Server) (http.Handler, string) {
 	t.Helper()
 	account, token, err := server.createServiceAccount(context.Background(), serviceAccountInput{Name: "test administrator", GlobalRoles: globalRoles(true)}, false)
 	if err == nil {
-		err = server.store.ReplaceMembership(t.Context(), testTenant, account.ID, []string{"tenant_admin", "viewer", "content_manager", "alert_operator", "system_operator", "cec_manager", "schedule_manager"}, store.MembershipAccess{Admin: true, Operators: true})
+		err = server.store.ReplaceMembership(t.Context(), testTenant, account.ID, []string{"tenant_admin", "viewer", "support", "content_manager", "alert_operator", "system_operator", "cec_manager", "schedule_manager"}, store.MembershipAccess{Admin: true, Operators: true})
 	}
 	if err != nil {
 		t.Fatal(err)

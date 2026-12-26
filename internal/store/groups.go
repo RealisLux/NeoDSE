@@ -7,9 +7,10 @@ package store
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
-	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -202,22 +203,31 @@ func applySchedules(ctx context.Context, tx *sql.Tx, tenant string, agents []str
 
 const scopeWhere = " WHERE tenant_id=? AND (?='' OR id=?)"
 
-func (s *Store) SetScopeSchedule(ctx context.Context, tenant string, q Scope, job *Schedule) error {
+// SetSchedule replaces or clears a display schedule or a whole scope with its defaults.
+func (s *Store) SetSchedule(ctx context.Context, tenant string, q Scope, agent string, job *Schedule, version string) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	ids, err := q.targets(ctx, tx, tenant)
-	if err != nil {
-		return err
+	if version != "" {
+		if err = checkVersion(ctx, tx, tenant, q, agent, version, true); err != nil {
+			return err
+		}
 	}
-	raw, err := json.Marshal(job)
-	if err != nil {
-		return err
-	}
-	if _, err = tx.ExecContext(ctx, "UPDATE display_groups SET schedule=?"+scopeWhere, string(raw), tenant, q.GroupID, q.GroupID); err != nil {
-		return err
+	ids := []string{agent}
+	if agent == "" {
+		ids, err = q.targets(ctx, tx, tenant)
+		if err != nil {
+			return err
+		}
+		raw, err := json.Marshal(job)
+		if err != nil {
+			return err
+		}
+		if _, err = tx.ExecContext(ctx, "UPDATE display_groups SET schedule=?"+scopeWhere, string(raw), tenant, q.GroupID, q.GroupID); err != nil {
+			return err
+		}
 	}
 	if err = applySchedules(ctx, tx, tenant, ids, job); err != nil {
 		return err
@@ -236,6 +246,11 @@ func (s *Store) PublishScope(ctx context.Context, tenant, event string, q Scope,
 	ids, err := q.targets(ctx, tx, tenant)
 	if err != nil {
 		return nil, err
+	}
+	if change.Version != "" {
+		if err = checkVersion(ctx, tx, tenant, q, "", change.Version, false); err != nil {
+			return nil, err
+		}
 	}
 	if change.Content != nil {
 		raw, e := json.Marshal(change.Content)
@@ -274,7 +289,7 @@ func (s *Store) PublishScope(ctx context.Context, tenant, event string, q Scope,
 	return records, tx.Commit()
 }
 
-func (s *Store) ScopeCommand(ctx context.Context, tenant, event string, q Scope, command instruction.Command, now time.Time) ([]PendingCommand, error) {
+func (s *Store) ScopeCommand(ctx context.Context, tenant, event string, q Scope, command instruction.Command, now time.Time, online func(string) bool) ([]PendingCommand, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
@@ -287,7 +302,7 @@ func (s *Store) ScopeCommand(ctx context.Context, tenant, event string, q Scope,
 	if len(ids) == 0 {
 		return nil, ErrInvalidState
 	}
-	records, err := queueCommands(ctx, tx, tenant, event, "http-api", ids, command, now, now.Add(5*time.Minute))
+	records, err := queueCommands(ctx, tx, tenant, event, "http-api", ids, command, now, now.Add(5*time.Minute), online)
 	if err != nil {
 		return nil, err
 	}
@@ -296,10 +311,14 @@ func (s *Store) ScopeCommand(ctx context.Context, tenant, event string, q Scope,
 
 // ScopeState exposes only one editable template and whether recipients differ.
 type ScopeState struct {
-	Content       *instruction.ContentState `json:"content"`
-	Schedule      *Schedule                 `json:"schedule"`
-	MixedContent  bool                      `json:"mixed_content"`
-	MixedSchedule bool                      `json:"mixed_schedule"`
+	ContentVersion  string                    `json:"content_version,omitempty"`
+	ScheduleVersion string                    `json:"schedule_version,omitempty"`
+	Displays        int                       `json:"displays"`
+	Defaults        int                       `json:"defaults"`
+	Content         *instruction.ContentState `json:"content"`
+	Schedule        *Schedule                 `json:"schedule"`
+	MixedContent    bool                      `json:"mixed_content"`
+	MixedSchedule   bool                      `json:"mixed_schedule"`
 }
 
 func (s *Store) ScopeState(ctx context.Context, tenant string, q Scope) (ScopeState, error) {
@@ -309,11 +328,48 @@ func (s *Store) ScopeState(ctx context.Context, tenant string, q Scope) (ScopeSt
 		return out, err
 	}
 	defer tx.Rollback()
-	ids, err := q.targets(ctx, tx, tenant)
+	out, err = readScope(ctx, tx, tenant, q)
 	if err != nil {
 		return out, err
 	}
-	rows, err := tx.QueryContext(ctx, "SELECT content,schedule FROM display_groups"+scopeWhere+" ORDER BY id", tenant, q.GroupID, q.GroupID)
+	return out, tx.Commit()
+}
+
+// checkVersion runs inside the writer's transaction. API clients may explicitly
+// publish without a prior read. The dashboard always supplies its reviewed version.
+func checkVersion(ctx context.Context, tx *sql.Tx, tenant string, q Scope, agent, want string, schedule bool) error {
+	var actual string
+	if agent == "" {
+		state, err := readScope(ctx, tx, tenant, q)
+		if err != nil {
+			return err
+		}
+		actual = state.ContentVersion
+		if schedule {
+			actual = state.ScheduleVersion
+		}
+	} else {
+		query := `SELECT generation||'-'||revision FROM desired_states JOIN agent_credentials USING(agent_id) WHERE tenant_id=? AND agent_id=?`
+		if schedule {
+			query = `SELECT coalesce(version,'none') FROM agent_credentials LEFT JOIN schedules USING(tenant_id,agent_id) WHERE tenant_id=? AND agent_id=?`
+		}
+		if err := tx.QueryRowContext(ctx, query, tenant, agent).Scan(&actual); err != nil {
+			return mapSQLError(err)
+		}
+	}
+	if actual != want {
+		return ErrConflict
+	}
+	return nil
+}
+
+// Fetch defaults and members in two ordered statements. The version includes
+// members even when the rendered template is mixed or the group is empty.
+func readScope(ctx context.Context, tx *sql.Tx, tenant string, q Scope) (ScopeState, error) {
+	var out ScopeState
+	contentHash, scheduleHash := sha256.New(), sha256.New()
+	ce, se := json.NewEncoder(contentHash), json.NewEncoder(scheduleHash)
+	rows, err := tx.QueryContext(ctx, "SELECT id,revision,content,schedule FROM display_groups"+scopeWhere+" ORDER BY id", tenant, q.GroupID, q.GroupID)
 	if err != nil {
 		return out, err
 	}
@@ -324,6 +380,9 @@ func (s *Store) ScopeState(ctx context.Context, tenant string, q Scope) (ScopeSt
 			// Stored pages omit overrides when every page inherits the interval.
 			if !slices.ContainsFunc(c.Durations, func(v int) bool { return v != 0 }) {
 				c.Durations = nil
+			}
+			if c.Validate() != nil {
+				return ErrInvalidState
 			}
 			raw, e := json.Marshal(c)
 			if e != nil {
@@ -354,9 +413,17 @@ func (s *Store) ScopeState(ctx context.Context, tenant string, q Scope) (ScopeSt
 	}
 	for rows.Next() {
 		var c, j sql.NullString
-		if err = rows.Scan(&c, &j); err != nil {
+		var id string
+		var rev int64
+		if err = rows.Scan(&id, &rev, &c, &j); err != nil {
 			return out, err
 		}
+		if q.GroupID != "" && rev != q.Revision {
+			return out, ErrConflict
+		}
+		out.Defaults++
+		_ = ce.Encode([]any{id, rev, c})
+		_ = se.Encode([]any{id, rev, j})
 		var content *instruction.ContentState
 		var job *Schedule
 		if c.Valid {
@@ -376,36 +443,63 @@ func (s *Store) ScopeState(ctx context.Context, tenant string, q Scope) (ScopeSt
 	if err = rows.Err(); err != nil {
 		return out, err
 	}
+	if q.GroupID != "" && out.Defaults == 0 {
+		return out, ErrNotFound
+	}
 	// Only a published group default can be presented as a template when
 	// members differ. Never pick an arbitrary member to overwrite the rest.
 	defaultContent := q.GroupID != "" && firstContent != ""
 	defaultSchedule := q.GroupID != "" && firstSchedule != ""
-	for _, id := range ids {
-		record, e := loadDesired(ctx, tx, tenant, id)
-		if e != nil {
-			return out, e
+	members, err := tx.QueryContext(ctx, `
+ SELECT c.agent_id,d.generation,d.revision,d.content_mode,d.interval_seconds,d.start_at,
+   (SELECT json_group_array(url ORDER BY position) FROM desired_playlist_items WHERE agent_id=c.agent_id),
+   (SELECT json_group_array(duration_seconds ORDER BY position) FROM desired_playlist_items WHERE agent_id=c.agent_id),
+   (SELECT json_group_array(url ORDER BY position) FROM desired_proxy_items WHERE agent_id=c.agent_id),
+   s.version,s.days,coalesce(s.power_on,''),coalesce(s.power_off,''),coalesce(s.enabled,0),coalesce(s.reminder_enabled,0)
+ FROM agent_credentials c JOIN desired_states d USING(agent_id)
+ LEFT JOIN schedules s USING(tenant_id,agent_id)
+ LEFT JOIN group_members m USING(tenant_id,agent_id)
+ WHERE c.tenant_id=? AND (?='' OR m.group_id=?) ORDER BY c.agent_id`, tenant, q.GroupID, q.GroupID)
+	if err != nil {
+		return out, err
+	}
+	defer members.Close()
+	for members.Next() {
+		var c instruction.ContentState
+		var j Schedule
+		var id, gen, urls, durations, origins string
+		var rev int64
+		var version, days sql.NullString
+		if err = members.Scan(&id, &gen, &rev, &c.Mode, &c.Interval, &c.StartAt, &urls, &durations, &origins, &version, &days, &j.PowerOn, &j.PowerOff, &j.Enabled, &j.ReminderEnabled); err != nil {
+			return out, err
 		}
-		var job Schedule
-		var days string
-		e = tx.QueryRowContext(ctx, "SELECT days,power_on,power_off,enabled,reminder_enabled FROM schedules WHERE tenant_id=? AND agent_id=?", tenant, id).Scan(&days, &job.PowerOn, &job.PowerOff, &job.Enabled, &job.ReminderEnabled)
-		var current *Schedule
-		if e == nil {
-			if err = json.Unmarshal([]byte(days), &job.Days); err != nil {
+		out.Displays++
+		_ = ce.Encode([]any{id, gen, rev})
+		_ = se.Encode([]any{id, gen, version})
+		if json.Unmarshal([]byte(urls), &c.URLs) != nil || json.Unmarshal([]byte(durations), &c.Durations) != nil || json.Unmarshal([]byte(origins), &c.ProxyAllow) != nil {
+			return out, ErrInvalidState
+		}
+		var job *Schedule
+		if days.Valid {
+			if err = json.Unmarshal([]byte(days.String), &j.Days); err != nil {
 				return out, err
 			}
-			current = &job
-		} else if !errors.Is(e, sql.ErrNoRows) {
-			return out, e
+			job = &j
 		}
-		if err = compare(&record.State.Content, current, true); err != nil {
+		if err = compare(&c, job, true); err != nil {
 			return out, err
 		}
 	}
+	if err = members.Err(); err != nil {
+		return out, err
+	}
+	out.ContentVersion = fmt.Sprintf("%x", contentHash.Sum(nil))
+	out.ScheduleVersion = fmt.Sprintf("%x", scheduleHash.Sum(nil))
 	if out.MixedContent && !defaultContent {
 		out.Content = nil
 	}
 	if out.MixedSchedule && !defaultSchedule {
 		out.Schedule = nil
 	}
-	return out, tx.Commit()
+	return out, nil
 }

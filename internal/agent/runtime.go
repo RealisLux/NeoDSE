@@ -27,7 +27,9 @@ import (
 // agentConnection owns one authenticated controller transport connection.
 type agentConnection struct {
 	ws      *websocket.Conn
-	writeMu sync.Mutex
+	control chan func() error
+	preview chan func() error
+	done    chan struct{}
 }
 
 // Config is the strict display-agent configuration contract.
@@ -73,6 +75,7 @@ type Agent struct {
 	stateMu                sync.RWMutex
 	cecPower               string
 	cecOutput              string
+	cecProbeDue            atomic.Bool
 	cecCheckedAt           time.Time
 	sessionMu              sync.Mutex
 	sessionID              string
@@ -82,15 +85,16 @@ type Agent struct {
 	transportConnected     atomic.Bool
 	transportConnectedOnce atomic.Bool
 	sessionProgress        atomic.Uint64
-	connectionMu           sync.RWMutex
-	connection             *agentConnection
+	connection             atomic.Pointer[agentConnection]
 	proxyRelayURL          string
 	proxyRelayLogMu        sync.Mutex
 	proxyRelayLastLog      time.Time
 	proxyRelaySuppressed   uint64
-	proxyRelayStateMu      sync.Mutex
-	proxyRelayFailed       bool
-	proxyRelayStatus       chan bool
+	statusMu               sync.Mutex
+	statusSocket           os.FileInfo
+	statusAck              uiStatusRequest
+	proxyRelayFailed       atomic.Bool
+	proxyRelayStatus       chan struct{}
 	displayWorkers         sync.WaitGroup
 	diagnostics            *diagnosticStream
 	displayMu              sync.Mutex

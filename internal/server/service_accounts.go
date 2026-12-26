@@ -32,7 +32,10 @@ type serviceAccount struct {
 	LastUsedAt  *string `json:"last_used_at,omitempty"`
 }
 
+const defaultTokenLifetime = 90 * 24 * time.Hour
+
 type serviceAccountInput struct {
+	NoExpiry    bool       `json:"no_expiry,omitempty"`
 	Local       bool       `json:"local,omitempty"`
 	Name        string     `json:"name"`
 	Description string     `json:"description"`
@@ -53,11 +56,14 @@ func (input serviceAccountInput) controllerAdmin() bool {
 }
 
 // validateServiceAccountInput validates global identity attributes.
-func validateServiceAccountInput(input serviceAccountInput) error {
+func validateServiceAccountInput(input serviceAccountInput, now time.Time) error {
+	if input.NoExpiry && (input.ExpiresAt != nil || input.Local) {
+		return errInvalidAccount
+	}
 	name := strings.TrimSpace(input.Name)
 	description := strings.TrimSpace(input.Description)
 	if (len(input.GlobalRoles) > 0 && !input.controllerAdmin()) || name == "" || len(name) > 128 || strings.ContainsAny(name, "\x00\r\n") || len(description) > 1024 || !utf8.ValidString(name) || !utf8.ValidString(description) ||
-		(input.ExpiresAt != nil && !input.ExpiresAt.After(time.Now().UTC())) {
+		(input.ExpiresAt != nil && !input.ExpiresAt.After(now)) {
 		return errInvalidAccount
 	}
 	return nil
@@ -67,10 +73,15 @@ func validateServiceAccountInput(input serviceAccountInput) error {
 func (s *Server) createServiceAccount(ctx context.Context, input serviceAccountInput, requireEmpty bool) (serviceAccount, string, error) {
 	input.Name = strings.TrimSpace(input.Name)
 	input.Description = strings.TrimSpace(input.Description)
-	if err := validateServiceAccountInput(input); err != nil {
+	now := s.now().UTC()
+	if !input.Local && input.ExpiresAt == nil && !input.NoExpiry {
+		expiry := now.Add(defaultTokenLifetime)
+		input.ExpiresAt = &expiry
+	}
+	if err := validateServiceAccountInput(input, now); err != nil {
 		return serviceAccount{}, "", err
 	}
-	account, token, err := s.store.CreateAccount(ctx, storeAccountInput(input), requireEmpty, time.Now().UTC())
+	account, token, err := s.store.CreateAccount(ctx, storeAccountInput(input), requireEmpty, now)
 	if requireEmpty && errors.Is(err, store.ErrConflict) {
 		return serviceAccount{}, "", errBootstrapExists
 	}
@@ -92,7 +103,7 @@ func (s *Server) resetLocalRoute(w http.ResponseWriter, r *http.Request) {
 
 // rotateAccountRoute rotates token material without changing tenant access.
 func (s *Server) rotateAccountRoute(w http.ResponseWriter, r *http.Request) {
-	token, err := s.store.RotateAccountToken(r.Context(), r.PathValue("accountId"), time.Now().UTC())
+	token, err := s.store.RotateAccountToken(r.Context(), r.PathValue("accountId"), s.now().UTC())
 	if err != nil {
 		writeAccountError(w, err, "rotate")
 		return
@@ -129,6 +140,7 @@ func (s *Server) createAccountRoute(w http.ResponseWriter, r *http.Request) {
 		writeAccountError(w, err, "create")
 		return
 	}
+	auditFields(w, "account_id", account.ID, "local", account.Local, "no_expiry", input.NoExpiry, "controller_admin", input.controllerAdmin())
 	if account.Local {
 		writeJSON(w, http.StatusCreated, map[string]any{"service_account": account, "temporary_password": token})
 		return
@@ -155,23 +167,37 @@ func (s *Server) replaceAccountRoute(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	principal, _ := principalFor(r)
-	// An expiry removes access later just as surely as disabling does now.
-	// Another administrator may set one; recover-admin restores lost access.
-	if principal.ServiceAccountID == id && (input.Disabled || input.ExpiresAt != nil || !input.controllerAdmin()) {
-		writeAPIError(w, http.StatusConflict, "cannot remove access from the active administrator")
-		return
-	}
 	input.Name = strings.TrimSpace(input.Name)
 	input.Description = strings.TrimSpace(input.Description)
-	if err := validateServiceAccountInput(input); err != nil {
-		writeAccountError(w, err, "update")
-		return
-	}
-	account, err := s.store.ReplaceAccount(r.Context(), id, storeAccountInput(input), time.Now().UTC())
+	current, err := s.store.Account(r.Context(), id)
 	if err != nil {
 		writeAccountError(w, err, "update")
 		return
 	}
+	// A controller administrator cannot change the lifetime of its own
+	// authority. A different administrator can edit it, including on tokens.
+	if principal.ServiceAccountID == id && (input.Disabled || !input.controllerAdmin() ||
+		(input.ExpiresAt == nil) != (current.ExpiresAt == nil) ||
+		input.ExpiresAt != nil && !input.ExpiresAt.Equal(*current.ExpiresAt)) {
+		writeAPIError(w, http.StatusConflict, "cannot change active administrator access")
+		return
+	}
+	input.Local = current.Local
+	if !input.Local && input.ExpiresAt == nil && !input.NoExpiry {
+		writeAPIError(w, 400, "set expires_at or explicitly choose no_expiry")
+		return
+	}
+	now := s.now().UTC()
+	if err := validateServiceAccountInput(input, now); err != nil {
+		writeAccountError(w, err, "update")
+		return
+	}
+	account, err := s.store.ReplaceAccount(r.Context(), id, storeAccountInput(input), now)
+	if err != nil {
+		writeAccountError(w, err, "update")
+		return
+	}
+	auditFields(w, "no_expiry", input.NoExpiry, "controller_admin", input.controllerAdmin(), "disabled", input.Disabled)
 	writeJSON(w, http.StatusOK, serverAccount(account))
 }
 

@@ -1,4 +1,4 @@
-// File purpose: Labels dashboard operations, checks their roles and reports durable controller outcomes.
+// File purpose: Labels dashboard operations, checks their capabilities and reports durable controller outcomes.
 // Copyright (c) 2026 RealisLux
 // SPDX-License-Identifier: MIT
 // Project: https://github.com/RealisLux/NeoDSE
@@ -19,6 +19,64 @@ export const terminalOutcome = (outcome) =>
     "unsupported",
     "rejected",
   ].includes(outcome.status);
+
+const durableContent = (path) => path === "playlist" || path === "playlist/sync";
+
+function outcomeLabel(status, path) {
+  if (status === "accepted") {
+    if (durableContent(path)) return "Applied";
+    return ["reboot", "shutdown"].includes(path) ? "Accepted · verify host" : "Accepted";
+  }
+  if (status === "queued" && durableContent(path)) return "Pending connection";
+  return ({
+    completed: "Completed", failed: "Failed", expired: "Expired", rejected: "Rejected",
+    unsupported: "Unsupported", uncertain: "Uncertain", received: "Received",
+  })[status] || "Pending";
+}
+
+export function summarizeEvent(event, path, labels) {
+  const outcomes = eventOutcomes(event);
+  const counts = new Map();
+  const lines = outcomes.map((row) => {
+    const status = outcomeLabel(row.status, path);
+    counts.set(status, (counts.get(status) || 0) + 1);
+    return (labels.get(row.agent_id) || row.agent_id) + ": " + status +
+      (row.reason ? " — " + row.reason : "");
+  });
+  if (counts.size > 1)
+    lines.unshift([...counts].map(([label, count]) => count + " " + label).join(" · "));
+  const status = counts.size > 1 ? "Mixed" : counts.keys().next().value || "Pending";
+  return { status, lines, done: outcomes.length > 0 && outcomes.every(terminalOutcome) };
+}
+
+// Poll briefly at high frequency, then back off. A lost response never implies
+// that a committed command failed or that it is safe to submit again.
+export async function trackEvent(api, entry, submission, id) {
+  const { update, signal } = entry;
+  const url = submission.base + "/events/" + encodeURIComponent(id);
+  const reference = "Event " + id;
+  let last = durableContent(submission.path) ? "Saved" : "Pending";
+  let details = [reference];
+  update(last, details);
+  try {
+    for (let attempt = 0; attempt < 38; attempt++) {
+      await api.delay(attempt < 30 ? 2000 : 30000, signal);
+      const timeout = AbortSignal.timeout(15000);
+      const response = await api.request(url, { signal: AbortSignal.any([signal, timeout]) });
+      const event = await response.json();
+      if (!eventOutcomes(event).length) continue;
+      const { status, lines, done } = summarizeEvent(event, submission.path, submission.labels);
+      last = status;
+      details = [reference, ...lines];
+      update(status, details, event.updated_at);
+      if (done) return;
+    }
+    update("Tracking unavailable", ["Polling limit reached. Last result: " + last, ...details]);
+  } catch (error) {
+    if (!signal.aborted && !submission.tenant.aborted)
+      update("Tracking unavailable", ["Last result: " + last, ...details, error.message]);
+  }
+}
 
 // operationLabel maps an API operation to its user-facing activity description.
 export const operationLabel = (path, method = "POST") =>
@@ -43,13 +101,13 @@ export const operationLabel = (path, method = "POST") =>
     shutdown: "Shut down agent",
   })[path];
 
-// canOperate checks whether the active roles authorize a dashboard operation.
-export function canOperate(roles, path) {
+// canOperate checks whether the active capabilities authorize a dashboard operation.
+export function canOperate(capabilities, path) {
   if (/^(restart|reboot|shutdown)$/.test(path))
-    return roles.has("system_operator");
-  if (/^display\//.test(path)) return roles.has("cec_manager");
-  if (/^(sound\/|serial$|banner$|border$)/.test(path)) return roles.has("alert_operator");
-  return /^(playlist|playlist\/reload|playlist\/sync)$/.test(path) && roles.has("content_manager");
+    return capabilities.has("system");
+  if (/^display\//.test(path)) return capabilities.has("cec");
+  if (/^(sound\/|serial$|banner$|border$)/.test(path)) return capabilities.has("alert");
+  return /^(playlist|playlist\/reload|playlist\/sync)$/.test(path) && capabilities.has("content");
 }
 
 // Keep activity scoped to one tenant session. Targets can change while deliveries settle.
@@ -57,7 +115,7 @@ export function createActivity() {
   const get = (name) => document.getElementById("activity" + (name ? "-" + name : ""));
   const list = get(), operation = get("operation"), status = get("status");
   const entries = [];
-  for (const label of ["Saved", "Pending", "Pending connection", "Uncertain", "Applied", "Completed", "Failed", "Expired"])
+  for (const label of ["Saved", "Pending", "Pending connection", "Uncertain", "Received", "Accepted", "Accepted · verify host", "Applied", "Completed", "Failed", "Rejected", "Unsupported", "Expired", "Mixed", "Tracking unavailable"])
     status.add(new Option(label, label));
 
   function render() {

@@ -110,7 +110,7 @@ func TestControllerTrustAndIdentity(t *testing.T) {
 	if err = os.WriteFile(cfg.TLSCert, certPEM, 0644); err != nil {
 		t.Fatal(err)
 	}
-	client, err := Client(cfg)
+	client, _, err := Client(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -138,7 +138,7 @@ func TestControllerTrustAndIdentity(t *testing.T) {
 	if err = os.Chmod(cfg.CAFile, 0664); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = Client(cfg); err == nil {
+	if _, _, err = Client(cfg); err == nil {
 		t.Fatal("writable CA file accepted")
 	}
 }
@@ -208,7 +208,7 @@ func TestInvalidTrustAndIdentity(t *testing.T) {
 		}
 	}
 	for _, path := range []string{invalid, directory} {
-		if _, err := Client(config.AgentSettings{TLSCert: invalid, TLSKey: path}); err == nil {
+		if _, _, err := Client(config.AgentSettings{TLSCert: invalid, TLSKey: path}); err == nil {
 			t.Error("accepted invalid private identity")
 		}
 	}

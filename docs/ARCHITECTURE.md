@@ -23,8 +23,11 @@ functional roles of other accounts. Membership writes compare the current and
 requested roles within one transaction, including when removing a membership.
 A role outside the caller’s authority must remain unchanged.
 
-Administration and operation are independent. Operational reads require a
-functional role. Live preview and diagnostics recheck access during streaming.
+Administration and operation are independent. Functional roles share display
+selection, status and outcomes. The controller checks separate permissions
+for playlists, schedules, live preview and diagnostics. The dashboard uses
+the same [capabilities](OPERATIONS.md#accounts-and-roles) to show controls.
+Live preview and diagnostics recheck access during streaming.
 Promotion and demotion preserve all explicit tenant grants. An inaccessible tenant or a resource in a different tenant
 returns HTTP 404. Missing capabilities within an accessible tenant return 403.
 
@@ -39,6 +42,8 @@ Solid arrows show who opens a connection or sends a request; replies can travel
 in the other direction. Dashed arrows trace live-view images over those connections.
 The diagram shows the default ports. The management API binds to loopback unless
 configured for a [restricted management LAN](CONFIGURATION.md#lan-api-access).
+Management uses IPv4. The agent listener binds one family according to
+`server.agent_listen`. Its default `0.0.0.0:8443` accepts IPv4 only.
 
 ```mermaid
 flowchart LR
@@ -97,6 +102,10 @@ input.
 
 SQLite stores public-key fingerprints, local password hashes, digests for temporary passwords, pairing codes and API tokens, desired content, schedules, receipts and proxy policy. Database encryption is opt-in at bootstrap. Encrypted databases require a local root unlock after startup. Device private keys stay on displays.
 
+Bootstrap creates an empty database and installs the [schema](../internal/store/schema.sql)
+in one transaction. On startup the controller checks the database format before
+using it. An incompatible file stops startup. There is no conversion step.
+
 Agents manage sessions, hardware and the UI relay. The renderer keeps temporary
 GTK/WebKit state under private `/run/neodse-ui`. Weston and the renderer share
 the PAM-managed `/run/user/<uid>` runtime directory and user bus; `/run/neodse`
@@ -141,6 +150,13 @@ Broadcast writes every current display and existing group in one transaction.
 Single-display edits leave group defaults intact. Leaving a group retains
 the last applied configuration.
 
+The dashboard submits the version it read with each playlist or schedule
+edit. The controller compares it inside the write transaction, including
+the affected displays and defaults for a group or broadcast. A stale edit
+returns HTTP 409. [Automation clients](OPERATIONS.md#content-and-schedules)
+can omit `X-NeoDSE-Version` for an unconditional replacement. Group operations
+still require the current membership revision.
+
 Every second, the renderer checks playback against wall-clock time. It takes
 elapsed seconds modulo the sum of page durations and selects the first page
 whose cumulative end time exceeds that offset. A clock
@@ -148,9 +164,16 @@ correction selects the current playlist position, or restores the waiting screen
 if the start time is now in the future, without unloading documents. Keep
 controller and display clocks [synchronized](DEPLOYMENT.md#time-synchronization).
 
-Banners, CEC, audio, serial and host actions are transient. The controller claims a
-`queued` delivery as `uncertain` before sending it; ambiguous attempts are not
-retried automatically. See [operations](OPERATIONS.md#monitoring) for delivery outcomes.
+HTTP commands reserve [queue capacity](../internal/server/queue.go) before
+committing. A full queue returns HTTP 503. Up to eight workers send in parallel,
+with one active send per display. The HTTP response confirms the commit.
+
+Banners, CEC, audio, serial and host actions are transient. The controller
+records the target, operation, expiry and outcome. The payload stays in memory.
+It claims a `queued` delivery as `uncertain` before sending on the original
+session. Startup rejects unclaimed transient deliveries in one update.
+Reconnection never retries ambiguous attempts. See
+[operations](OPERATIONS.md#monitoring) for delivery outcomes.
 
 Receipt history retains the first diagnostic for each lifecycle status, at most
 six receipts per event target. Repeated authenticated receipts advance the
@@ -189,8 +212,10 @@ serial commands. See [configuration](CONFIGURATION.md#sound-and-peripherals).
 ## Enrollment
 
 On service startup, `prepare-identity` runs locally as root under the provisioning
-lock. It creates the managed P-256 key and client certificate if needed. The
-agent runs as `neodse-agent` and opens a short-lived `/v2/enroll` WebSocket.
+lock. It creates the managed P-256 key and client certificate if needed.
+Within 30 days of expiry, a service restart renews the managed certificate
+with the same device key. Operators renew externally supplied certificates.
+The agent runs as `neodse-agent` and opens a short-lived `/v2/enroll` WebSocket.
 The controller verifies key possession during TLS and returns the approved
 identity or an eight-character code bound to the public key when pairing is open.
 The control connection, relay and hardware workers start only after approval.
@@ -282,12 +307,16 @@ repeats redaction before sending newline-delimited JSON to the browser.
 
 ## Live display
 
-The browser opens a session-authenticated
+When a viewer requests a preview, the browser opens a session-authenticated
 `GET /api/v1/tenants/{tenantId}/agents/{agentId}/display/stream`. Each frame is a four-byte unsigned
 big-endian length followed by up to 2 MiB of JPEG data; HTTP chunks need not align
 with frames. Request bodies are rejected, cancellation releases capture, and each
 agent allows one dashboard viewer. A viewer that reads slowly receives the newest
 frame; older undelivered frames are dropped instead of closing the stream.
+
+The agent uses one ordered writer for control messages and live frames.
+It retains one replaceable preview frame and prioritizes pending control
+messages. A three-second write deadline bounds a frame already in progress.
 
 Before forwarding an authenticated frame, the controller checks its JPEG header.
 The decoded area must stay within 16,777,216 pixels, matching the agent's
@@ -400,7 +429,7 @@ The route map shows capabilities, authorization and asynchronous results;
 
 The tables cover every tracked top-level directory, root file, Go command and
 internal package. Tests sit beside the code; renderer tests are in `ui/tests/`.
-For individual files, including nested assets and vendored files, run
+For individual files, including nested assets, run
 `git ls-files`. Generated `build/` and `dist/` outputs are ignored.
 
 | Directory | Responsibility |
@@ -426,14 +455,14 @@ For individual files, including nested assets and vendored files, run
 | `internal/server`, `internal/proxy`, `internal/agent` | Controller, content proxy and display services |
 | `internal/config`, `internal/identity`, `internal/instruction` | Configuration, agent identity and command validation |
 | `internal/protocol`, `internal/keyderivation`, `internal/replay` | Authenticated sessions, key separation and replay protection |
-| `internal/store` | SQLite storage, database encryption, schema, migrations, transactions and retention |
+| `internal/store` | SQLite storage, database encryption, schema initialization, transactions and retention |
 | `internal/storekey` | Database key generation and passphrase-sealed keyslots |
 | `internal/provisioning` | Atomic configuration and enrollment |
 | `internal/destination`, `internal/proxyauth` | Destination policy and the proxy's controller credential |
 | `internal/netlimit` | Shared total and per-source TCP connection admission before protocol parsing |
 | `internal/relay` | Bidirectional TCP forwarding and idle deadlines for the agent and proxy |
 | `internal/regularfile`, `internal/strictjson` | Checked file reads and single-value JSON decoding at service boundaries |
-| `internal/dashboard`, `internal/swagger` | Embedded web dashboard, JavaScript/browser tests, OpenAPI and vendored Swagger UI |
+| `internal/dashboard`, `internal/swagger` | Embedded web dashboard, JavaScript/browser tests, and the offline OpenAPI contract |
 | `internal/cec` | Linux HDMI-CEC control |
 | `internal/peercred` | Kernel-authenticated Unix socket peers of the unlock and VNC credential sockets |
 | `internal/webasset`, `internal/cli`, `internal/logging` | Embedded web assets, service startup and version reporting, and logging |

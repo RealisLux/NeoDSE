@@ -157,7 +157,7 @@ func TestSupersededDispatchResolvesDeliveredRevision(t *testing.T) {
 	if _, err := server.store.UpdateDesiredStates(ctx, testTenant, "unsent", "test", []string{agentID}, store.DesiredChange{Content: &content}, now); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := server.recordCommandReceipt(testTenant, protocol.Receipt{AgentID: agentID, EventID: message.EventID, Status: "completed", Operation: "desired_state", Timestamp: now.Format(time.RFC3339Nano)}); err != nil {
+	if _, err := server.recordCommandReceipt(testTenant, protocol.Receipt{AgentID: agentID, EventID: message.EventID, Status: "accepted", Operation: "desired_state", Timestamp: now.Format(time.RFC3339Nano)}); err != nil {
 		t.Fatal(err)
 	}
 	event, err = server.store.Event(ctx, testTenant, "unsent")

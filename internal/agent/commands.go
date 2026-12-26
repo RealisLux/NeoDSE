@@ -183,10 +183,7 @@ func (a *Agent) reconcileRenderer() {
 	}
 	a.sessionMu.Unlock()
 	if changed {
-		a.connectionMu.RLock()
-		connection := a.connection
-		a.connectionMu.RUnlock()
-		if connection != nil {
+		if connection := a.connection.Load(); connection != nil {
 			_ = connection.ws.CloseNow()
 		}
 	}
@@ -298,17 +295,11 @@ func (a *Agent) executeCommand(command instruction.Command) (commandResult, erro
 			return commandResult{}, a.displayController(payload.Operation)
 		}
 		details, err := a.controlDisplay(payload.Operation)
-		value := "unknown"
 		if err == nil {
-			switch payload.Operation {
-			case instruction.DisplayOn, instruction.DisplayActive:
-				value = "on"
-			case instruction.DisplayOff:
-				value = "standby"
-			}
+			// Acknowledgement confirms transmission only. Probe on the next heartbeat.
+			a.cecProbeDue.Store(true)
 		}
-		a.rememberCECStatus(value, details)
-		return commandResult{details: details, value: value}, err
+		return commandResult{details: details}, err
 	case instruction.DisplayVolumeCommand:
 		details, err := a.controlAudioVolume(payload.Level)
 		return commandResult{details: details, value: strconv.Itoa(int(payload.Level))}, err

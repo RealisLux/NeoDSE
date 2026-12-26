@@ -7,6 +7,7 @@ package agent
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"io"
 	"log"
@@ -15,6 +16,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -105,40 +107,61 @@ func TestExpectedProxyRelayClosureClassification(t *testing.T) {
 	}
 }
 
-// TestProxyRelayAvailabilityCoalescesTransitions verifies only the latest state is queued.
-func TestProxyRelayAvailabilityCoalescesTransitions(t *testing.T) {
-	agent := &Agent{proxyRelayStatus: make(chan bool, 1)}
-	agent.setProxyRelayAvailability(false)
-	agent.setProxyRelayAvailability(false)
-	agent.setProxyRelayAvailability(true)
-
-	select {
-	case failed := <-agent.proxyRelayStatus:
-		if failed {
-			t.Fatal("stale proxy failure was not replaced by recovery")
+// TestConnectionSnapshot reconciles both process restarts and a lost acknowledgement.
+func TestConnectionSnapshot(t *testing.T) {
+	socket := filepath.Join(t.TempDir(), "ui.sock")
+	listen := func() net.Listener {
+		ln, err := net.Listen("unix", socket)
+		if err != nil {
+			t.Fatal(err)
 		}
-	default:
-		t.Fatal("proxy recovery transition was not queued")
+		t.Cleanup(func() { _ = ln.Close() })
+		return ln
 	}
-	if agent.proxyRelayFailed {
-		t.Fatal("proxy relay remained failed after recovery")
+	ln := listen()
+	agent := &Agent{}
+	agent.config.Agent.UISocket = socket
+	agent.transportConnected.Store(true)
+	update := func(failed, ack bool) {
+		t.Helper()
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			agent.updateControlConnectionStatus()
+		}()
+		_ = ln.(*net.UnixListener).SetDeadline(time.Now().Add(time.Second))
+		peer, err := ln.Accept()
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = peer.SetDeadline(time.Now().Add(time.Second))
+		var got uiStatusRequest
+		if err := json.NewDecoder(peer).Decode(&got); err != nil || got.ProxyFailed != failed || got.Stage != "waiting_for_playlist" {
+			t.Fatalf("connection snapshot=%+v error=%v", got, err)
+		}
+		if ack {
+			if err := json.NewEncoder(peer).Encode(uiResponse{Status: "accepted"}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		_ = peer.Close()
+		<-done
 	}
-}
-
-// TestProxyRelayUIStatus verifies failure and recovery renderer messages.
-func TestProxyRelayUIStatus(t *testing.T) {
-	stage, severity, message := proxyRelayUIStatus(true)
-	if stage != "proxy_connection_lost" || severity != "critical" {
-		t.Fatalf("failure status = %q %q", stage, severity)
+	agent.setProxyRelayAvailability(false)
+	update(true, true)
+	// A new agent must explicitly clear the surviving renderer's failure.
+	agent = &Agent{config: agent.config}
+	agent.transportConnected.Store(true)
+	update(false, true)
+	agent.setProxyRelayAvailability(false)
+	update(true, true)
+	agent.setProxyRelayAvailability(true)
+	update(false, false)
+	update(false, true)
+	agent.updateControlConnectionStatus() // No new request after acknowledgement.
+	if err := ln.Close(); err != nil {
+		t.Fatal(err)
 	}
-	if message != "Connection to the proxy lost — reconnecting automatically" {
-		t.Fatalf("failure message = %q", message)
-	}
-	stage, severity, message = proxyRelayUIStatus(false)
-	if stage != "proxy_connection_restored" || severity != "success" {
-		t.Fatalf("recovery status = %q %q", stage, severity)
-	}
-	if message != "Connection to the proxy restored" {
-		t.Fatalf("recovery message = %q", message)
-	}
+	ln = listen()
+	update(false, true)
 }

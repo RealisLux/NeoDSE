@@ -56,7 +56,9 @@ static void send_response(int client, IpcResult result)
         [IPC_RESTART] = "{\"status\":\"accepted\"}\n",
         [IPC_ACCEPTED] = "{\"status\":\"accepted\"}\n",
         [IPC_INVALID_COMMAND] = REJECTED("invalid command"),
-        [IPC_NOT_APPLIED] = REJECTED("UI application timed out, was cancelled, or was superseded"),
+        [IPC_NOT_APPLIED] = REJECTED("UI application timed out or was cancelled"),
+        [IPC_PROXY_NOT_READY]
+        = REJECTED("proxy not ready, configure proxy and credentials then retry"),
         [IPC_INVALID_FRAME] = REJECTED("invalid or oversized command"),
     };
     const char* response = responses[result];

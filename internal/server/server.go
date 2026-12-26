@@ -41,6 +41,7 @@ type Server struct {
 	httpMu        sync.Mutex
 	httpClosing   bool
 	httpWorkers   sync.WaitGroup
+	dispatch      dispatcher
 	workers       sync.WaitGroup
 	config        Config
 	link          *controllerLink
@@ -60,18 +61,7 @@ type Server struct {
 
 // newServer applies runtime defaults and allocates all volatile controller state.
 func newServer(serverConfig Config, version string) *Server {
-	if serverConfig.Server.ContentProxy == "" {
-		serverConfig.Server.ContentProxy = "127.0.0.1:3128"
-	}
-	if serverConfig.Server.EventRetentionDays == 0 {
-		serverConfig.Server.EventRetentionDays = 30
-	}
-	if serverConfig.Authentication.IdleMinutes == 0 {
-		serverConfig.Authentication.IdleMinutes = 30
-	}
-	if serverConfig.Authentication.MaxMinutes == 0 {
-		serverConfig.Authentication.MaxMinutes = 480
-	}
+	serverConfig.SetDefaults()
 	return &Server{
 		loginSlots:      make(chan struct{}, 4),
 		browsers:        make(map[sessionKey]*browserSession),

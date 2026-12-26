@@ -6,6 +6,7 @@
 package store
 
 import (
+	"encoding/binary"
 	"errors"
 	"io"
 	"os"
@@ -18,9 +19,8 @@ import (
 )
 
 const (
-	databaseVFS            = "neodse-xts"
-	plaintextVFS           = "neodse-plaintext"
-	requirePlaintextHeader = "neodse_require_plaintext_header"
+	databaseVFS  = "neodse-xts"
+	plaintextVFS = "neodse-plaintext"
 )
 
 // init applies the same path and journal protections to both storage modes.
@@ -45,26 +45,37 @@ func (filesystem noSymlinkVFS) FullPathname(name string) (string, error) {
 	return full, err
 }
 
-// OpenFilename validates existing plaintext files and makes journal names durable before
-// SQLite can acknowledge a transaction. The pinned driver's file Sync opens
-// the parent directory but mistakenly synchronizes the file again instead.
+// verifyDatabaseHeader reads through the opened VFS after key setup. Querying
+// even a read-only PRAGMA can recover or checkpoint an unrelated database.
+func verifyDatabaseHeader(connection *sqlite3.Conn) error {
+	raw, err := connection.FileControl("main", sqlite3.FCNTL_FILE_POINTER)
+	if err != nil {
+		return err
+	}
+	file, ok := raw.(io.ReaderAt)
+	if !ok {
+		return errors.New("cannot read SQLite database header")
+	}
+	// SQLite stores user_version and application_id as big-endian 32-bit fields
+	// at offsets 60 and 68 in the main database header.
+	var header [72]byte
+	if _, err := file.ReadAt(header[:], 0); err != nil && !errors.Is(err, io.EOF) {
+		return err
+	} else if err != nil || string(header[:16]) != "SQLite format 3\x00" {
+		return sqlite3.NOTADB
+	}
+	if binary.BigEndian.Uint32(header[68:]) != databaseApplicationID || binary.BigEndian.Uint32(header[60:]) != databaseSchemaVersion {
+		return errUnsupportedFormat
+	}
+	return nil
+}
+
+// OpenFilename makes journal names durable before SQLite can acknowledge a
+// transaction. The pinned driver ignores a failure to open the parent directory.
 func (filesystem noSymlinkVFS) OpenFilename(name *vfs.Filename, flags vfs.OpenFlag) (vfs.File, vfs.OpenFlag, error) {
 	file, flags, err := vfsutil.WrapOpenFilename(filesystem.VFS, name, flags)
 	if err != nil {
 		return nil, flags, err
-	}
-	// Check the opened file before SQLite can recover or remove any journals.
-	if flags&vfs.OPEN_MAIN_DB != 0 && name.URIParameter(requirePlaintextHeader) == "1" {
-		const signature = "SQLite format 3\x00"
-		var header [len(signature)]byte
-		_, err := file.ReadAt(header[:], 0)
-		if err != nil || string(header[:]) != signature {
-			_ = file.Close()
-			if err != nil && !errors.Is(err, io.EOF) {
-				return nil, flags, err
-			}
-			return nil, flags, sqlite3.NOTADB
-		}
 	}
 	if name != nil && flags&vfs.OPEN_CREATE != 0 &&
 		flags&(vfs.OPEN_WAL|vfs.OPEN_MAIN_JOURNAL|vfs.OPEN_SUPER_JOURNAL) != 0 {

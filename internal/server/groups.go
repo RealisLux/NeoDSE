@@ -24,12 +24,14 @@ func requestScope(r *http.Request) store.Scope {
 
 func scopeError(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, errDispatchBusy):
+		writeAPIError(w, http.StatusServiceUnavailable, "delivery queue unavailable")
 	case errors.Is(err, store.ErrInvalidState):
 		writeAPIError(w, 400, "invalid group, empty target or invalid configuration")
 	case errors.Is(err, store.ErrNotFound):
 		writeAPIError(w, 404, "display or group not found")
 	case errors.Is(err, store.ErrConflict):
-		writeAPIError(w, 409, "group changed, name in use or missing playlist. Refresh and review the target")
+		writeAPIError(w, 409, "target or configuration changed, name in use or missing playlist. Refresh and review the target")
 	default:
 		writeAPIError(w, 503, "display configuration unavailable")
 	}
@@ -64,17 +66,29 @@ func (s *Server) writeGroup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	event := generateEventID()
-	group, records, err := s.store.SaveGroup(r.Context(), tenant, store.Group{ID: q.GroupID, Revision: q.Revision, Name: input.Name, Members: input.Members}, input.From, event, s.now())
+	var group store.Group
+	err := s.admit(broadcastTarget, func() error {
+		var records []store.DesiredRecord
+		var err error
+		group, records, err = s.store.SaveGroup(r.Context(), tenant, store.Group{ID: q.GroupID, Revision: q.Revision, Name: input.Name, Members: input.Members}, input.From, event, s.now())
+		if err == nil {
+			if len(records) > 0 {
+				auditFields(w, "event_id", event)
+			}
+			s.enqueueDesired(records, event, "")
+		}
+		return err
+	})
 	if err != nil {
 		scopeError(w, err)
 		return
 	}
-	for _, record := range records {
-		_ = s.publishDesiredState(record, event)
-	}
 	status := 200
 	if r.Method == http.MethodPost {
 		status = 201
+	}
+	if status == http.StatusCreated {
+		auditFields(w, "group_id", group.ID)
 	}
 	writeJSON(w, status, group)
 }
@@ -84,6 +98,13 @@ func (s *Server) scopeState(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		scopeError(w, err)
 		return
+	}
+	p, _ := principalFor(r)
+	if !p.has(capContent) {
+		state.Content, state.MixedContent, state.ContentVersion = nil, false, ""
+	}
+	if !p.has(capSchedules) {
+		state.Schedule, state.MixedSchedule, state.ScheduleVersion = nil, false, ""
 	}
 	writeJSON(w, 200, state)
 }

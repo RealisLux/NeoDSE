@@ -206,6 +206,7 @@ func (s *Server) approvePairing(w http.ResponseWriter, r *http.Request) {
 	if decision.Replace {
 		s.authenticatedSession(r.Context(), decision.AgentID)
 	}
+	auditFields(w, "agent_id", decision.AgentID, "replace", decision.Replace)
 	writeJSON(w, http.StatusOK, map[string]string{"agent_id": decision.AgentID, "friendly_name": decision.FriendlyName})
 }
 

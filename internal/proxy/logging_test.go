@@ -52,7 +52,7 @@ func TestProxyRequestSummaryFields(t *testing.T) {
 func TestProxyRequestSummaryOutcomeVocabulary(t *testing.T) {
 	for _, outcome := range []string{
 		"capacity_rejected", "authentication_required", "authorization_denied", "invalid_target",
-		"authorization_unavailable", "upstream_failed", "stream_failed", "tunnel_failed", "completed",
+		"authorization_unavailable", "network_denied", "upstream_failed", "stream_failed", "tunnel_failed", "completed",
 	} {
 		t.Run(outcome, func(t *testing.T) {
 			output := captureProxyTestLogs(t)
@@ -114,5 +114,17 @@ func TestDebugLogsOmitClaimedIdentity(t *testing.T) {
 	}
 	if strings.Contains(logged, "claimed-display") {
 		t.Fatalf("debug output contains the unauthenticated agent ID: %s", logged)
+	}
+}
+
+func TestDefaultProxyWarning(t *testing.T) {
+	output := captureProxyTestLogs(t)
+	proxy := new(Proxy)
+	request := &proxyRequest{outcome: upstreamOutcome(errAddressDenied), loggedAgentID: "lobby", token: "secret", destinationHost: "private.example"}
+	proxy.logRequestSummary(request)
+	proxy.logRequestSummary(request)
+	got := output.String()
+	if strings.Count(got, "network_denied") != 1 || !strings.Contains(got, "lobby") || strings.Contains(got, "private.example") || strings.Contains(got, "secret") {
+		t.Fatal(got)
 	}
 }

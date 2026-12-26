@@ -221,9 +221,6 @@ func TestPackagesDeclareRequiredHostDependencies(t *testing.T) {
 			if err := yaml.Unmarshal(source, &manifest); err != nil {
 				t.Fatal(err)
 			}
-			if slices.Contains(manifest.Depends, "wireguard-tools") {
-				t.Fatal("unexpected WireGuard package dependency")
-			}
 			for _, dependency := range []string{"ca-certificates", "systemd"} {
 				if !slices.Contains(manifest.Depends, dependency) {
 					t.Errorf("package must require host runtime dependency %q", dependency)

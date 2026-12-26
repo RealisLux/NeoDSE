@@ -43,8 +43,7 @@ func (s *Server) displaySettings(w http.ResponseWriter, r *http.Request) {
 				fields = append(fields, k)
 			}
 			slices.Sort(fields)
-			p, _ := principalFor(r)
-			s.logAPIOutcome(r, p.ServiceAccountID, http.StatusOK, "overrides", fields, "name_set", req.Name != nil)
+			auditFields(w, "overrides", fields, "name_set", req.Name != nil)
 			s.queueSettings(tenant, id)
 		}
 	} else {
@@ -187,6 +186,7 @@ func (s *Server) soundLibrary(w http.ResponseWriter, r *http.Request) {
 		writeTenantError(w, err)
 		return
 	}
+	auditFields(w, "sound_id", item.ID)
 	writeJSON(w, http.StatusCreated, item)
 }
 

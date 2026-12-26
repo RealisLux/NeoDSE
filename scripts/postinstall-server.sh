@@ -13,11 +13,9 @@ fi
 
 if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
     systemctl daemon-reload
-    if [[ -f /etc/neodse/server.yaml ]]; then
-        systemctl enable neodse-server.service neodse-proxy.service
-        systemctl restart neodse-server.service neodse-proxy.service
-        printf '%s\n' 'For an encrypted controller database, run sudo neodse-server unlock after this restart.'
-    else
-        printf '%s\n' 'Run neodse-server bootstrap before enabling NeoDSE services.'
+    if [[ ! -f /etc/neodse/server.yaml ]]; then
+        printf '%s\n' 'Replace HOST with the controller address visible to displays.' \
+            'Run sudo neodse-server bootstrap --agent-url wss://HOST:8443' \
+            'Add --encrypt-database for a local passphrase unlock after each restart.'
     fi
 fi

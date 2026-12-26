@@ -15,6 +15,7 @@ import (
 
 // AgentStatus is the durable status projection returned after controller restarts.
 type AgentStatus struct {
+	Credential    string `json:"-"`
 	AgentID       string
 	FriendlyName  string
 	Protocol      int
@@ -57,12 +58,7 @@ func (store *Store) AgentExists(ctx context.Context, tenant, agentID string) (bo
 	return exists, mapSQLError(err)
 }
 
-// AgentIDs returns every provisioned agent in stable identifier order.
-func (store *Store) AgentIDs(ctx context.Context, tenant string) ([]string, error) {
-	return collectStrings(store.db.QueryContext(ctx, `SELECT agent_id FROM agent_credentials WHERE tenant_id=? ORDER BY agent_id`, tenant))
-}
-
-const selectAgentStatus = `SELECT c.agent_id,c.assigned_name,COALESCE(st.protocol,?),
+const selectAgentStatus = `SELECT c.key_fingerprint,c.agent_id,c.assigned_name,COALESCE(st.protocol,?),
 	COALESCE(st.hostname,''),COALESCE(st.version,''),COALESCE(st.started_at,''),COALESCE(st.uptime_seconds,0),
 	COALESCE(st.last_event_id,''),COALESCE(st.cec_enabled,0),COALESCE(st.cec_power_status,'unknown'),
 	COALESCE(st.cec_output,''),COALESCE(st.cec_checked_at,''),COALESCE(st.reported_at,''),st.last_seen
@@ -96,7 +92,7 @@ func (store *Store) AgentStatuses(ctx context.Context, tenant string) ([]AgentSt
 func scanAgentStatus(row rowScanner) (AgentStatus, error) {
 	var record AgentStatus
 	var lastSeen sql.NullString
-	err := row.Scan(&record.AgentID, &record.FriendlyName, &record.Protocol, &record.Hostname, &record.Version, &record.StartedAt, &record.UptimeSeconds, &record.LastEventID, &record.CECEnabled, &record.CECPower, &record.CECOutput, &record.CECCheckedAt, &record.ReportedAt, &lastSeen)
+	err := row.Scan(&record.Credential, &record.AgentID, &record.FriendlyName, &record.Protocol, &record.Hostname, &record.Version, &record.StartedAt, &record.UptimeSeconds, &record.LastEventID, &record.CECEnabled, &record.CECPower, &record.CECOutput, &record.CECCheckedAt, &record.ReportedAt, &lastSeen)
 	if err != nil {
 		return AgentStatus{}, err
 	}

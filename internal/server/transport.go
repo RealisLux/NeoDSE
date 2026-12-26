@@ -88,7 +88,6 @@ func (s *Server) handleHello(agentID, connectionID string, payload, channelKey, 
 		s.clearSession(agentID, session)
 		return fmt.Errorf("reconcile authoritative state: %w", err)
 	}
-	s.rejectPendingDeliveries(tenant, agentID)
 	return nil
 }
 

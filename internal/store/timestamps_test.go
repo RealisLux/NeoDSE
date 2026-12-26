@@ -27,8 +27,8 @@ func TestOrderedTimestampConstraints(t *testing.T) {
 	}
 	for _, tc := range []struct{ update, invalid string }{
 		{`UPDATE command_events SET created_at=?`, "2025-02-29T00:00:00.000000000Z"},
-		{`UPDATE pending_deliveries SET created_at=?`, "2024-02-29T00:00:00.1Z"},
-		{`UPDATE pending_deliveries SET expires_at=?`, "2024-02-29T00:00:00.-00000001Z"},
+		{`UPDATE command_events SET created_at=?`, "2024-02-29T00:00:00.1Z"},
+		{`UPDATE event_targets SET expires_at=?`, "2024-02-29T00:00:00.-00000001Z"},
 		{`UPDATE service_accounts SET last_used_at=?`, "2024-02-29T00:00:00.123456789Z\x00suffix"},
 	} {
 		if _, err := s.db.Exec(tc.update, "2024-02-29T23:59:59.999999999Z"); err != nil {

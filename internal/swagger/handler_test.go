@@ -1,4 +1,4 @@
-// File purpose: Verifies vendored Swagger integrity, security headers, and OpenAPI references.
+// File purpose: Verifies security headers, and OpenAPI references.
 // Copyright (c) 2026 RealisLux
 // SPDX-License-Identifier: MIT
 // Project: https://github.com/RealisLux/NeoDSE
@@ -34,7 +34,6 @@ func TestOpenAPISpecificationParses(t *testing.T) {
 		"/healthz",
 		"/api/v1/tenants/{tenantId}/agents/{agentId}",
 		"/api/v1/tenants/{tenantId}/agents/{agentId}/{operation}",
-		"/api/v1/tenants/{tenantId}/agents/broadcast/{operation}",
 		"/api/v1/tenants/{tenantId}/events/{eventId}",
 		"/api/v1/tenants/{tenantId}/agents/{agentId}/state",
 		"/api/v1/tenants/{tenantId}/system/status",
@@ -259,106 +258,17 @@ func openAPIReferenceExists(document map[string]any, ref string) bool {
 	return true
 }
 
-// TestRoutes verifies routes.
-func TestRoutes(t *testing.T) {
+func TestOpenAPIRoute(t *testing.T) {
 	mux := http.NewServeMux()
 	RegisterRoutes(mux)
-
-	tests := []struct {
-		name        string
-		path        string
-		contentType string
-		contains    string
-		containsAll []string
-	}{
-		{
-			name:        "specification",
-			path:        "/openapi.yaml",
-			contentType: "application/vnd.oai.openapi;version=3.0.3",
-			contains:    "openapi: 3.0.3",
-		},
-		{
-			name:        "user interface",
-			path:        "/docs/",
-			contentType: "text/html; charset=utf-8",
-			contains:    "swagger-ui",
-		},
-		{
-			name:        "local bundle",
-			path:        "/docs/swagger-ui-bundle.js",
-			contentType: "application/javascript; charset=utf-8",
-			contains:    "SwaggerUIBundle",
-		},
-		{
-			name:        "bundle dependency notices",
-			path:        "/docs/swagger-ui-bundle.js.LICENSE.txt",
-			contentType: "text/plain; charset=utf-8",
-			contains:    "DOMPurify",
-			containsAll: []string{
-				string(swaggerLicense),
-				string(swaggerSupplementalNotices),
-				"Copyright 2020-2021 SmartBear Software Inc.",
-				"Copyright 2008 Fair Oaks Labs, Inc.",
-				"Redistributions in binary form must reproduce the above copyright notice",
-				"IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE",
-			},
-		},
+	w := httptest.NewRecorder()
+	mux.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/openapi.yaml", nil))
+	if w.Code != http.StatusOK || w.Body.String() != string(openAPISpec) || w.Header().Get("Content-Type") != "application/vnd.oai.openapi;version=3.0.3" || w.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("unexpected specification response %d %v", w.Code, w.Header())
 	}
-
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			recorder := httptest.NewRecorder()
-			request := httptest.NewRequest(http.MethodGet, test.path, nil)
-			mux.ServeHTTP(recorder, request)
-
-			if recorder.Code != http.StatusOK {
-				t.Fatalf("status = %d, want %d", recorder.Code, http.StatusOK)
-			}
-			if got := recorder.Header().Get("Content-Type"); got != test.contentType {
-				t.Fatalf("Content-Type = %q, want %q", got, test.contentType)
-			}
-			if !strings.Contains(recorder.Body.String(), test.contains) {
-				t.Fatalf("response does not contain %q", test.contains)
-			}
-			for _, notice := range test.containsAll {
-				if !strings.Contains(recorder.Body.String(), notice) {
-					t.Errorf("response omits required third-party notice: %q", notice)
-				}
-			}
-		})
-	}
-}
-
-// TestUserInterfaceSecurityPolicy verifies user interface security policy.
-func TestUserInterfaceSecurityPolicy(t *testing.T) {
-	mux := http.NewServeMux()
-	RegisterRoutes(mux)
-	recorder := httptest.NewRecorder()
-	request := httptest.NewRequest(http.MethodGet, "/docs/", nil)
-	mux.ServeHTTP(recorder, request)
-
-	if !strings.Contains(recorder.Header().Get("Content-Security-Policy"), "img-src 'self' data: blob:") {
-		t.Fatal("Swagger UI CSP does not allow local binary image previews")
-	}
-}
-
-// TestDocumentationRoutesRejectUnsupportedMethods verifies documentation routes reject unsupported methods.
-func TestDocumentationRoutesRejectUnsupportedMethods(t *testing.T) {
-	mux := http.NewServeMux()
-	RegisterRoutes(mux)
-
-	for _, path := range []string{"/docs", "/docs/", "/openapi.yaml"} {
-		t.Run(path, func(t *testing.T) {
-			recorder := httptest.NewRecorder()
-			request := httptest.NewRequest(http.MethodPost, path, nil)
-			mux.ServeHTTP(recorder, request)
-
-			if recorder.Code != http.StatusMethodNotAllowed && recorder.Code != http.StatusNotFound {
-				t.Fatalf("status = %d, want 404 or 405", recorder.Code)
-			}
-			if recorder.Code == http.StatusMethodNotAllowed && recorder.Header().Get("Allow") != http.MethodGet {
-				t.Fatalf("405 response Allow = %q, want GET", recorder.Header().Get("Allow"))
-			}
-		})
+	w = httptest.NewRecorder()
+	mux.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/openapi.yaml", nil))
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("unexpected method status %d", w.Code)
 	}
 }

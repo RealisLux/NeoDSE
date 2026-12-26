@@ -37,8 +37,7 @@ static const struct
     const char* color;
 } scenes[] = {
     [SCENE_PAIRING_REQUIRED] = { "Enrollment required",
-        "Set the controller address and start the agent.",
-        STATUS_COLOR_INFO },
+        "Set the controller address and start the agent.", STATUS_COLOR_INFO },
     [SCENE_PAIRING_CHECK] = { "Checking enrollment",
         "Waiting for the controller to confirm this display.", STATUS_COLOR_INFO },
     [SCENE_PAIRING_REFRESH] = { "Refreshing pairing code",
@@ -82,7 +81,6 @@ struct WaitingScreen
     gboolean show_details;
     gboolean show_device;
     char* control_message;
-    char* proxy_message;
     WaitingScene scene;
     GdkRGBA accent;
     double artwork_scale;
@@ -362,9 +360,10 @@ static void refresh_scene(const RendererState* state)
     }
     if (screen->details != NULL)
     {
-        const char* details = next == SCENE_PROXY_UNAVAILABLE ? screen->proxy_message
-            : next == SCENE_SCHEDULED                         ? NULL
-                                                              : screen->control_message;
+        const char* details = next == SCENE_PROXY_UNAVAILABLE
+            ? "Connection to the proxy lost — reconnecting automatically"
+            : next == SCENE_SCHEDULED ? NULL
+                                      : screen->control_message;
         set_text(screen->details, details);
         gtk_widget_set_visible(screen->details,
             screen->show_details && enrolled && details != NULL && *details != '\0');
@@ -469,7 +468,8 @@ void webview_show_pairing(
 }
 
 void webview_set_default_status(const char* agent_name, const char* friendly_name,
-    const char* agent_ip, const char* stage, const char* severity, const char* message)
+    const char* agent_ip, const char* stage, const char* severity, const char* message,
+    gboolean proxy_failed)
 {
     RendererState* state = renderer_state();
     gtk_label_set_text(GTK_LABEL(state->friendly_name), friendly_name != NULL ? friendly_name : "");
@@ -505,8 +505,8 @@ void webview_set_default_status(const char* agent_name, const char* friendly_nam
         screen->enrollment = SCENE_ENROLLMENT_UNAVAILABLE;
         state->control_state = CONTROL_DISCONNECTED;
     }
-    else if (g_str_equal(stage, "initializing") || g_str_equal(stage, "connecting_control")
-        || g_str_equal(stage, DEFAULT_STATUS_STAGE) || neodse_transport_failure_stage(stage))
+    else if (g_str_equal(stage, "connecting_control") || g_str_equal(stage, DEFAULT_STATUS_STAGE)
+        || neodse_transport_failure_stage(stage))
     {
         /* Only an approved agent initializes the content and control workers. */
         screen->enrollment = SCENE_STARTING;
@@ -524,38 +524,26 @@ void webview_set_default_status(const char* agent_name, const char* friendly_nam
     {
         webview_restore_default();
     }
-    gboolean proxy_lost = g_str_equal(stage, "proxy_connection_lost");
-    if (proxy_lost || g_str_equal(stage, "proxy_connection_restored"))
+    state->proxy_relay_failure = proxy_failed;
+    if (neodse_transport_failure_stage(stage))
     {
-        state->proxy_relay_failure = proxy_lost;
-        if (screen->details != NULL)
-        {
-            g_set_str(&screen->proxy_message, proxy_lost ? message : NULL);
-        }
+        state->control_state = CONTROL_DISCONNECTED;
     }
-    else if (!g_str_equal(stage, "initializing") || state->control_state == CONTROL_STARTING)
+    else if (g_str_equal(stage, "connecting_control"))
     {
-        /* A late local initialization update cannot supersede a connection report. */
-        if (neodse_transport_failure_stage(stage))
-        {
-            state->control_state = CONTROL_DISCONNECTED;
-        }
-        else if (g_str_equal(stage, "connecting_control"))
-        {
-            /* A restarted agent reports initial connection while its old playlist is retained. */
-            state->control_state = state->control_state == CONTROL_STARTING
-                    || state->control_state == CONTROL_CONNECTING
-                ? CONTROL_CONNECTING
-                : CONTROL_DISCONNECTED;
-        }
-        else if (g_str_equal(stage, DEFAULT_STATUS_STAGE))
-        {
-            state->control_state = CONTROL_CONNECTED;
-        }
-        if (screen->details != NULL)
-        {
-            g_set_str(&screen->control_message, message);
-        }
+        /* A restarted agent reports initial connection while its old playlist is retained. */
+        state->control_state
+            = state->control_state == CONTROL_STARTING || state->control_state == CONTROL_CONNECTING
+            ? CONTROL_CONNECTING
+            : CONTROL_DISCONNECTED;
+    }
+    else if (g_str_equal(stage, DEFAULT_STATUS_STAGE))
+    {
+        state->control_state = CONTROL_CONNECTED;
+    }
+    if (screen->details != NULL)
+    {
+        g_set_str(&screen->control_message, message);
     }
 
     if (screen->device_info != NULL)
@@ -670,6 +658,5 @@ void destroy_waiting_screen(void)
     g_clear_handle_id(&screen->pairing_timer, g_source_remove);
     g_free(screen->pairing_device);
     g_free(screen->control_message);
-    g_free(screen->proxy_message);
     g_free(screen);
 }

@@ -17,6 +17,7 @@ func generateEventID() string { return "evt-" + identity.RandomHex(16) }
 
 // writeQueuedEvent returns the stable accepted response for committed operations.
 func writeQueuedEvent(w http.ResponseWriter, eventID string) {
+	auditFields(w, "event_id", eventID)
 	writeJSON(w, http.StatusAccepted, map[string]string{"event_id": eventID, "status": "queued"})
 }
 

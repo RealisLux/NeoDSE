@@ -15,6 +15,11 @@ import (
 	"time"
 )
 
+// AuthenticateAccount verifies token material and loads global identity in one transaction.
+func (store *Store) AuthenticateAccount(ctx context.Context, tokenID, token string, now time.Time) (Authentication, error) {
+	return store.AuthenticateAccountDigest(ctx, tokenID, sha256.Sum256([]byte(token)), now)
+}
+
 // TestAccountProjectionFailuresRollbackMutations injects decoding failures at the
 // durable boundary so a failed response cannot consume bootstrap or replace account metadata.
 func TestAccountProjectionFailuresRollbackMutations(t *testing.T) {

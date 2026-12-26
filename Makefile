@@ -119,10 +119,13 @@ security-coverage:
 
 verify: verify-go verify-contracts verify-dashboard verify-actions
 
-verify-go: verify-modules
+# CI runs the regular suite once with release evidence and strict skip checks.
+verify-go: verify-go-race test
+
+.PHONY: verify-go-race
+verify-go-race: verify-modules
 	test -z "$$(gofmt -l cmd internal)"
 	go vet ./...
-	go test ./...
 	go test -race ./...
 
 # These three integrations have dedicated mandatory gates. Every other skip
@@ -172,7 +175,6 @@ verify-native-sanitize: ui-test-sanitize ui-sanitize
 verify-contracts: verify-packaging
 	@for script in scripts/*.sh; do bash -n "$${script}" || exit 1; done
 	shellcheck -x scripts/*.sh
-	cd internal/swagger/vendor && sha256sum --check MANIFEST.sha256
 	go test -count=1 ./internal/config ./internal/swagger ./internal/quality
 
 verify-actions:

@@ -149,23 +149,29 @@ func SettingsCacheKey(cfg config.Agent) ([]byte, error) {
 	return hkdf.Key(sha256.New, key, salt[:], "neodse/display-cache/v1\x00"+cfg.Transport.URL, sha256.Size)
 }
 
-func Client(cfg config.AgentSettings) (*http.Client, error) {
+// LoadKeyPair validates the certificate file and its binding to the supplied key.
+func LoadKeyPair(path string, keyPEM []byte) (tls.Certificate, error) {
+	certPEM, err := readCertificateFile(path)
+	if err != nil {
+		return tls.Certificate{}, err
+	}
+	return tls.X509KeyPair(certPEM, keyPEM)
+}
+
+// Client returns the expiry of the exact identity installed in the TLS transport.
+func Client(cfg config.AgentSettings) (*http.Client, time.Time, error) {
 	conf, err := Trust(cfg)
 	if err != nil {
-		return nil, err
-	}
-	certPEM, err := readCertificateFile(cfg.TLSCert)
-	if err != nil {
-		return nil, err
+		return nil, time.Time{}, err
 	}
 	keyPEM, err := config.ReadPrivateFile(cfg.TLSKey)
 	if err != nil {
-		return nil, err
+		return nil, time.Time{}, err
 	}
 	defer clear(keyPEM)
-	cert, err := tls.X509KeyPair(certPEM, keyPEM)
+	cert, err := LoadKeyPair(cfg.TLSCert, keyPEM)
 	if err != nil {
-		return nil, err
+		return nil, time.Time{}, err
 	}
 	conf.Certificates = []tls.Certificate{cert}
 	return &http.Client{
@@ -174,7 +180,7 @@ func Client(cfg config.AgentSettings) (*http.Client, error) {
 			TLSHandshakeTimeout: 10 * time.Second, ResponseHeaderTimeout: 10 * time.Second,
 		},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}, nil
+	}, cert.Leaf.NotAfter, nil
 }
 
 // Probe uses normal TLS verification, exposing a self-signed leaf only for explicit enrollment.

@@ -455,19 +455,19 @@ def check_renderer(binary, env, ipc_path, output):
             pairing = {"cmd": "pairing", "hostname": "test-display", "version": "test",
                        "code": "K7MP4XRT", "expires_at": int(time.time()) + 300}
             for command in (
-                {"cmd": "status", "stage": "pairing_required"},
-                {"cmd": "status", "stage": "enrollment_unavailable"},
+                {"cmd": "status", "proxy_failed": False, "stage": "pairing_required"},
+                {"cmd": "status", "proxy_failed": False, "stage": "enrollment_unavailable"},
                 pairing,
                 dict(pairing, expires_at=int(time.time()) - 1),
-                {"cmd": "status", "stage": "pairing_pending"},
-                {"cmd": "status", "stage": "pairing_disabled"},
+                {"cmd": "status", "proxy_failed": False, "stage": "pairing_pending"},
+                {"cmd": "status", "proxy_failed": False, "stage": "pairing_disabled"},
                 dict(pairing, code="AJ3E3EQA"),
-                {"cmd": "status", "stage": "initializing"},
+                {"cmd": "status", "proxy_failed": False, "stage": "connecting_control"},
             ):
                 response = request(ipc_path, json.dumps(command).encode() + b"\n")
                 assert response["status"] == "accepted", response
             response = request(ipc_path,
-                               b'{"cmd":"status","stage":"waiting_for_playlist",'
+                               b'{"cmd":"status","proxy_failed":false,"stage":"waiting_for_playlist",'
                                b'"severity":"success","message":"IPC smoke test"}\n')
             assert response["status"] == "accepted", response
             settings = {"cmd": "settings", "output_factor": 1, "disconnect_grace_seconds": 5,
@@ -490,6 +490,8 @@ def check_renderer(binary, env, ipc_path, output):
                 assert response["status"] == "accepted", response
             response = request(ipc_path, b'{"cmd":"status"}\n{}\n')
             assert response["status"] == "rejected", response
+            response = request(ipc_path, b'{"cmd":"playlist","urls":["https://example.test/"]}\n')
+            assert response["status"] == "rejected" and "proxy not ready" in response["error"], response
             check_unauthorized(ipc_path)
             check_playlist_retry(ipc_path, process, output / (binary.name + ".log"))
             check_browser_dialog_policy(ipc_path)

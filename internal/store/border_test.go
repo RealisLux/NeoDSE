@@ -24,19 +24,22 @@ func TestScreenBorderConstraints(t *testing.T) {
 	if _, err := db.CreateCommand(ctx, testTenant, "queued", "test", []string{"display-01"}, border, now, now.Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
+	if ok, err := db.ClaimDelivery(ctx, testTenant, "border", "display-01", now); err != nil || !ok {
+		t.Fatalf("claim=%t error=%v", ok, err)
+	}
 	if _, err := db.SaveReceipt(ctx, testTenant, "border", Receipt{AgentID: "display-01", Status: "completed", Operation: "border", Timestamp: now}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.db.ExecContext(ctx, `UPDATE command_receipts SET operation='unknown' WHERE event_id='border'`); err == nil {
+	if _, err := db.db.ExecContext(ctx, `UPDATE event_targets SET operation='unknown' WHERE event_id='border'`); err == nil {
 		t.Fatal("missing receipt operation constraint")
 	}
-	if _, err := db.db.ExecContext(ctx, `UPDATE pending_deliveries SET command_type='unknown' WHERE event_id='queued'`); err == nil {
-		t.Fatal("missing command type constraint")
+	if _, err := db.db.ExecContext(ctx, `UPDATE event_targets SET expires_at=NULL WHERE event_id='queued'`); err == nil {
+		t.Fatal("missing expiry constraint")
 	}
 	if _, err := db.db.ExecContext(ctx, `DELETE FROM command_events WHERE event_id IN ('border','queued')`); err != nil {
 		t.Fatal(err)
 	}
-	for _, table := range []string{"command_receipts", "pending_deliveries"} {
+	for _, table := range []string{"command_receipts", "event_targets"} {
 		var count int
 		if err := db.db.QueryRowContext(ctx, "SELECT count(*) FROM "+table+" WHERE event_id IN ('border','queued')").Scan(&count); err != nil || count != 0 {
 			t.Fatalf("%s cascade lost: count=%d error=%v", table, count, err)

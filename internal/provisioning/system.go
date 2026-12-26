@@ -87,11 +87,6 @@ func SnapshotFile(path string, maximum int64) (FileSnapshot, error) {
 	return snapshot, nil
 }
 
-// Exists reports whether the target existed when the snapshot was captured.
-func (s FileSnapshot) Exists() bool {
-	return s.exists
-}
-
 // Restore atomically restores an existing file, or removes a file created by
 // the failed operation when the target did not initially exist.
 func (s FileSnapshot) Restore() error {

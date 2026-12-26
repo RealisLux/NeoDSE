@@ -49,7 +49,22 @@ func (s *Server) sessionRoute(w http.ResponseWriter, r *http.Request) {
 		writeTenantError(w, err)
 		return
 	}
-	result := map[string]any{"service_account_id": p.ServiceAccountID, "global_roles": globalRoles(p.ControllerAdmin), "tenants": tenants}
+	type sessionTenant struct {
+		store.Tenant
+		Capabilities []capability `json:"capabilities"`
+	}
+	visible := make([]sessionTenant, 0, len(tenants))
+	for _, tenant := range tenants {
+		p.Roles = tenantRoleSet(tenant.Roles)
+		entry := sessionTenant{Tenant: tenant, Capabilities: []capability{}}
+		for _, c := range []capability{capTargets, capGroups, capView, capSupport, capContent, capSchedules, capAlert, capCEC, capSystem, capTenant, capMembers} {
+			if p.has(c) {
+				entry.Capabilities = append(entry.Capabilities, c)
+			}
+		}
+		visible = append(visible, entry)
+	}
+	result := map[string]any{"service_account_id": p.ServiceAccountID, "global_roles": globalRoles(p.ControllerAdmin), "tenants": visible}
 	if p.profile != nil {
 		result["profile"] = p.profile
 	}
@@ -104,6 +119,9 @@ func (s *Server) writeTenant(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeTenantError(w, err)
 		return
+	}
+	if status == http.StatusCreated {
+		auditFields(w, "created_tenant_id", id)
 	}
 	s.tenantResponse(w, r, id, status)
 }
@@ -171,5 +189,6 @@ func (s *Server) writeMember(w http.ResponseWriter, r *http.Request) {
 		writeTenantError(w, err)
 		return
 	}
+	auditFields(w, "roles", input.Roles)
 	w.WriteHeader(http.StatusNoContent)
 }

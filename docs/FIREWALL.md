@@ -18,7 +18,7 @@ Permit the controller proxy to reach approved content networks and DNS. Restrict
 
 ## LAN API access
 
-Operators can optionally use the API, dashboard and Swagger UI over a management
+Operators can optionally use the API and dashboard over a management
 LAN. First [configure the listener and TLS](CONFIGURATION.md#lan-api-access).
 This example uses controller `192.168.50.10`, management network `192.168.50.0/24`
 and interface `eth0` in the `internal` zone. Substitute your values.

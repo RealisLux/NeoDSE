@@ -78,7 +78,7 @@ func Run(ctx context.Context, args []string, buildVersion string) error {
 	if err != nil {
 		return fmt.Errorf("load agent configuration: %w", err)
 	}
-	client, err := device.Client(cfg.Agent)
+	client, expires, err := device.Client(cfg.Agent)
 	if err != nil {
 		return err
 	}
@@ -96,9 +96,11 @@ func Run(ctx context.Context, args []string, buildVersion string) error {
 	if os.Getenv("RUNTIME_DIRECTORY") == "/run/neodse-output" {
 		a.outputDir = "/run/neodse-output"
 	}
-	if os.Getenv("STATE_DIRECTORY") == agentStateDir {
+	packaged := os.Getenv("STATE_DIRECTORY") == agentStateDir
+	if packaged {
 		a.restoreCache(agentStateDir)
 	}
+	a.workers.Go(func() { a.watchIdentity(ctx, expires, packaged && managedIdentity(path, cfg.Agent), cancel) })
 	// Release Weston as soon as local configuration is ready, even offline.
 	if err := notifyLocalReady(os.Getenv("NOTIFY_SOCKET")); err != nil {
 		return err
@@ -147,6 +149,29 @@ func Run(ctx context.Context, args []string, buildVersion string) error {
 	return nil
 }
 
+// Only the packaged service runs privileged identity preparation on restart.
+// If the current certificate already needs renewal at startup, warn without
+// triggering a restart loop. Check wall time daily to tolerate clock changes.
+func (a *Agent) watchIdentity(ctx context.Context, expires time.Time, managed bool, restart context.CancelFunc) {
+	daily := time.NewTicker(24 * time.Hour)
+	defer daily.Stop()
+	startup := true
+	for time.Until(expires) > renewIdentityBefore {
+		select {
+		case <-ctx.Done():
+			return
+		case <-daily.C:
+			startup = false
+		}
+	}
+	if managed && !startup {
+		a.infof("| Restarting agent to renew device certificate")
+		restart()
+	} else {
+		a.infof("! Device certificate expires %s, renew it and restart the agent", expires.UTC().Format(time.RFC3339))
+	}
+}
+
 // writeAgentUsage describes the service flags and the root provisioning commands.
 func writeAgentUsage(flags *flag.FlagSet) {
 	output := flags.Output()
@@ -179,7 +204,7 @@ func (a *Agent) runSession(ctx context.Context) error {
 	defer cleanup()
 	handshakeTimer := time.AfterFunc(transportDialTimeout, func() { _ = connection.ws.CloseNow() })
 	defer handshakeTimer.Stop()
-	hello, handshakeKey, err := a.sendHello()
+	hello, handshakeKey, err := a.sendHello(connection)
 	if err != nil {
 		return err
 	}
@@ -238,6 +263,10 @@ func (a *Agent) runSession(ctx context.Context) error {
 			}
 			return err
 		}
+		// Keep half-open connections private until the welcome is verified.
+		if frame.Type == "welcome" {
+			a.connection.Store(connection)
+		}
 		if frame.Type == "welcome" || frame.Type == "settings" {
 			outputDue = nil
 			if a.outputChangeNeeded() {
@@ -295,7 +324,7 @@ func (a *Agent) openTransportConnection(ctx context.Context) (*agentConnection, 
 	opts := &websocket.DialOptions{HTTPClient: a.client}
 	ws, response, err := websocket.Dial(ctx, u.String(), opts)
 	if err != nil {
-		if a.cache != nil && response != nil && response.StatusCode == http.StatusForbidden && a.enrollmentChanged(ctx) {
+		if response != nil && response.StatusCode == http.StatusForbidden && a.enrollmentChanged(ctx) {
 			return nil, nil, errEnrollmentChanged
 		}
 		return nil, nil, err
@@ -306,27 +335,23 @@ func (a *Agent) openTransportConnection(ctx context.Context) (*agentConnection, 
 		return nil, nil, err
 	}
 	ws.SetReadLimit(wire.MaxFrameBytes)
-	c := &agentConnection{ws: ws}
+	writerCtx, stopWriter := context.WithCancel(ctx)
+	c := newAgentConnection(writerCtx, ws)
 	stopClose := context.AfterFunc(ctx, func() { _ = ws.CloseNow() })
-	a.connectionMu.Lock()
-	a.connection = c
-	a.connectionMu.Unlock()
 	cleanup := func() {
+		a.connection.Store(nil)
 		stopClose()
+		stopWriter()
 		_ = ws.CloseNow()
+		<-c.done
 		a.clearSession()
 		clear(a.channelKey)
-		a.connectionMu.Lock()
-		if a.connection == c {
-			a.connection = nil
-		}
-		a.connectionMu.Unlock()
 	}
 	return c, cleanup, nil
 }
 
 // sendHello creates and sends a fresh signed handshake initiation message.
-func (a *Agent) sendHello() (protocol.Hello, []byte, error) {
+func (a *Agent) sendHello(conn *agentConnection) (protocol.Hello, []byte, error) {
 	hello := protocol.Hello{Protocol: protocol.Version, AgentID: a.config.Agent.ID, Version: a.version, ClientNonce: identity.RandomHex(32), Timestamp: time.Now().UTC().Format(time.RFC3339Nano)}
 	handshakeKey, err := a.purposeKey(keyderivation.TransportHandshake)
 	if err != nil {
@@ -336,7 +361,7 @@ func (a *Agent) sendHello() (protocol.Hello, []byte, error) {
 	if err != nil {
 		return protocol.Hello{}, nil, err
 	}
-	if err := a.send("hello", hello); err != nil {
+	if err := conn.send("hello", hello, transportWriteTimeout); err != nil {
 		return protocol.Hello{}, nil, err
 	}
 	return hello, handshakeKey, nil
@@ -430,7 +455,6 @@ func (a *Agent) initializeUI(ctx context.Context) {
 	for ctx.Err() == nil {
 		a.refreshSettings()
 		if _, err := os.Stat(a.config.Agent.UISocket); err == nil &&
-			a.sendUIStatus("initializing", "info", "Starting display service") == nil &&
 			a.sendProxyConfigToUI() == nil &&
 			(!a.transportConnected.Load() || a.sendProxyAuthToUI() == nil) {
 			a.updateControlConnectionStatus()

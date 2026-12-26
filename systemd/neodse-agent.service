@@ -18,7 +18,7 @@ RuntimeDirectoryMode=0755
 RuntimeDirectoryPreserve=restart
 
 # Create the local identity before dropping privileges. No controller contact.
-ExecStartPre=+/usr/bin/neodse-agent prepare-identity --config /etc/neodse/agent.yaml
+ExecStartPre=+/usr/bin/neodse-agent prepare-identity
 ExecStart=/usr/bin/neodse-agent --config /etc/neodse/agent.yaml
 # Systemd runs the fixed exit hook as root. Leave automatic recovery
 # enabled if a requested power transition fails.

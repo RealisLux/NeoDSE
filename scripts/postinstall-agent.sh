@@ -17,16 +17,14 @@ if command -v systemd-tmpfiles >/dev/null 2>&1; then
 fi
 if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
     systemctl daemon-reload
-    # Weston starts at boot; it pulls in the UI only when a display is ready.
-    systemctl disable neodse-ui.service
-    systemctl enable neodse-agent.service neodse-weston.service
-    # ExecCondition skips Weston cleanly on a headless host.
-    systemctl --no-block restart neodse-weston.service
-    # Replace a running agent after its renderer and binary have been updated.
-    # Fresh installations and deliberately stopped agents stay stopped.
-    systemctl try-restart neodse-agent.service
+    # Start Weston on first installation. Enrollment activates the agent.
+    if [[ ${1:-} == configure && -z ${2:-} ]]; then
+        systemctl enable neodse-weston.service
+        systemctl --no-block start neodse-weston.service
+    fi
 fi
-printf '%s\n' \
-    'Configure /etc/neodse/agent.yaml (root:neodse-agent, 0640), then run systemctl start neodse-agent.service.' \
-    'For interactive setup, run neodse-agent enroll --server wss://HOST:8443.' \
-    'Approve the displayed code in the controller dashboard. Use neodse-agent remove-config to remove local enrollment.'
+if [[ ! -f /etc/neodse/agent.yaml ]]; then
+    printf '%s\n' 'Replace HOST with the controller address.' \
+        'Run sudo neodse-agent enroll --server wss://HOST:8443' \
+        'Verify the controller fingerprint, then approve the display code in the dashboard.'
+fi

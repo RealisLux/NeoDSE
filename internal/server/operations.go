@@ -121,12 +121,22 @@ func (s *Server) logUnauthenticatedOutcome(r *http.Request, status int) {
 	s.logAPIOutcome(r, "unauthenticated", status, "suppressed", window.suppressed)
 }
 
-// logAPIOutcome emits one redacted security-relevant API outcome through the
-// shared service logger when verbose or debug diagnostics are enabled.
-func (s *Server) logAPIOutcome(r *http.Request, actorID string, status int, extra ...any) {
-	if !s.verbose && !s.debug {
-		return
+// auditAction only substitutes known operation values into registered route
+// templates. Never include raw paths, queries, bodies or arbitrary parameters.
+func auditAction(r *http.Request) string {
+	action := strings.TrimPrefix(r.Pattern, "/api/v1/")
+	op := r.PathValue("operation")
+	if op == "reboot" || op == "restart" || op == "shutdown" || instruction.DisplayOperation(op).Valid() {
+		action = strings.Replace(action, "{operation}", op, 1)
 	}
+	if profile := r.PathValue("profile"); instruction.SoundProfile(profile).Valid() {
+		action = strings.Replace(action, "{profile}", profile, 1)
+	}
+	return r.Method + " " + action
+}
+
+// logAPIOutcome emits a single redacted record at the default log level.
+func (s *Server) logAPIOutcome(r *http.Request, actorID string, status int, extra ...any) {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
 		host = r.RemoteAddr
@@ -141,7 +151,16 @@ func (s *Server) logAPIOutcome(r *http.Request, actorID string, status int, extr
 	if !validHexBytes(tenant, 16) {
 		tenant = ""
 	}
-	attributes := []any{"tenant_id", tenant, "actor_id", actorID, "operation", r.Method, "target", r.Pattern, "agent_id", agentID, "result", result, "source_address", host, "request_id", requestID, "status", status}
+	attributes := []any{"tenant_id", tenant, "actor_id", actorID, "action", auditAction(r), "result", result, "source_address", host, "request_id", requestID, "status", status}
+	if agentID != "" {
+		attributes = append(attributes, "agent_id", agentID)
+	}
+	if id := r.PathValue("accountId"); validHexBytes(id, 16) {
+		attributes = append(attributes, "account_id", id)
+	}
+	if id := r.PathValue("soundId"); validHexBytes(id, 32) {
+		attributes = append(attributes, "sound_id", id)
+	}
 	if id := r.PathValue("groupId"); validHexBytes(id, 16) {
 		attributes = append(attributes, "group_id", id)
 	}

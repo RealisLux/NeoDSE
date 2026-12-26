@@ -8,6 +8,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"net"
 	"os"
 	"strings"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"github.com/RealisLux/NeoDSE/internal/keyderivation"
 	"github.com/RealisLux/NeoDSE/internal/protocol"
 	"github.com/RealisLux/NeoDSE/internal/wsconn"
+	"github.com/coder/websocket"
 )
 
 const cecStatusPollInterval = time.Minute
@@ -30,6 +32,7 @@ func (a *Agent) heartbeat(ctx context.Context) {
 		case <-ticker.C:
 		}
 		a.refreshSettings()
+		a.updateControlConnectionStatus()
 		a.reconcileRenderer()
 		if !a.transportConnected.Load() {
 			continue
@@ -48,9 +51,7 @@ func (a *Agent) heartbeat(ctx context.Context) {
 
 // sendTransportPing keeps an otherwise idle control connection observable from the agent.
 func (a *Agent) sendTransportPing(ctx context.Context) error {
-	a.connectionMu.RLock()
-	conn := a.connection
-	a.connectionMu.RUnlock()
+	conn := a.connection.Load()
 	if conn == nil {
 		return os.ErrNotExist
 	}
@@ -64,20 +65,16 @@ func (a *Agent) sendTransportPing(ctx context.Context) error {
 // sendStatus signs and sends one status message for the active session.
 func (a *Agent) sendStatus() error {
 	report := a.settingsReport()
-	a.sessionMu.Lock()
-	defer a.sessionMu.Unlock()
-	if a.sessionID == "" {
-		return os.ErrNotExist
-	}
-	a.nextOutboundSequence++
-	cecPower, cecOutput, cecCheckedAt := a.currentCECStatus()
-	st := protocol.Status{Settings: report, Protocol: protocol.Version, SessionID: a.sessionID, Sequence: a.nextOutboundSequence, AgentID: a.config.Agent.ID, FriendlyName: a.operational().Agent.FriendlyName, Hostname: hostname(), Version: a.version, Status: "online", StartedAt: a.started.UTC().Format(time.RFC3339), UptimeSeconds: uint64(time.Since(a.started).Seconds()), LastEventID: a.currentLastEventID(), CECEnabled: a.operational().CEC.Enabled, CECPower: cecPower, CECOutput: cecOutput, CECCheckedAt: formatCECCheckedAt(cecCheckedAt), Timestamp: time.Now().UTC().Format(time.RFC3339Nano)}
-	sig, err := protocol.SignStatus(st, a.sessionKeys[keyderivation.TransportStatus])
-	if err != nil {
-		return err
-	}
-	st.Signature = sig
-	return a.send("status", st)
+	return a.submit(keyderivation.TransportStatus, "", func(msg outbound) error {
+		cecPower, cecOutput, cecCheckedAt := a.currentCECStatus()
+		st := protocol.Status{Settings: report, Protocol: protocol.Version, SessionID: msg.session, Sequence: msg.sequence, AgentID: a.config.Agent.ID, FriendlyName: a.operational().Agent.FriendlyName, Hostname: hostname(), Version: a.version, Status: "online", StartedAt: a.started.UTC().Format(time.RFC3339), UptimeSeconds: uint64(time.Since(a.started).Seconds()), LastEventID: a.currentLastEventID(), CECEnabled: a.operational().CEC.Enabled, CECPower: cecPower, CECOutput: cecOutput, CECCheckedAt: formatCECCheckedAt(cecCheckedAt), Timestamp: time.Now().UTC().Format(time.RFC3339Nano)}
+		sig, err := protocol.SignStatus(st, msg.key)
+		if err != nil {
+			return err
+		}
+		st.Signature = sig
+		return msg.send("status", st, msg.timeout)
+	})
 }
 
 // refreshCECStatusIfDue refreshes the local CEC observation at a slower cadence
@@ -87,7 +84,7 @@ func (a *Agent) refreshCECStatusIfDue() {
 		return
 	}
 	previous, _, checkedAt := a.currentCECStatus()
-	if !checkedAt.IsZero() && time.Since(checkedAt) < cecStatusPollInterval {
+	if !a.cecProbeDue.Swap(false) && !checkedAt.IsZero() && time.Since(checkedAt) < cecStatusPollInterval {
 		return
 	}
 	power, output, err := a.cecPowerStatus()
@@ -156,46 +153,113 @@ func (a *Agent) publishCommandReceiptWithResult(eventID, status, operation, erro
 
 // sendCommandReceipt returns delivery errors so power actions can require acceptance.
 func (a *Agent) sendCommandReceipt(eventID, status, operation, errorMessage, details, value string) error {
-	a.sessionMu.Lock()
-	defer a.sessionMu.Unlock()
-	if a.sessionID == "" {
-		return os.ErrNotExist
-	}
-	a.nextOutboundSequence++
-	r := protocol.Receipt{Protocol: protocol.Version, SessionID: a.sessionID, Sequence: a.nextOutboundSequence, EventID: eventID, AgentID: a.config.Agent.ID, Status: status, Operation: operation, Error: boundedDiagnostic(errorMessage, protocol.ReceiptErrorMaxBytes), Details: boundedDiagnostic(details, protocol.ReceiptDetailsMaxBytes), Value: boundedDiagnostic(value, protocol.ReceiptValueMaxBytes), Timestamp: time.Now().UTC().Format(time.RFC3339Nano)}
-	sig, err := protocol.SignReceipt(r, a.sessionKeys[keyderivation.TransportReceipt])
-	if err != nil {
-		return err
-	}
-	r.Signature = sig
-	return a.send("receipt", r)
+	return a.submit(keyderivation.TransportReceipt, "", func(msg outbound) error {
+		r := protocol.Receipt{Protocol: protocol.Version, SessionID: msg.session, Sequence: msg.sequence, EventID: eventID, AgentID: a.config.Agent.ID, Status: status, Operation: operation, Error: boundedDiagnostic(errorMessage, protocol.ReceiptErrorMaxBytes), Details: boundedDiagnostic(details, protocol.ReceiptDetailsMaxBytes), Value: boundedDiagnostic(value, protocol.ReceiptValueMaxBytes), Timestamp: time.Now().UTC().Format(time.RFC3339Nano)}
+		sig, err := protocol.SignReceipt(r, msg.key)
+		if err != nil {
+			return err
+		}
+		r.Signature = sig
+		return msg.send("receipt", r, msg.timeout)
+	})
 }
 
-// send serializes one protocol value and writes it through the active connection.
-func (a *Agent) send(kind string, value any) error {
+// Only a selected frame gets a sequence. The writer waits for the current
+// message boundary, then drains waiting control work ahead of live images.
+func newAgentConnection(ctx context.Context, ws *websocket.Conn) *agentConnection {
+	c := &agentConnection{ws: ws, control: make(chan func() error), preview: make(chan func() error, 1), done: make(chan struct{})}
+	go func() {
+		defer close(c.done)
+		for ctx.Err() == nil {
+			var write func() error
+			select {
+			case write = <-c.control:
+			default:
+				select {
+				case <-ctx.Done():
+					return
+				case write = <-c.control:
+				case write = <-c.preview:
+				}
+			}
+			if write() != nil {
+				_ = ws.CloseNow()
+				return
+			}
+		}
+	}()
+	return c
+}
+
+type outbound struct {
+	*agentConnection
+	session  string
+	sequence uint64
+	key      []byte
+	timeout  time.Duration
+}
+
+// Control producers wait for the write result (particularly power receipts).
+// Preview capture can replace a waiting JPEG, but never an in-flight message.
+func (a *Agent) submit(purpose keyderivation.Purpose, previewID string, send func(outbound) error) error {
+	c := a.connection.Load()
+	if c == nil {
+		return os.ErrNotExist
+	}
+	write := func() error {
+		timeout := transportWriteTimeout
+		if previewID != "" {
+			a.displayMu.Lock()
+			_, active := a.displayStreams[previewID]
+			a.displayMu.Unlock()
+			if !active {
+				return nil
+			}
+			timeout = 3 * time.Second
+		}
+		a.sessionMu.Lock()
+		a.nextOutboundSequence++
+		msg := outbound{c, a.sessionID, a.nextOutboundSequence, a.sessionKeys[purpose], timeout}
+		a.sessionMu.Unlock()
+		if msg.session == "" {
+			return net.ErrClosed
+		}
+		return send(msg)
+	}
+	if previewID != "" {
+		// There is one capture producer. Drop the superseded frame, if any.
+		select {
+		case <-c.preview:
+		default:
+		}
+		select {
+		case <-c.done:
+			return net.ErrClosed
+		case c.preview <- write:
+			return nil
+		}
+	}
+	result := make(chan error, 1)
+	select {
+	case <-c.done:
+		return net.ErrClosed
+	case c.control <- func() error {
+		err := write()
+		result <- err
+		return err
+	}:
+		return <-result
+	}
+}
+
+func (conn *agentConnection) send(kind string, value any, timeout time.Duration) error {
 	payload, err := json.Marshal(value)
 	if err != nil {
 		return err
 	}
-	frame, err := json.Marshal(protocol.Frame{Type: kind, Payload: payload})
-	if err != nil {
-		return err
-	}
-	a.connectionMu.RLock()
-	conn := a.connection
-	a.connectionMu.RUnlock()
-	if conn == nil {
-		return os.ErrNotExist
-	}
-	conn.writeMu.Lock()
-	defer conn.writeMu.Unlock()
-	ctx, cancel := context.WithTimeout(context.Background(), transportWriteTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	err = wsconn.WriteText(ctx, conn.ws, frame)
-	if err != nil {
-		_ = conn.ws.CloseNow()
-	}
-	return err
+	return wsconn.WriteJSON(ctx, conn.ws, protocol.Frame{Type: kind, Payload: payload})
 }
 
 // boundedDiagnostic keeps peripheral text within the signed wire contract and valid UTF-8.

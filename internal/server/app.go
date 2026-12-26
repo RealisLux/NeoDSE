@@ -189,7 +189,11 @@ func (s *Server) serveHTTPS(ctx context.Context, configPath string) error {
 		}
 	}()
 	serveErrors := make(chan error, len(listeners)+1)
-	agentListener, err := net.Listen("tcp", s.config.Server.AgentListen)
+	agentNetwork, err := config.AgentNetwork(s.config.Server.AgentListen)
+	if err != nil {
+		return err
+	}
+	agentListener, err := net.Listen(agentNetwork, s.config.Server.AgentListen)
 	if err != nil {
 		return fmt.Errorf("agent listener: %w", err)
 	}
@@ -230,6 +234,7 @@ func (s *Server) serveHTTPS(ctx context.Context, configPath string) error {
 		}
 	}
 	s.httpWorkers.Wait()
+	s.dispatch.workers.Wait()
 	return runErr
 }
 

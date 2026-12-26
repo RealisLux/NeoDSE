@@ -49,6 +49,8 @@ func (device *diagnosticCECAdapter) Poll(uint8) (bool, error) { return device.au
 // ImageViewOn returns the simulated wake-up transmission outcome.
 func (device *diagnosticCECAdapter) ImageViewOn(uint8) error { return device.commandErr }
 
+func (device *diagnosticCECAdapter) ToggleMute(uint8) error { return device.commandErr }
+
 // PowerStatus returns the simulated display observation.
 func (device *diagnosticCECAdapter) PowerStatus(uint8) (cec.PowerStatus, error) {
 	return device.power, device.statusErr
@@ -253,5 +255,42 @@ func TestDisplayCommandReportsHardwareFailure(t *testing.T) {
 	agent := &Agent{displayController: func(instruction.DisplayOperation) error { return errors.New("CEC unavailable") }}
 	if _, err := agent.executeCommand(instruction.NewCommand(instruction.DisplayCommand{Operation: instruction.DisplayOn})); err == nil {
 		t.Fatal("display command unexpectedly succeeded")
+	}
+}
+
+// TestCECActionsDoNotReplaceObservations simulates a TV that acknowledges a
+// wake command but remains in standby, then stops replying to power probes.
+func TestCECActionsDoNotReplaceObservations(t *testing.T) {
+	device := &diagnosticCECAdapter{power: cec.PowerStandby}
+	agent := &Agent{cecDevice: device}
+	agent.config.CEC.Enabled = true
+	agent.refreshCECStatusIfDue()
+	action := func(op instruction.DisplayOperation) {
+		t.Helper()
+		result, err := agent.executeCommand(instruction.NewCommand(instruction.DisplayCommand{Operation: op}))
+		if err != nil || result.value != "" {
+			t.Fatalf("%s result=%+v error=%v", op, result, err)
+		}
+	}
+	_, _, before := agent.currentCECStatus()
+	action(instruction.DisplayOn)
+	if power, _, checked := agent.currentCECStatus(); power != "standby" || checked != before {
+		t.Fatal("successful transmission changed the last observation")
+	}
+	agent.refreshCECStatusIfDue()
+	power, _, after := agent.currentCECStatus()
+	if power != "standby" || !after.After(before) {
+		t.Fatal("next heartbeat did not verify actual standby state")
+	}
+	device.statusErr = cec.ErrReplyTimeout
+	action(instruction.DisplayMute)
+	agent.refreshCECStatusIfDue()
+	if power, _, checked := agent.currentCECStatus(); power != "standby" || checked != after {
+		t.Fatal("mute changed the last observation")
+	}
+	action(instruction.DisplayOn)
+	agent.refreshCECStatusIfDue()
+	if power, _, checked := agent.currentCECStatus(); power != "unknown" || !checked.After(after) {
+		t.Fatal("failed probe did not report unknown power")
 	}
 }

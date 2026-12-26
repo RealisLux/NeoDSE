@@ -28,19 +28,11 @@ Third-party components
 Third-party components retain their own licenses and copyright notices.
 NeoDSE's MIT License does not replace those terms.
 
-For embedded Swagger UI and its bundled components, source distributions include:
-  - internal/swagger/vendor/LICENSE
-  - internal/swagger/vendor/swagger-ui-bundle.js.LICENSE.txt
-  - internal/swagger/vendor/THIRD-PARTY-NOTICES
-
 Each binary package includes a component-specific THIRD-PARTY-NOTICES file
 covering its linked Go dependencies and embedded assets. DEB packages install
 NOTICE, THIRD-PARTY-NOTICES and the project's MIT License (named copyright) in
 /usr/share/doc/neodse-client/ or /usr/share/doc/neodse-server/. Server RPMs install
 NOTICE, THIRD-PARTY-NOTICES and LICENSE in /usr/share/licenses/neodse-server/.
-
-The server also provides the full embedded Swagger license and notices at:
-  /docs/swagger-ui-bundle.js.LICENSE.txt
 
 System libraries and external programs supplied by the Linux distribution have
 their own licenses and notices in the corresponding distribution packages.

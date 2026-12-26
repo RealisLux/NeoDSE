@@ -18,7 +18,7 @@ import (
 	"fmt"
 	"math/big"
 	"net"
-	"net/netip"
+
 	"os"
 	"path/filepath"
 	"strings"
@@ -134,8 +134,7 @@ type bootstrapPlan struct {
 func parseBootstrapOptions(args []string) (bootstrapOptions, error) {
 	var options bootstrapOptions
 	f := flag.NewFlagSet("bootstrap", flag.ContinueOnError)
-	f.StringVar(&options.configPath, "config", config.DefaultServerPath, "controller configuration path")
-	f.StringVar(&options.proxyPath, "proxy-config", config.DefaultProxyPath, "proxy configuration path")
+	options.configPath, options.proxyPath = config.DefaultServerPath, config.DefaultProxyPath
 	f.StringVar(&options.endpoint, "agent-url", "", "advertised wss://hostname:port")
 	f.StringVar(&options.agentListen, "agent-listen", "0.0.0.0:8443", "agent listener IP address and TCP port")
 	f.StringVar(&options.adminName, "admin-name", "initial-admin", "initial administrator account")
@@ -150,7 +149,7 @@ func parseBootstrapOptions(args []string) (bootstrapOptions, error) {
 	if _, err := config.WSSOrigin(options.endpoint); err != nil {
 		return options, err
 	}
-	if addr, err := netip.ParseAddrPort(options.agentListen); err != nil || addr.Port() == 0 {
+	if _, err := config.AgentNetwork(options.agentListen); err != nil {
 		return options, errors.New("invalid --agent-listen address")
 	}
 	if err := normalizeBootstrapOptions(&options); err != nil {
@@ -164,23 +163,11 @@ func parseBootstrapOptions(args []string) (bootstrapOptions, error) {
 	return options, nil
 }
 
-// normalizeBootstrapOptions validates operator input before prompting or writing
-// files. Absolute configuration paths also keep the generated TLS references
-// valid when an operator supplies a relative --config path.
+// normalizeBootstrapOptions validates the administrator name before prompting.
 func normalizeBootstrapOptions(options *bootstrapOptions) error {
 	options.adminName = strings.TrimSpace(options.adminName)
 	if options.adminName == "" || len(options.adminName) > 128 || !utf8.ValidString(options.adminName) || strings.ContainsRune(options.adminName, '\x00') {
 		return errors.New("--admin-name must be 1-128 bytes of valid UTF-8 without NUL")
-	}
-	for _, path := range []*string{&options.configPath, &options.proxyPath} {
-		if strings.TrimSpace(*path) == "" {
-			return errors.New("bootstrap configuration paths must not be empty")
-		}
-		absolute, err := filepath.Abs(*path)
-		if err != nil {
-			return fmt.Errorf("resolve bootstrap configuration path: %w", err)
-		}
-		*path = absolute
 	}
 	return nil
 }
@@ -203,12 +190,7 @@ func checkBootstrapAuthorityPath(databasePath string) error {
 // checkBootstrapTargets is repeated under the provisioning lock after input,
 // so an earlier successful preflight never authorizes replacing newer files.
 func checkBootstrapTargets(options bootstrapOptions) error {
-	if _, err := os.Lstat(filepath.Join(filepath.Dir(options.configPath), "transport.yaml")); err == nil {
-		return errors.New("legacy transport configuration found; use a clean installation")
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	// Distinct flags can still name the same file through ../ or a symlinked
+	// Check even fixed paths for aliases through a symlinked
 	// parent. Refuse aliases before one output can overwrite another format.
 	paths := []string{options.databasePath, storekey.Path(options.databasePath), options.databasePath + "-wal", options.databasePath + "-shm", options.databasePath + "-journal",
 		options.configPath, options.proxyPath, options.certPath, options.keyPath, options.agentCertPath, options.agentKeyPath}
@@ -295,10 +277,10 @@ func buildBootstrapPlan(options bootstrapOptions) (bootstrapPlan, error) {
 	serverConfig.Server.LogLevel = "info"
 	serverConfig.Server.Database = options.databasePath
 	serverConfig.Server.PlaintextDatabase = options.plaintextDatabase
-	serverConfig.Server.EventRetentionDays = 30
+	serverConfig.SetDefaults()
 	var proxyConfig config.Proxy
 
-	proxyConfig.Proxy.Listen = "127.0.0.1:3128"
+	proxyConfig.Proxy.Listen = serverConfig.Server.ContentProxy
 	proxyConfig.Proxy.BackendURL = "https://" + serverConfig.Server.APIListen
 	proxyConfig.Proxy.InternalPSK = proxyPSK
 	proxyConfig.Proxy.TLSCA = options.certPath

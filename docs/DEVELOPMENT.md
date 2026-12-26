@@ -44,9 +44,12 @@ without changing NeoDSE's module. Follow the
 [golangci-lint installation guide](https://golangci-lint.run/docs/welcome/install/)
 for that command.
 
-From the repository root:
+Run these commands from the repository root. Build the pinned nFPM tool
+first. The package tests use `build/tools/nfpm` and the release check rejects
+skipped package tests.
 
 ```bash
+make packaging-tools
 make all
 make verify
 make verify-security
@@ -247,6 +250,8 @@ requires a compatible serial controller.
 | --- | --- |
 | `github.com/ncruces/go-sqlite3` | SQLite translated to pure Go, with the AES-XTS VFS that encrypts the controller database |
 | `github.com/coder/websocket` | Bounded controller/agent WebSocket framing |
+| `github.com/go-ldap/ldap/v3` | Directory authentication and group lookup |
+| `github.com/pquerna/otp` | Time-based one-time passwords |
 | `go.yaml.in/yaml/v3` | Strict local configuration |
 | `golang.org/x/crypto` | XTS mode for the database and Argon2id for its passphrase |
 | `golang.org/x/sys` | Linux CEC system calls, deadline-bound serial configuration and terminal control |
@@ -262,15 +267,12 @@ The store wraps the driver's public XTS VFS in
 its no-follow file opens. Keep `TestOpenRefusesSymlinks` passing when updating
 the driver: root maintenance commands also open this service-owned database.
 
-The wrapper also synchronizes the parent directory when it creates a WAL or
-journal, and after the initial database reservation. The driver does not:
-`(*vfsFile).Sync` in `go-sqlite3 v0.35.6`'s `vfs/file.go` opens the parent
-directory but syncs the file again, and ignores a failed directory open. Without
-the wrapper, a new journal name may not survive power loss despite
-`synchronous=FULL`. `TestJournalDirectorySyncPrecedesWrites` checks real
-encrypted writes and fails when directory synchronization fails. On driver
-updates, keep it passing, and remove the workaround only after upstream syncs new
-directory entries and reports failures.
+NeoDSE synchronizes the parent directory after reserving the database and
+when creating a WAL or journal. In `go-sqlite3 v0.38.1`, `(*vfsFile).Sync`
+in `vfs/file.go` syncs the directory but ignores a failure to open it.
+NeoDSE treats that failure as an error because the new directory entry could
+be lost on power failure. Keep `TestJournalDirectorySyncPrecedesWrites`
+passing on driver updates.
 
 GTK, WebKitGTK, JSON-GLib, Weston, ALSA, systemd and SELinux are
 distribution dependencies. HDMI-CEC uses the kernel ABI directly.
@@ -319,8 +321,6 @@ repositories skip that API check. Require the CI quality jobs (including workflo
 validation) and dependency review where available. There is no separate tooling
 audit workflow to require or maintain.
 
-Swagger UI 5.33.3 is vendored with licenses, provenance and checksums in
-[its vendor record](../internal/swagger/vendor/README.md).
 Before adding a dependency, check its maintenance, license, vulnerabilities and
 transitive modules, and explain why existing code or libraries are insufficient.
 Record analyzer exceptions and accepted advisories for runtime or vendored
@@ -333,14 +333,15 @@ releases without `-u`; leave unrelated indirect dependencies unchanged. Review
 any indirect changes required by a direct update. Dependabot continues weekly
 runtime updates; CI and release builds use the committed versions.
 
-1. **Update the five runtime modules**, from the repository root. Like Make and
+1. **Update the direct runtime modules** from the repository root. Like Make and
    CI, set `GOTOOLCHAIN=local`: an update that needs a newer Go release then
    stops with `requires go >= ...` instead of downloading another toolchain and
    raising the `go` line. In that case, [update Go](#update-go) first.
 
    ```bash
    export GOTOOLCHAIN=local
-   go get github.com/coder/websocket@latest github.com/ncruces/go-sqlite3@latest \
+   go get github.com/coder/websocket@latest github.com/go-ldap/ldap/v3@latest \
+     github.com/ncruces/go-sqlite3@latest github.com/pquerna/otp@latest \
      go.yaml.in/yaml/v3@latest golang.org/x/crypto@latest golang.org/x/sys@latest
    ```
 
@@ -412,7 +413,7 @@ version in Makefile and CI together.
 Keep each change focused. Add regression tests for changed behavior, including
 denial and dependency failure at security boundaries. Update OpenAPI and the
 relevant administrator or operator guides when changing the API, configuration,
-provisioning or upgrade behavior.
+provisioning or storage behavior.
 
 Run `make verify` for every change. Add `make verify-security` for Go or
 dependency changes and `make verify-native verify-native-sanitize` for C changes.
@@ -439,11 +440,13 @@ Read the failing test and verify that the underlying security behavior still
 holds, including its behavioral regression tests, before updating the expected
 string. Do not remove or weaken a guard just to make the check pass.
 
-- **Database:** add contiguous immutable migrations for schema changes; never edit
-  an applied migration. Keep queries in `internal/store`, use STRICT tables,
-  constraints and prepared parameters, and test migration/rollback/retention
-  behavior. Commit state before delivery; store transient commands in canonical
-  `command_json`.
+- **Edit the [database schema](../internal/store/schema.sql) directly.**
+  Bootstrap installs it once. For an incompatible change, increment
+  `PRAGMA user_version` in `schema.sql` and `databaseSchemaVersion` in `store.go` together
+  and test that the previous format is refused. Keep queries in `internal/store`,
+  use STRICT tables, constraints and bound parameters. Test creation, reopen,
+  transaction rollback and retention in both storage modes. Commit state before
+  delivery.
 - **Protocol:** a breaking change increments the version and replaces the contract
   across controller, agent, tests and architecture documentation. Authenticate
   session/sequence fields; never persist session data or signatures as desired state.
@@ -455,12 +458,10 @@ string. Do not remove or weaken a guard just to make the check pass.
 - **API:** change handlers and OpenAPI together. Keep bounded object-only JSON,
   content types, unknown-field rejection, method limits, scoped RBAC and
   `{code,message,request_id}` errors. Test denial and dependency failure.
-- **Swagger:** follow the vendor provenance record, preserve bundled notices and
-  update `MANIFEST.sha256`. Retain `validatorUrl: null`,
-  `persistAuthorization: false` and CSP/header tests.
-- **Packages:** keep client runtime state in the documented volatile `/run`
-  directories and server state under `/var/lib/neodse`. Keep upgrades/removals
-  safe and the privileged stop hook limited to fixed power actions.
+- **Packages** keep renderer state in the documented volatile `/run`
+  directories. Store managed settings and sound files under `/var/lib/neodse-agent`
+  and controller data under `/var/lib/neodse`. Preserve administrator
+  state on reinstall and removal. Limit the privileged stop hook to its fixed actions.
   Compile each EL policy on its target and inspect
   actual service sandboxes and SELinux denials.
 

@@ -26,6 +26,7 @@ type DesiredRecord struct {
 
 // DesiredChange describes the portion of a complete state changed by one typed route.
 type DesiredChange struct {
+	Version string // Optional reviewed version. Checked inside the write transaction.
 	Content *instruction.ContentState
 	StartAt *int64
 }
@@ -57,6 +58,14 @@ func (store *Store) UpdateDesiredStates(ctx context.Context, tenant, eventID, so
 		return nil, err
 	}
 	defer tx.Rollback()
+	if change.Version != "" {
+		if len(targets) != 1 {
+			return nil, ErrInvalidState
+		}
+		if err := checkVersion(ctx, tx, tenant, Scope{}, targets[0], change.Version, false); err != nil {
+			return nil, err
+		}
+	}
 	records, err := updateDesired(ctx, tx, tenant, eventID, source, targets, change, now)
 	if err != nil {
 		return nil, err
@@ -93,7 +102,7 @@ func updateDesired(ctx context.Context, tx *sql.Tx, tenant, eventID, source stri
 		record.UpdatedAt = now.UTC()
 		// The target records the revision it delivers so a later acceptance of
 		// this or a newer revision can resolve it after reconnection.
-		if _, err := tx.ExecContext(ctx, `INSERT INTO event_targets(tenant_id,event_id,agent_id,desired_generation,desired_revision) VALUES(?,?,?,?,?)`,
+		if _, err := tx.ExecContext(ctx, `INSERT INTO event_targets(tenant_id,event_id,agent_id,operation,desired_generation,desired_revision) VALUES(?,?,?,'desired_state',?,?)`,
 			tenant, eventID, agentID, record.Generation, record.Revision); err != nil {
 			return nil, err
 		}

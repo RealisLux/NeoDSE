@@ -49,7 +49,7 @@ int main(int argc, char** argv)
     const char* stage = g_file_test("/etc/neodse/agent.yaml", G_FILE_TEST_EXISTS)
         ? "pairing_check"
         : "pairing_required";
-    webview_set_default_status("", "", "", stage, "info", "");
+    webview_set_default_status("", "", "", stage, "info", "", FALSE);
     if (!ipc_start(main_loop))
     {
         fprintf(stderr, "neodse-ui: IPC initialization failed\n");

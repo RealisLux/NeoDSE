@@ -14,8 +14,8 @@ import (
 	"testing"
 )
 
-// TestPackageNoticesIncludeEmbeddedLicenses exercises notice generation with controlled Go build metadata.
-func TestPackageNoticesIncludeEmbeddedLicenses(t *testing.T) {
+// TestPackageNoticesIncludeDependencyLicenses exercises notice generation with controlled Go build metadata.
+func TestPackageNoticesIncludeDependencyLicenses(t *testing.T) {
 	directory := t.TempDir()
 	moduleDirectory := filepath.Join(directory, "dependency")
 	toolchainDirectory := filepath.Join(directory, "goroot")
@@ -53,10 +53,6 @@ esac
 		t.Fatal(err)
 	}
 	root := repositoryRoot(t)
-	supplement, err := os.ReadFile(filepath.Join(root, "internal", "swagger", "vendor", "THIRD-PARTY-NOTICES"))
-	if err != nil {
-		t.Fatal(err)
-	}
 	for _, component := range []string{"client", "server"} {
 		t.Run(component, func(t *testing.T) {
 			outputPath := filepath.Join(directory, component+"-notices.txt")
@@ -75,15 +71,6 @@ esac
 				if !strings.Contains(string(notices), required) {
 					t.Errorf("package omits %s", required)
 				}
-			}
-			if component == "server" {
-				for _, required := range []string{string(supplement), "Apache License", "DOMPurify"} {
-					if !strings.Contains(string(notices), required) {
-						t.Errorf("server package omits embedded license material: %q", required)
-					}
-				}
-			} else if strings.Contains(string(notices), string(supplement)) {
-				t.Error("client package includes Swagger notices without embedding Swagger")
 			}
 		})
 	}

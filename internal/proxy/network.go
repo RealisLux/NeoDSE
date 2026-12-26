@@ -19,6 +19,8 @@ import (
 	"github.com/RealisLux/NeoDSE/internal/destination"
 )
 
+var errAddressDenied = errors.New("destination resolved only to denied addresses")
+
 // safeDialContext resolves once, filters every address, and dials only an approved numeric IP.
 func (p *Proxy) safeDialContext(ctx context.Context, _, address string) (net.Conn, error) {
 	// DNS resolution and every connection attempt share one deadline.
@@ -59,7 +61,7 @@ func (p *Proxy) dialResolvedAddresses(ctx context.Context, port string, addresse
 	if len(failures) > 0 {
 		return nil, fmt.Errorf("approved destinations unavailable: %w", errors.Join(failures...))
 	}
-	return nil, errors.New("destination resolved only to denied addresses")
+	return nil, errAddressDenied
 }
 
 // dialDestination uses the secure production dialer unless a test seam is installed.

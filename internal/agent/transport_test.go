@@ -271,7 +271,7 @@ func TestExpiredCommandIsReportedWithoutResettingSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer ws.CloseNow()
-	agent.connection = &agentConnection{ws: ws}
+	agent.connection.Store(newAgentConnection(t.Context(), ws))
 
 	now := time.Now().UTC()
 	message := protocol.Command{

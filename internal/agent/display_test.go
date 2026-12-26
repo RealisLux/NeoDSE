@@ -6,8 +6,11 @@
 package agent
 
 import (
+	"context"
+	"net"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/RealisLux/NeoDSE/internal/config"
@@ -63,4 +66,63 @@ func TestDisplayFreshnessAndShape(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The preview writer is blocked on an in-flight message. Control traffic must
+// take the next message boundary. Superseded and closed previews use no sequence.
+func TestPreviewYieldsToControl(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a, _ := newSessionAgent(t)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		a.connection.Store(newAgentConnection(ctx, nil))
+		a.displayStreams = map[string]net.Conn{"stream": nil}
+		release := make(chan struct{})
+		var order []string
+		enqueue := func(stream, label string) error {
+			return a.submit(keyderivation.TransportDisplay, stream, func(m outbound) error {
+				order = append(order, label)
+				if m.session != "session-1" || m.sequence != uint64(len(order)) {
+					t.Errorf("wrong session or sequence for %s: %q %d", label, m.session, m.sequence)
+				}
+				if label == "first" {
+					<-release
+				}
+				return nil
+			})
+		}
+		if err := enqueue("stream", "first"); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		if !a.sessionMu.TryLock() {
+			t.Fatal("blocked write retained the session lock")
+		}
+		a.sessionMu.Unlock()
+		for _, label := range []string{"old", "new"} {
+			if err := enqueue("stream", label); err != nil {
+				t.Fatal(err)
+			}
+		}
+		go func() {
+			if err := enqueue("", "control"); err != nil {
+				t.Error(err)
+			}
+		}()
+		synctest.Wait()
+		close(release)
+		synctest.Wait()
+		if err := enqueue("closed", "revoked"); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		if got := strings.Join(order, ","); got != "first,control,new" || a.nextOutboundSequence != 3 {
+			t.Fatalf("write order=%s, sequence=%d", got, a.nextOutboundSequence)
+		}
+		cancel()
+		<-a.connection.Load().done
+		if err := enqueue("", "after"); err != net.ErrClosed {
+			t.Fatalf("writer survived teardown: %v", err)
+		}
+	})
 }

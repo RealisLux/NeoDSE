@@ -63,9 +63,9 @@
           <button data-view="sounds" data-purpose="manage tenant alert audio">Sound library</button>
         </div>
       </nav>
-      <a href="/docs/" target="_blank" rel="noopener">
+      <a href="/openapi.yaml" download="openapi.yaml">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6Q8 3 2 5v14q6-2 10 1 4-3 10-1V5q-6-2-10 1v14"/></svg>
-        API documentation
+        Download OpenAPI
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 18 18 6M7 6h11v11"/></svg>
       </a>
       <div id="account" class="hidden">
@@ -232,6 +232,7 @@
                       Choose a display in the header
                     </p>
                   </div>
+                  <button id="live-preview" class="button hidden" type="button" disabled>Start live preview</button>
                   <span class="status offline" id="selected-status"><span class="dot"></span><span class="status-label">—</span></span>
                 </div>
                 <div class="display" id="preview">

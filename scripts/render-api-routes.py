@@ -13,6 +13,7 @@ import re
 ROOT = Path(__file__).resolve().parent.parent
 PREFIX = "/api/v1"
 COLORS = {
+    "Targets": "#1d4ed8", "Support": "#92400e", "Scope": "#365314",
     "Groups": "#4338ca", "Identity": "#036982", "View": "#2563eb", "Content": "#15803d", "Alert": "#7c3aed",
     "CEC": "#c2410c", "System": "#be123c", "Controller": "#475569",
     "Tenant": "#0f766e", "Members": "#854d0e", "Schedules": "#a21caf",
@@ -52,8 +53,13 @@ def registered_routes():
         r'action\("([^"]+)", cap(\w+), s\.\w+, ([^)]+)\)', source
     ):
         for prefix in prefixes:
+            if path == "/{operation}" and prefix.endswith("/broadcast"):
+                continue
             for method in re.findall(r'http\.Method(\w+)', verbs):
                 routes[methods[method], prefix.removeprefix(PREFIX) + path] = capability
+    for prefix in prefixes:
+        for verb in (["GET"] if prefix.endswith("/{agentId}") else []) + ["PUT", "DELETE"]:
+            routes[verb, prefix.removeprefix(PREFIX) + "/schedule"] = "Schedules"
     if not routes:
         raise ValueError("No API registrations found")
     return routes
@@ -137,9 +143,9 @@ def render():
         ("GET", "/session", "Global account ID and explicit global and tenant roles"),
         ("GET", tenant + "/agents", "List displays in the selected tenant"),
         ("GET", agent, "Last reported agent status and authentication state"),
-        ("GET", agent + "/state", "Controller-authoritative desired content and revision"),
+        ("GET", agent + "/state", "content_manager · Desired content and revision"),
         ("GET", agent + "/display/status", "Last reported HDMI-CEC display status"),
-        ("GET", agent + "/display/stream", "Read-only live stream; one viewer per display"),
+        ("GET", agent + "/display/stream", "viewer · Read-only live stream, one viewer per display"),
         ("GET", tenant + "/system/status", "Controller database readiness"),
         ("GET", tenant + "/events/{eventId}", "Durable delivery outcomes and receipts for one tenant"),
     ])
@@ -150,10 +156,10 @@ def render():
         ("POST", agent + "/playlist/reload", "Reload active pages without changing playback timing"),
         ("POST", agent + "/proxy/revoke", "Revoke content-proxy permissions"),
     ])
-    y = card(24, y, "SCHEDULING", "Functional roles can read · schedule_manager can edit", "Schedules", [
-        ("GET", agent + "/schedules", "Read the optional weekly screen-power schedule"),
-        ("POST", agent + "/schedules", "Create or replace the weekly schedule"),
-        ("DELETE", agent + "/schedules", "Delete the weekly schedule"),
+    y = card(24, y, "SCHEDULING", "schedule_manager · Read and edit weekly power schedules", "Schedules", [
+        ("GET", agent + "/schedule", "Read the optional weekly screen-power schedule"),
+        ("PUT", agent + "/schedule", "Create or replace the weekly schedule"),
+        ("DELETE", agent + "/schedule", "Delete the weekly schedule"),
     ])
     left = card(24, y, "TENANTS", "controller_admin manages tenants · Both admin roles can inspect assignments", "Controller", [
         ("GET", "/tenants", "List accessible tenants and caller roles"),
@@ -166,7 +172,7 @@ def render():
         ("DELETE", tenant + "/members/{accountId}", "Remove tenant access"),
     ])
     y = card(1496, 130, "DEVICE AND HOST CONTROL", "Roles: cec_manager for display actions · system_operator for host actions", "System", [
-        ("GET", agent + "/diagnostics", "Read recent and live service logs with system_operator"),
+        ("GET", agent + "/diagnostics", "Read recent and live service logs with support"),
         ("POST", agent + "/{operation}", "restart (renderer), reboot or shutdown (Linux host)"),
         ("POST", agent + "/display/{operation}", "on / off / active / mute / volup / voldown via HDMI-CEC"),
         ("POST", agent + "/display/volume", "Set the absolute HDMI-CEC audio volume"),
@@ -181,8 +187,8 @@ def render():
     def operations(scope):
         return [
             ("GET", scope + "/state", "Inspect common settings and differences"),
-            ("POST", scope + "/schedules", "Publish weekly power times"),
-            ("DELETE", scope + "/schedules", "Remove weekly power times"),
+            ("PUT", scope + "/schedule", "Publish weekly power times"),
+            ("DELETE", scope + "/schedule", "Remove weekly power times"),
             ("PUT", scope + "/playlist", "Replace playlists across selected displays"),
             ("DELETE", scope + "/playlist", "Clear playlists across selected displays"),
             ("POST", scope + "/playlist/sync", "Synchronize saved playlist timing"),
@@ -193,8 +199,7 @@ def render():
             ("POST", scope + "/border", "Highlight scoped screens with a screen border"),
             ("POST", scope + "/sound/{profile}", "Play info / warning / critical notification audio"),
             ("POST", scope + "/serial", "Send a structured peripheral action"),
-            ("POST", scope + "/{operation}", "restart / reboot / shutdown; per-target outcomes"),
-        ]
+        ] + ([] if scope == broadcast else [("POST", scope + "/{operation}", "restart / reboot / shutdown for reviewed members")])
 
     group = tenant + "/groups/{groupId}"
     card(24, left, "DISPLAY GROUPS", "Use the current revision for group actions · The matching single-display role applies", "Groups", [
@@ -302,7 +307,7 @@ def render():
                 text(952, 2438, "including empty groups in the tenant.", 17),
                 text(952, 2474, "New ungrouped displays start blank.", 17)))
     out.append(rect(24, 2544, 2352, 236, "#eff6ff"))
-    legend = [("Identity", "authenticated account"), ("View", "any functional role"),
+    legend = [("Identity", "authenticated account"), ("Targets", "any functional role"), ("View", "viewer"), ("Support", "support"), ("Scope", "content or schedule access"),
               ("Content", "content_manager"), ("CEC", "cec_manager"), ("Alert", "alert_operator"),
               ("System", "system_operator"), ("Schedules", "schedule_manager"), ("Controller", "controller_admin"),
               ("Tenant", "tenant_admin"), ("Members", "membership management"), ("Groups", "tenant admin or functional role")]

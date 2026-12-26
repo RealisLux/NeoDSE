@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"maps"
 	"mime"
 	"net/http"
 	"strconv"
@@ -161,62 +162,76 @@ func (s *Server) dispatchSystemOperation(w http.ResponseWriter, r *http.Request,
 
 // dispatchDesiredChange commits state and event metadata before attempting delivery.
 func (s *Server) dispatchDesiredChange(w http.ResponseWriter, r *http.Request, target string, change store.DesiredChange) {
+	change.Version = r.Header.Get("X-NeoDSE-Version")
 	eventID := generateEventID()
+	tenant := r.PathValue("tenantId")
 	var records []store.DesiredRecord
-	var err error
-	if target == broadcastTarget {
-		records, err = s.store.PublishScope(r.Context(), r.PathValue("tenantId"), eventID, requestScope(r), change, s.now())
-	} else {
-		records, err = s.store.UpdateDesiredStates(r.Context(), r.PathValue("tenantId"), eventID, "http-api", []string{target}, change, s.now())
-	}
+	err := s.admit(target, func() error {
+		var err error
+		if target == broadcastTarget {
+			records, err = s.store.PublishScope(r.Context(), tenant, eventID, requestScope(r), change, s.now())
+		} else {
+			records, err = s.store.UpdateDesiredStates(r.Context(), tenant, eventID, "http-api", []string{target}, change, s.now())
+		}
+		if err != nil {
+			return err
+		}
+		// A timing-only change lets a running renderer keep its documents.
+		apply := ""
+		if change.StartAt != nil && change.Content == nil {
+			apply = "playback"
+		}
+		s.enqueueDesired(records, eventID, apply)
+		return nil
+	})
 	if err != nil {
 		scopeError(w, err)
-		return
-	}
-	if len(records) == 0 {
+	} else if len(records) == 0 {
 		w.WriteHeader(http.StatusNoContent)
-		return
+	} else {
+		writeQueuedEvent(w, eventID)
 	}
-	// A timing-only change lets a running renderer keep its documents.
-	apply := ""
-	if change.StartAt != nil && change.Content == nil {
-		apply = "playback"
-	}
-	// The whole operation is committed. Finish its bounded delivery attempts
-	// even if the requesting client disconnects during an earlier target.
-	for _, record := range records {
-		_ = s.publishDesiredStateWithApply(record, eventID, apply)
-	}
-	writeQueuedEvent(w, eventID)
 }
 
-// dispatchCommand commits one expiring command before attempting delivery.
+// dispatchCommand binds each transient action to the session at admission.
 func (s *Server) dispatchCommand(w http.ResponseWriter, r *http.Request, target string, command instruction.Command) {
-	if target != broadcastTarget {
-		if session := s.sessionFor(target); session == nil || session.tenantID != r.PathValue("tenantId") {
-			writeAPIErrorCode(w, http.StatusConflict, "agent_offline", "agent offline")
-			return
+	tenant, eventID := r.PathValue("tenantId"), generateEventID()
+	err := s.admit(target, func() error {
+		now := s.now().UTC()
+		var records []store.PendingCommand
+		var err error
+		var sessions map[string]*agentSession
+		if target == broadcastTarget {
+			s.mu.RLock()
+			sessions = maps.Clone(s.sessions)
+			s.mu.RUnlock()
+			records, err = s.store.ScopeCommand(r.Context(), tenant, eventID, requestScope(r), command, now, func(id string) bool {
+				return sessions[id] != nil && sessions[id].tenantID == tenant
+			})
+		} else {
+			session := s.sessionFor(target)
+			if session == nil || session.tenantID != tenant {
+				return errAgentOffline
+			}
+			sessions = map[string]*agentSession{target: session}
+			records, err = s.store.CreateCommand(r.Context(), tenant, eventID, "http-api", []string{target}, command, now, now.Add(5*time.Minute))
 		}
-	}
-	now := time.Now().UTC()
-	eventID := generateEventID()
-	var records []store.PendingCommand
-	var err error
-	if target == broadcastTarget {
-		records, err = s.store.ScopeCommand(r.Context(), r.PathValue("tenantId"), eventID, requestScope(r), command, now)
-	} else {
-		records, err = s.store.CreateCommand(r.Context(), r.PathValue("tenantId"), eventID, "http-api", []string{target}, command, now, now.Add(5*time.Minute))
-	}
-	if err != nil {
+		if err != nil {
+			return err
+		}
+		for _, record := range records {
+			session := sessions[record.AgentID]
+			s.dispatch.enqueue(record.AgentID, func() { s.deliverToSession(record, session) })
+		}
+		return nil
+	})
+	if errors.Is(err, errAgentOffline) {
+		writeAPIErrorCode(w, http.StatusConflict, "agent_offline", "agent offline")
+	} else if err != nil {
 		scopeError(w, err)
-		return
+	} else {
+		writeQueuedEvent(w, eventID)
 	}
-	// Durable targets belong to the committed operation, so cancellation of
-	// the HTTP response must not leave later targets unattempted.
-	for _, record := range records {
-		s.deliverCommand(record)
-	}
-	writeQueuedEvent(w, eventID)
 }
 
 // decodeJSONBody enforces one strict, bounded application/json value.

@@ -25,7 +25,7 @@ type scheduleRequest struct {
 	Days            []string `json:"days"`
 	PowerOn         string   `json:"power_on"`
 	PowerOff        string   `json:"power_off"`
-	Enabled         bool     `json:"enabled"`
+	Enabled         *bool    `json:"enabled"`
 	ReminderEnabled *bool    `json:"reminder_enabled"`
 }
 type scheduledTransition struct {
@@ -42,9 +42,9 @@ type scheduledWarning struct {
 	expiresAt  time.Time
 }
 
-// listSchedulesRoute returns all schedules owned by one agent.
-func (s *Server) listSchedulesRoute(w http.ResponseWriter, r *http.Request) {
-	out, err := s.store.Schedules(r.Context(), r.PathValue("tenantId"), r.PathValue("agentId"))
+// getScheduleRoute returns one weekly schedule or JSON null.
+func (s *Server) getScheduleRoute(w http.ResponseWriter, r *http.Request) {
+	out, err := s.store.Schedule(r.Context(), r.PathValue("tenantId"), r.PathValue("agentId"))
 	if err != nil {
 		writeAPIError(w, http.StatusServiceUnavailable, "database unavailable")
 		return
@@ -52,63 +52,34 @@ func (s *Server) listSchedulesRoute(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
-// createScheduleRoute validates and creates or replaces the one schedule owned by an agent.
-func (s *Server) createScheduleRoute(w http.ResponseWriter, r *http.Request) {
-	agentID := r.PathValue("agentId")
-	var request scheduleRequest
-	if !decodeJSONBody(w, r, &request) {
-		return
-	}
-	if request.ReminderEnabled == nil {
-		writeAPIError(w, http.StatusBadRequest, "reminder_enabled is required")
-		return
-	}
-	v := schedule{Days: request.Days, PowerOn: request.PowerOn, PowerOff: request.PowerOff, Enabled: request.Enabled, ReminderEnabled: *request.ReminderEnabled}
-	if err := validateSchedule(v); err != "" {
-		writeAPIError(w, http.StatusBadRequest, err)
-		return
-	}
-	v.TenantID = r.PathValue("tenantId")
-	v.ID = agentID
-	v.Days = normalizeDays(v.Days)
-	v.AgentID = agentID
-	if agentID == "" {
-		if err := s.store.SetScopeSchedule(r.Context(), v.TenantID, requestScope(r), &v); err != nil {
-			scopeError(w, err)
+// writeSchedule validates a replacement before changing any member or group default.
+func (s *Server) writeSchedule(w http.ResponseWriter, r *http.Request) {
+	var job *schedule
+	if r.Method == http.MethodPut {
+		var request scheduleRequest
+		if !decodeJSONBody(w, r, &request) {
 			return
 		}
-		writeJSON(w, http.StatusOK, v)
-		return
-	}
-	err := s.store.UpsertSchedule(r.Context(), v)
-	if err != nil {
-		writeAPIError(w, http.StatusInternalServerError, "could not create schedule")
-		return
-	}
-	writeJSON(w, http.StatusOK, v)
-}
-
-// deleteScheduleRoute removes one schedule owned by an agent.
-func (s *Server) deleteScheduleRoute(w http.ResponseWriter, r *http.Request) {
-	agentID := r.PathValue("agentId")
-	if agentID == "" {
-		if err := s.store.SetScopeSchedule(r.Context(), r.PathValue("tenantId"), requestScope(r), nil); err != nil {
-			scopeError(w, err)
+		if request.Enabled == nil || request.ReminderEnabled == nil {
+			writeAPIError(w, http.StatusBadRequest, "enabled and reminder_enabled are required")
 			return
 		}
+		job = &schedule{Days: request.Days, PowerOn: request.PowerOn, PowerOff: request.PowerOff, Enabled: *request.Enabled, ReminderEnabled: *request.ReminderEnabled}
+		if err := validateSchedule(*job); err != "" {
+			writeAPIError(w, http.StatusBadRequest, err)
+			return
+		}
+		job.Days = normalizeDays(job.Days)
+	}
+	if err := s.store.SetSchedule(r.Context(), r.PathValue("tenantId"), requestScope(r), r.PathValue("agentId"), job, r.Header.Get("X-NeoDSE-Version")); err != nil {
+		scopeError(w, err)
+		return
+	}
+	if job == nil {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	err := s.store.DeleteSchedule(r.Context(), r.PathValue("tenantId"), agentID, agentID)
-	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			writeAPIError(w, http.StatusNotFound, "schedule not found")
-			return
-		}
-		writeAPIError(w, http.StatusServiceUnavailable, "database unavailable")
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
+	writeJSON(w, http.StatusOK, job)
 }
 
 // validateSchedule returns a public validation message or an empty string.

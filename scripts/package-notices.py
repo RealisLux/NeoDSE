@@ -38,7 +38,7 @@ def notices(directory):
 def main():
     if len(sys.argv) < 4 or sys.argv[1] not in ("client", "server"):
         raise SystemExit("Usage: package-notices.py client|server OUTPUT BINARY...")
-    component, output, *binaries = sys.argv[1:]
+    _, output, *binaries = sys.argv[1:]
     dependencies = {}
     commands = []
     for binary in binaries:
@@ -88,10 +88,6 @@ def main():
             for path in notices(directory):
                 label = path.relative_to(modules[name]["Dir"])
                 sections.append(f"{name} {dependencies[name]} / {label}\n\n{path.read_text()}")
-    if component == "server":
-        sections.append("Embedded Swagger UI\n\n" + Path("internal/swagger/vendor/LICENSE").read_text())
-        sections.append("Embedded Swagger UI dependency notices\n\n" + Path("internal/swagger/vendor/swagger-ui-bundle.js.LICENSE.txt").read_text())
-        sections.append(Path("internal/swagger/vendor/THIRD-PARTY-NOTICES").read_text())
     Path(output).write_text("\n\n".join(sections))
 
 

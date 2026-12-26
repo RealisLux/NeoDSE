@@ -25,8 +25,8 @@ files, unexpected ownership and excessive permissions.
 | `/var/lib/neodse-agent/` and its `sounds/` directory | `neodse-agent:neodse-agent` `0700` |
 | `/var/lib/neodse-agent/settings.json` and cached `sounds/*.wav` files | `neodse-agent:neodse-agent` `0600` |
 
-For a custom path, pass `--config` and override the packaged systemd unit's explicit
-default path. For the agent, update both `ExecStartPre` and `ExecStart`. Give the service the required filesystem permissions and access.
+Bootstrap and enrollment use the packaged paths above. The agent and renderer
+both check for `/etc/neodse/agent.yaml` at startup.
 
 Edit each file on its service's host, preserve ownership and modes, then restart
 the service and check its journal. Keep secrets out of issue reports and examples.
@@ -59,20 +59,21 @@ Use only one trust source. The interactive CLI can instead write an
 automatically trusts an unknown certificate.
 
 The packaged service generates `agent.key` and `agent.crt` alongside
-`agent.yaml` on first startup. The agent retrieves its immutable ID from the
-controller by proving possession of that key. Keep each display's key private
-and unique. For an externally managed identity, set both `agent.tls_cert`
-and `agent.tls_key` to distinct absolute paths and install the files before
-starting the service. Custom identity paths are never populated automatically.
+`agent.yaml` on first startup. Keep each display’s key private and unique.
+The service renews its managed certificate during the last 30 days of validity,
+using the same key and display ID. An agent restart can briefly interrupt the connection.
+
+For external management, set `agent.tls_cert` and `agent.tls_key` to separate
+absolute paths outside the managed pair. Install both files before startup.
+The agent warns about approaching expiry. Renew these certificates yourself
+and restart the agent. A new key requires [replacement enrollment](DEPLOYMENT.md#rotate-or-remove-a-display).
 
 The packaged IPC endpoint is `/run/neodse/ui.sock`. Tests and custom packaging
 can set `agent.ui_socket` to match the renderer's `NEODSE_UI_SOCKET`.
 
-The controller with display groups requires a fresh database. Follow the
-[deployment guide](DEPLOYMENT.md#bootstrap) to bootstrap the controller,
-configure its address and trust settings on each display, and enroll the
-displays in their tenants. Configure logging, hardware and sound in the
-dashboard. The agent rejects these settings in `agent.yaml`.
+[Enroll the display](DEPLOYMENT.md#provision-displays) in its tenant.
+Configure logging, hardware and sound in the dashboard. The agent rejects
+these settings in `agent.yaml`.
 
 ### Controller-managed settings
 
@@ -128,6 +129,22 @@ the display is unpaired or assigned a different ID.
 
 ### Sound and peripherals
 
+On each display, grant `neodse-agent` access only to the hardware it uses.
+Check the owning groups on the device nodes. Group membership can grant access
+to other devices in that group. Run only the applicable commands below, then
+restart the agent once to apply the memberships.
+
+| Device | Typical group | Command on the display |
+| --- | --- | --- |
+| ALSA audio (`/dev/snd/`) | `audio` | `sudo usermod -aG audio neodse-agent` |
+| HDMI-CEC (`/dev/cec0`) | `video` | `sudo usermod -aG video neodse-agent` |
+| Serial (`/dev/ttyUSB0`) | `dialout` | `sudo usermod -aG dialout neodse-agent` |
+
+```bash
+id neodse-agent
+sudo systemctl restart neodse-agent
+```
+
 Upload up to 64 custom sounds per tenant under **Tenant administration → Sound library**.
 Use mono or stereo 16-bit PCM WAV files at 44.1 kHz, at most ten seconds and 1768096
 bytes including metadata. Preview a sound in the browser. Assign it under
@@ -147,9 +164,8 @@ commands target TV address `0`; audio commands prefer an Audio System at address
 Linux host.
 
 Serial peripherals must implement the [NeoDSE AT
-protocol](ARCHITECTURE.md#serial-peripheral-protocol); a USB or serial connection
-alone is insufficient. Match the baud rate and give `neodse-agent` device access.
-The package adds the account to existing `audio`, `video` and `dialout` groups.
+protocol](ARCHITECTURE.md#serial-peripheral-protocol). Match the port and baud
+rate in **Display settings → Hardware**.
 
 The agent opens the port for each command and keeps DTR asserted when closing
 it. A board that restarts on a DTR change, such as many Arduino-compatible
@@ -480,9 +496,9 @@ grants it. OpenLDAP mappings reject `nested: true`.
 
 | Field | Value or behavior |
 | --- | --- |
-| `server.api_listen` | Private management listener, normally `127.0.0.1:9000`. |
+| `server.api_listen` | Loopback or private IPv4 management listener, normally `127.0.0.1:9000`. |
 | `server.disable_pairing` | Defaults to `false`. Set to `true` to disable new pairing codes and approvals while allowing enrolled keys to reconnect. |
-| `server.agent_listen` | IP and TCP port for direct device WebSockets, normally `0.0.0.0:8443`. |
+| `server.agent_listen` | WSS address and port. The default `0.0.0.0:8443` accepts IPv4 only. Use `"[::]:8443"` for IPv6 only or bind a specific local IP. |
 | `server.agent_url` | WSS origin advertised to installers. Include this hostname or IP in the agent listener certificate SAN. |
 | `server.content_proxy` | Fixed loopback upstream for authenticated content streams, default `127.0.0.1:3128`. Match `proxy.listen`. |
 | `server.content_limits.max_connections` | Concurrent WSS content streams for the fleet, 1–65536. Omitted or `0` selects 2048. |
@@ -505,7 +521,7 @@ With a shared issuing CA, give the API and agent endpoint distinct DNS names and
 
 ### LAN API access
 
-The API, dashboard and Swagger UI share `server.api_listen` in
+The API, dashboard and OpenAPI file share `server.api_listen` in
 `/etc/neodse/server.yaml`. Use a stable private IPv4 address already assigned to
 the controller. Replace these example values throughout: `192.168.50.10:9000`
 for the controller, `192.168.50.0/24` for management clients and `eth0` for the
@@ -568,8 +584,8 @@ LAN interface.
    ```
 
    Open `https://192.168.50.10:9000/` for the dashboard or
-   `https://192.168.50.10:9000/docs/` for Swagger. Choose a configured dashboard
-   sign-in method or supply a scoped bearer token in Swagger. `/healthz` confirms liveness; use authenticated
+   `https://192.168.50.10:9000/openapi.yaml` for the API specification.
+   `/healthz` confirms liveness. Use authenticated
    `/api/v1/tenants/{tenantId}/system/status` to confirm readiness.
 
 The server retains its loopback listener on the same port. Leave
@@ -663,10 +679,10 @@ Logging goes to journald:
 - `debug`: connection-stage details; the controller currently uses the same
   operation summaries as `verbose`.
 
-The controller's `API audit` records for mutations and denied requests are
-emitted only at `verbose` or `debug`, including authentication failures. Set
-`server.log_level: verbose` or start `neodse-server` with `--verbose` to enable
-them. Requests without a valid token remain rate limited per source address.
+At the default `info` level, the controller logs `API audit` records for changes,
+denials and the start of live preview and diagnostics streams. Match the action,
+actor, tenant and request ID to the event ID when present. The controller limits
+repeated unauthenticated failure logs by source address.
 
 Set **Diagnostics history** in **Display settings** to limit how far back
 [Display diagnostics](OPERATIONS.md#display-diagnostics) can read. Changing the

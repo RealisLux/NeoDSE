@@ -16,7 +16,6 @@
 #include <string.h>
 #include <time.h>
 
-#define RELOAD_DEBOUNCE_MS 2000
 #define APPLY_TIMEOUT_SECONDS 15
 #define STATUS_FIELD_MAX 256
 #define STATUS_MESSAGE_MAX 2048
@@ -50,8 +49,9 @@ static const struct
     [UPDATE_PROXY_AUTH] = { "proxy_auth", { "agent_id", "token" } },
     [UPDATE_SETTINGS] = { .name = "settings" },
     [UPDATE_PAIRING] = { "pairing", { "code", "hostname", "version", "expires_at" } },
-    [UPDATE_STATUS]
-    = { "status", { "agent_name", "friendly_name", "agent_ip", "stage", "severity", "message" } },
+    [UPDATE_STATUS] = { "status",
+        { "agent_name", "friendly_name", "agent_ip", "stage", "severity", "message",
+            "proxy_failed" } },
     [UPDATE_BANNER] = { "banner", { "message", "severity", "duration_seconds" } },
     [UPDATE_BORDER] = { "border", { "severity", "duration_seconds" } },
     [UPDATE_RESTART] = { .name = "restart" },
@@ -82,17 +82,16 @@ typedef struct
     const char* severity;
     const char* text;
     guint duration_seconds;
+    gboolean proxy_failed;
     gint references;
     GMutex mutex;
     GCond condition;
     gboolean done;
-    gboolean applied;
+    IpcResult result;
     gboolean cancelled;
 } Message;
 
 static gint shutting_down;
-static Message* pending_message = NULL;
-static guint pending_apply_timer = 0;
 
 static void message_unref(Message* m)
 {
@@ -108,17 +107,17 @@ static void message_unref(Message* m)
 }
 
 /* complete_message records the GTK result and wakes a waiting IPC request. */
-static void complete_message(Message* m, gboolean applied)
+static void complete_message(Message* m, IpcResult result)
 {
     g_mutex_lock(&m->mutex);
     m->done = TRUE;
-    m->applied = applied;
+    m->result = result;
     g_cond_broadcast(&m->condition);
     g_mutex_unlock(&m->mutex);
 }
 
 /* The GTK callback must skip work whose waiter already timed out. */
-static gboolean wait_for_message(Message* m)
+static IpcResult wait_for_message(Message* m)
 {
     gint64 deadline = g_get_monotonic_time() + (APPLY_TIMEOUT_SECONDS * G_TIME_SPAN_SECOND);
     g_mutex_lock(&m->mutex);
@@ -130,17 +129,16 @@ static gboolean wait_for_message(Message* m)
         now = g_get_monotonic_time();
     }
     g_atomic_int_set(&m->cancelled, !m->done);
-    gboolean applied = m->applied;
+    IpcResult result = m->done ? m->result : IPC_NOT_APPLIED;
     g_mutex_unlock(&m->mutex);
-    return applied;
+    return result;
 }
 
-static void apply_message_now(Message* m)
+static IpcResult apply_message(Message* m)
 {
-    if (g_atomic_int_get(&m->cancelled))
+    if (g_atomic_int_get(&shutting_down) || g_atomic_int_get(&m->cancelled))
     {
-        complete_message(m, FALSE);
-        return;
+        return IPC_NOT_APPLIED;
     }
     switch (m->update)
     {
@@ -157,8 +155,8 @@ static void apply_message_now(Message* m)
         webview_show_pairing(m->text, m->agent_name, m->version, m->pairing_expiry);
         break;
     case UPDATE_STATUS:
-        webview_set_default_status(
-            m->agent_name, m->friendly_name, m->agent_ip, m->stage, m->severity, m->text);
+        webview_set_default_status(m->agent_name, m->friendly_name, m->agent_ip, m->stage,
+            m->severity, m->text, m->proxy_failed);
         break;
     case UPDATE_BANNER:
         webview_show_banner(m->text, m->severity, m->duration_seconds);
@@ -180,75 +178,23 @@ static void apply_message_now(Message* m)
         g_print("[IPC] Default display applied\n");
         break;
     case UPDATE_PLAYLIST:
+        /* The same serial listener must be free to receive proxy setup. */
+        if (!webview_is_ready_for_remote_content())
+        {
+            return IPC_PROXY_NOT_READY;
+        }
         playlist_apply(m->urls, m->count, m->interval, m->durations, m->start_time);
         g_print("[IPC] Playlist applied count=%d interval=%d start_at=%" G_GINT64_FORMAT "\n",
             m->count, m->interval, (gint64)m->start_time);
         break;
     }
-    complete_message(m, TRUE);
+    return IPC_ACCEPTED;
 }
 
-/* apply_pending_message consumes the debounced message from the GLib source. */
-static gboolean apply_pending_message(gpointer data)
-{
-    (void)data;
-
-    Message* m = pending_message;
-    pending_message = NULL;
-    pending_apply_timer = 0;
-
-    apply_message_now(m);
-    message_unref(m);
-    return G_SOURCE_REMOVE;
-}
-
-void ipc_proxy_state_changed(void)
-{
-    if (pending_message != NULL && pending_apply_timer == 0
-        && webview_is_ready_for_remote_content())
-    {
-        pending_apply_timer = g_timeout_add(RELOAD_DEBOUNCE_MS, apply_pending_message, NULL);
-    }
-}
-
-static void discard_pending(void)
-{
-    g_clear_handle_id(&pending_apply_timer, g_source_remove);
-    if (pending_message != NULL)
-    {
-        complete_message(pending_message, FALSE);
-        message_unref(pending_message);
-        pending_message = NULL;
-    }
-}
-
-/* GTK owns the queued reference until the command is applied or superseded. */
 static gboolean queue_message_idle(gpointer data)
 {
     Message* m = data;
-    if (g_atomic_int_get(&shutting_down) || g_atomic_int_get(&m->cancelled))
-    {
-        complete_message(m, FALSE);
-    }
-    else
-    {
-        if (m->update == UPDATE_DEFAULT || m->update == UPDATE_PLAYLIST
-            || m->update == UPDATE_PAIRING)
-        {
-            discard_pending();
-        }
-        if (m->update == UPDATE_PLAYLIST)
-        {
-            pending_message = m;
-            ipc_proxy_state_changed();
-            if (pending_apply_timer == 0)
-            {
-                g_print("[IPC] Playlist waiting for proxy configuration and credentials\n");
-            }
-            return G_SOURCE_REMOVE;
-        }
-        apply_message_now(m);
-    }
+    complete_message(m, apply_message(m));
     message_unref(m);
     return G_SOURCE_REMOVE;
 }
@@ -294,6 +240,17 @@ static const char* status_string(
     return value != NULL && strlen(value) <= limit ? value : NULL;
 }
 
+static gboolean read_toggle(JsonObject* obj, const char* key, gboolean* value)
+{
+    JsonNode* node = json_object_get_member(obj, key);
+    if (!node || !JSON_NODE_HOLDS_VALUE(node) || json_node_get_value_type(node) != G_TYPE_BOOLEAN)
+    {
+        return FALSE;
+    }
+    *value = json_node_get_boolean(node);
+    return TRUE;
+}
+
 static gboolean read_status(JsonObject* obj, Message* m)
 {
     m->agent_name = status_string(obj, "agent_name", "", STATUS_FIELD_MAX);
@@ -303,6 +260,7 @@ static gboolean read_status(JsonObject* obj, Message* m)
     m->severity = status_string(obj, "severity", "info", STATUS_FIELD_MAX);
     m->text = status_string(obj, "message", DEFAULT_STATUS_MESSAGE, STATUS_MESSAGE_MAX);
     return m->agent_name && m->friendly_name && m->agent_ip && m->stage && m->text
+        && read_toggle(obj, "proxy_failed", &m->proxy_failed)
         && (valid_alert_severity(m->severity) || g_strcmp0(m->severity, "success") == 0);
 }
 
@@ -416,17 +374,6 @@ static gboolean read_factor(
 static gboolean read_scale(JsonObject* obj, const char* key, double* value)
 {
     return read_factor(obj, key, value, 0.5, 3.0);
-}
-
-static gboolean read_toggle(JsonObject* obj, const char* key, gboolean* value)
-{
-    JsonNode* node = json_object_get_member(obj, key);
-    if (!node || !JSON_NODE_HOLDS_VALUE(node) || json_node_get_value_type(node) != G_TYPE_BOOLEAN)
-    {
-        return FALSE;
-    }
-    *value = json_node_get_boolean(node);
-    return TRUE;
 }
 
 /* All fields are required. Validate the complete snapshot before GTK sees it. */
@@ -585,13 +532,9 @@ IpcResult ipc_process_message(const char* msg, gboolean wait_for_application)
     {
         return IPC_ACCEPTED;
     }
-    gboolean applied = wait_for_message(m);
+    IpcResult result = wait_for_message(m);
     message_unref(m);
-    return applied ? IPC_ACCEPTED : IPC_NOT_APPLIED;
+    return result;
 }
 
-void ipc_cancel_pending(void)
-{
-    g_atomic_int_set(&shutting_down, TRUE);
-    discard_pending();
-}
+void ipc_cancel_pending(void) { g_atomic_int_set(&shutting_down, TRUE); }

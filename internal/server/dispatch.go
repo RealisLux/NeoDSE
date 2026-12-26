@@ -6,7 +6,6 @@
 package server
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"log"
@@ -79,36 +78,40 @@ func (s *Server) publishDesiredStateWithApply(record store.DesiredRecord, eventI
 	return nil
 }
 
-// deliverCommand records offline rejection or makes one durable delivery attempt.
-// Transient commands need an online agent; they are never queued for later delivery.
-func (s *Server) deliverCommand(record store.PendingCommand) {
-	ctx, cancel := boundedStoreContext()
-	defer cancel()
-	if session := s.sessionFor(record.AgentID); session == nil || session.tenantID != record.TenantID {
-		if err := s.store.RejectDelivery(ctx, record.TenantID, record.EventID, record.AgentID); err != nil {
-			log.Printf("! Offline rejection could not be recorded agent=%s event_id=%s", record.AgentID, record.EventID)
+// A replacement connection never inherits a transient operation. Only
+// unclaimed work may be rejected. A write error leaves the claim uncertain.
+func (s *Server) deliverToSession(record store.PendingCommand, session *agentSession) {
+	if session != nil {
+		session.sendMu.Lock()
+		defer session.sendMu.Unlock()
+	}
+	// RecoverDeliveries rejects all unclaimed commands in one update on
+	// startup. Avoid a separate database write per target during shutdown.
+	if s.stopping() {
+		return
+	}
+	if session != nil && session.tenantID == record.TenantID && s.sessionFor(record.AgentID) == session {
+		if err := s.publishCommand(record, session); err != nil {
+			log.Printf("! Delivery did not complete agent=%s event_id=%s", record.AgentID, record.EventID)
 		}
 		return
 	}
-	if err := s.publishCommand(record); err != nil {
-		log.Printf("! Delivery did not complete agent=%s event_id=%s", record.AgentID, record.EventID)
+	ctx, cancel := boundedStoreContext()
+	defer cancel()
+	if err := s.store.RejectDelivery(ctx, record.TenantID, record.EventID, record.AgentID, "agent offline"); err != nil {
+		log.Printf("! Delivery rejection could not be recorded agent=%s event_id=%s", record.AgentID, record.EventID)
 	}
 }
 
-// publishCommand signs and sends one transient command for the active session.
-func (s *Server) publishCommand(record store.PendingCommand) error {
-	session := s.sessionFor(record.AgentID)
-	if session == nil || session.tenantID != record.TenantID {
-		return fmt.Errorf("%w: %s", errAgentOffline, record.AgentID)
-	}
-	session.sendMu.Lock()
-	defer session.sendMu.Unlock()
-	if s.sessionFor(record.AgentID) != session {
-		return errAgentOffline
-	}
+// publishCommand claims, signs and sends while the captured session is locked.
+func (s *Server) publishCommand(record store.PendingCommand, session *agentSession) error {
 	ctx, cancel := boundedStoreContext()
 	defer cancel()
-	claimed, err := s.store.ClaimDelivery(ctx, record.TenantID, record.EventID, record.AgentID, s.now().UTC())
+	now := s.now().UTC()
+	if !now.Before(record.ExpiresAt) {
+		return s.store.ExpireDeliveries(ctx, now)
+	}
+	claimed, err := s.store.ClaimDelivery(ctx, record.TenantID, record.EventID, record.AgentID, now)
 	if err != nil {
 		return err
 	}
@@ -132,22 +135,4 @@ func (s *Server) publishCommand(record store.PendingCommand) error {
 	}
 	s.verbosef("| Command sent agent=%s event_id=%s type=%s", record.AgentID, record.EventID, record.Command.Type())
 	return nil
-}
-
-// rejectPendingDeliveries settles commands still undelivered when an agent
-// authenticates. Transient actions are never replayed after an outage, so each
-// unexpired record is rejected instead of sent.
-func (s *Server) rejectPendingDeliveries(tenant, agentID string) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	records, err := s.store.PendingCommands(ctx, tenant, agentID, time.Now().UTC(), 128)
-	if err != nil {
-		log.Printf("! Pending delivery query failed agent=%s", agentID)
-		return
-	}
-	for _, record := range records {
-		if err := s.store.RejectDelivery(ctx, record.TenantID, record.EventID, record.AgentID); err != nil {
-			return
-		}
-	}
 }

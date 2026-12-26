@@ -64,17 +64,14 @@ func TestTenantOwnership(t *testing.T) {
 	if claimed, err := db.ClaimDelivery(ctx, otherTenant, "first", "alpha", now); err != nil || claimed {
 		t.Fatal("another tenant claimed a delivery", err)
 	}
-	if _, err := db.SaveReceipt(ctx, otherTenant, "first", Receipt{AgentID: "alpha", Operation: "reboot", Status: "completed", Timestamp: now}); !errors.Is(err, ErrNotFound) {
+	if _, err := db.SaveReceipt(ctx, otherTenant, "first", Receipt{AgentID: "alpha", Operation: "reboot", Status: "accepted", Timestamp: now}); !errors.Is(err, ErrNotFound) {
 		t.Fatal("another tenant recorded a receipt", err)
 	}
-	if err := db.RejectDelivery(ctx, otherTenant, "first", "alpha"); err != nil {
+	if err := db.RejectDelivery(ctx, otherTenant, "first", "alpha", "agent offline"); err != nil {
 		t.Fatal(err)
 	}
-	if pending, err := db.PendingCommands(ctx, testTenant, "alpha", now, 10); err != nil || len(pending) != 1 {
-		t.Fatal("delivery was modified by another tenant", pending, err)
-	}
-	if pending, err := db.PendingCommands(ctx, otherTenant, "alpha", expires, 10); err != nil || len(pending) != 0 {
-		t.Fatal(pending, err)
+	if _, err := db.EventAt(ctx, otherTenant, "first", expires); !errors.Is(err, ErrNotFound) {
+		t.Fatal(err)
 	}
 	if event, err := db.Event(ctx, testTenant, "first"); err != nil || event.Deliveries[0].Status != "queued" {
 		t.Fatalf("tenant changed another tenant's expiry: %+v %v", event, err)
@@ -89,8 +86,8 @@ func TestTenantOwnership(t *testing.T) {
 	if err != nil || fresh.Generation == before.Generation {
 		t.Fatal(fresh, err)
 	}
-	if pending, err := db.PendingCommands(ctx, otherTenant, "alpha", now, 10); err != nil || len(pending) != 0 {
-		t.Fatal(pending, err)
+	if claimed, err := db.ClaimDelivery(ctx, otherTenant, "first", "alpha", now); err != nil || claimed {
+		t.Fatal("fresh agent inherited previous tenant's command", err)
 	}
 	if _, err := db.Event(ctx, otherTenant, "first"); !errors.Is(err, ErrNotFound) {
 		t.Fatal(err)

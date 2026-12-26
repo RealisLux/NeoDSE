@@ -18,28 +18,28 @@
 </g>
 <g data-method="GET" data-path="/api/v1/tenants/{tenantId}/agents">
 <rect x="36" y="242" width="856" height="44" rx="7" fill="#ffffff" stroke="none" stroke-width="2"/>
-<rect x="44" y="246" width="88" height="31" rx="7" fill="#2563eb" stroke="none" stroke-width="2"/>
+<rect x="44" y="246" width="88" height="31" rx="7" fill="#1d4ed8" stroke="none" stroke-width="2"/>
 <text x="88" y="268" font-family="DejaVu Sans, Arial, sans-serif" font-size="16" fill="#ffffff" font-weight="700" text-anchor="middle">GET</text>
 <text x="148" y="259" font-family="DejaVu Sans Mono, monospace" font-size="16" fill="#0f172a" font-weight="600" text-anchor="start">/tenants/{tenantId}/agents</text>
 <text x="148" y="278" font-family="DejaVu Sans, Arial, sans-serif" font-size="14" fill="#475569" font-weight="400" text-anchor="start">List displays in the selected tenant</text>
 </g>
 <g data-method="GET" data-path="/api/v1/tenants/{tenantId}/agents/{agentId}">
 <rect x="36" y="288" width="856" height="44" rx="7" fill="#f1f5f9" stroke="none" stroke-width="2"/>
-<rect x="44" y="292" width="88" height="31" rx="7" fill="#2563eb" stroke="none" stroke-width="2"/>
+<rect x="44" y="292" width="88" height="31" rx="7" fill="#1d4ed8" stroke="none" stroke-width="2"/>
 <text x="88" y="314" font-family="DejaVu Sans, Arial, sans-serif" font-size="16" fill="#ffffff" font-weight="700" text-anchor="middle">GET</text>
 <text x="148" y="305" font-family="DejaVu Sans Mono, monospace" font-size="16" fill="#0f172a" font-weight="600" text-anchor="start">/tenants/{tenantId}/agents/{agentId}</text>
 <text x="148" y="324" font-family="DejaVu Sans, Arial, sans-serif" font-size="14" fill="#475569" font-weight="400" text-anchor="start">Last reported agent status and authentication state</text>
 </g>
 <g data-method="GET" data-path="/api/v1/tenants/{tenantId}/agents/{agentId}/state">
 <rect x="36" y="334" width="856" height="44" rx="7" fill="#ffffff" stroke="none" stroke-width="2"/>
-<rect x="44" y="338" width="88" height="31" rx="7" fill="#2563eb" stroke="none" stroke-width="2"/>
+<rect x="44" y="338" width="88" height="31" rx="7" fill="#15803d" stroke="none" stroke-width="2"/>
 <text x="88" y="360" font-family="DejaVu Sans, Arial, sans-serif" font-size="16" fill="#ffffff" font-weight="700" text-anchor="middle">GET</text>
 <text x="148" y="351" font-family="DejaVu Sans Mono, monospace" font-size="16" fill="#0f172a" font-weight="600" text-anchor="start">/tenants/{tenantId}/agents/{agentId}/state</text>
-<text x="148" y="370" font-family="DejaVu Sans, Arial, sans-serif" font-size="14" fill="#475569" font-weight="400" text-anchor="start">Controller-authoritative desired content and revision</text>
+<text x="148" y="370" font-family="DejaVu Sans, Arial, sans-serif" font-size="14" fill="#475569" font-weight="400" text-anchor="start">content_manager · Desired content and revision</text>
 </g>
 <g data-method="GET" data-path="/api/v1/tenants/{tenantId}/agents/{agentId}/display/status">
 <rect x="36" y="380" width="856" height="44" rx="7" fill="#f1f5f9" stroke="none" stroke-width="2"/>
-<rect x="44" y="384" width="88" height="31" rx="7" fill="#2563eb" stroke="none" stroke-width="2"/>
+<rect x="44" y="384" width="88" height="31" rx="7" fill="#1d4ed8" stroke="none" stroke-width="2"/>
 <text x="88" y="406" font-family="DejaVu Sans, Arial, sans-serif" font-size="16" fill="#ffffff" font-weight="700" text-anchor="middle">GET</text>
 <text x="148" y="397" font-family="DejaVu Sans Mono, monospace" font-size="16" fill="#0f172a" font-weight="600" text-anchor="start">/tenants/{tenantId}/agents/{agentId}/display/status</text>
 <text x="148" y="416" font-family="DejaVu Sans, Arial, sans-serif" font-size="14" fill="#475569" font-weight="400" text-anchor="start">Last reported HDMI-CEC display status</text>
@@ -49,18 +49,18 @@
 <rect x="44" y="430" width="88" height="31" rx="7" fill="#2563eb" stroke="none" stroke-width="2"/>
 <text x="88" y="452" font-family="DejaVu Sans, Arial, sans-serif" font-size="16" fill="#ffffff" font-weight="700" text-anchor="middle">GET</text>
 <text x="148" y="443" font-family="DejaVu Sans Mono, monospace" font-size="16" fill="#0f172a" font-weight="600" text-anchor="start">/tenants/{tenantId}/agents/{agentId}/display/stream</text>
-<text x="148" y="462" font-family="DejaVu Sans, Arial, sans-serif" font-size="14" fill="#475569" font-weight="400" text-anchor="start">Read-only live stream; one viewer per display</text>
+<text x="148" y="462" font-family="DejaVu Sans, Arial, sans-serif" font-size="14" fill="#475569" font-weight="400" text-anchor="start">viewer · Read-only live stream, one viewer per display</text>
 </g>
 <g data-method="GET" data-path="/api/v1/tenants/{tenantId}/system/status">
 <rect x="36" y="472" width="856" height="44" rx="7" fill="#f1f5f9" stroke="none" stroke-width="2"/>
-<rect x="44" y="476" width="88" height="31" rx="7" fill="#2563eb" stroke="none" stroke-width="2"/>
+<rect x="44" y="476" width="88" height="31" rx="7" fill="#1d4ed8" stroke="none" stroke-width="2"/>
 <text x="88" y="498" font-family="DejaVu Sans, Arial, sans-serif" font-size="16" fill="#ffffff" font-weight="700" text-anchor="middle">GET</text>
 <text x="148" y="489" font-family="DejaVu Sans Mono, monospace" font-size="16" fill="#0f172a" font-weight="600" text-anchor="start">/tenants/{tenantId}/system/status</text>
 <text x="148" y="508" font-family="DejaVu Sans, Arial, sans-serif" font-size="14" fill="#475569" font-weight="400" text-anchor="start">Controller database readiness</text>
 </g>
 <g data-method="GET" data-path="/api/v1/tenants/{tenantId}/events/{eventId}">
 <rect x="36" y="518" width="856" height="44" rx="7" fill="#ffffff" stroke="none" stroke-width="2"/>
-<rect x="44" y="522" width="88" height="31" rx="7" fill="#2563eb" stroke="none" stroke-width="2"/>
+<rect x="44" y="522" width="88" height="31" rx="7" fill="#1d4ed8" stroke="none" stroke-width="2"/>
 <text x="88" y="544" font-family="DejaVu Sans, Arial, sans-serif" font-size="16" fill="#ffffff" font-weight="700" text-anchor="middle">GET</text>
 <text x="148" y="535" font-family="DejaVu Sans Mono, monospace" font-size="16" fill="#0f172a" font-weight="600" text-anchor="start">/tenants/{tenantId}/events/{eventId}</text>
 <text x="148" y="554" font-family="DejaVu Sans, Arial, sans-serif" font-size="14" fill="#475569" font-weight="400" text-anchor="start">Durable delivery outcomes and receipts for one tenant</text>
@@ -107,26 +107,26 @@
 <rect x="24" y="896" width="880" height="204" rx="14" fill="#f8fafc" stroke="#a21caf" stroke-width="2"/>
 <use href="#icon-calendar" transform="translate(44 907) scale(0.7)" color="#a21caf" aria-hidden="true"/>
 <text x="86" y="928" font-family="DejaVu Sans, Arial, sans-serif" font-size="24" fill="#a21caf" font-weight="700" text-anchor="start">SCHEDULING</text>
-<text x="44" y="950" font-family="DejaVu Sans, Arial, sans-serif" font-size="15" fill="#475569" font-weight="400" text-anchor="start">Functional roles can read · schedule_manager can edit</text>
-<g data-method="GET" data-path="/api/v1/tenants/{tenantId}/agents/{agentId}/schedules">
+<text x="44" y="950" font-family="DejaVu Sans, Arial, sans-serif" font-size="15" fill="#475569" font-weight="400" text-anchor="start">schedule_manager · Read and edit weekly power schedules</text>
+<g data-method="GET" data-path="/api/v1/tenants/{tenantId}/agents/{agentId}/schedule">
 <rect x="36" y="962" width="856" height="44" rx="7" fill="#f1f5f9" stroke="none" stroke-width="2"/>
-<rect x="44" y="966" width="88" height="31" rx="7" fill="#2563eb" stroke="none" stroke-width="2"/>
+<rect x="44" y="966" width="88" height="31" rx="7" fill="#a21caf" stroke="none" stroke-width="2"/>
 <text x="88" y="988" font-family="DejaVu Sans, Arial, sans-serif" font-size="16" fill="#ffffff" font-weight="700" text-anchor="middle">GET</text>
-<text x="148" y="979" font-family="DejaVu Sans Mono, monospace" font-size="16" fill="#0f172a" font-weight="600" text-anchor="start">/tenants/{tenantId}/agents/{agentId}/schedules</text>
+<text x="148" y="979" font-family="DejaVu Sans Mono, monospace" font-size="16" fill="#0f172a" font-weight="600" text-anchor="start">/tenants/{tenantId}/agents/{agentId}/schedule</text>
 <text x="148" y="998" font-family="DejaVu Sans, Arial, sans-serif" font-size="14" fill="#475569" font-weight="400" text-anchor="start">Read the optional weekly screen-power schedule</text>
 </g>
-<g data-method="POST" data-path="/api/v1/tenants/{tenantId}/agents/{agentId}/schedules">
+<g data-method="PUT" data-path="/api/v1/tenants/{tenantId}/agents/{agentId}/schedule">
 <rect x="36" y="1008" width="856" height="44" rx="7" fill="#ffffff" stroke="none" stroke-width="2"/>
 <rect x="44" y="1012" width="88" height="31" rx="7" fill="#a21caf" stroke="none" stroke-width="2"/>
-<text x="88" y="1034" font-family="DejaVu Sans, Arial, sans-serif" font-size="16" fill="#ffffff" font-weight="700" text-anchor="middle">POST</text>
-<text x="148" y="1025" font-family="DejaVu Sans Mono, monospace" font-size="16" fill="#0f172a" font-weight="600" text-anchor="start">/tenants/{tenantId}/agents/{agentId}/schedules</text>
+<text x="88" y="1034" font-family="DejaVu Sans, Arial, sans-serif" font-size="16" fill="#ffffff" font-weight="700" text-anchor="middle">PUT</text>
+<text x="148" y="1025" font-family="DejaVu Sans Mono, monospace" font-size="16" fill="#0f172a" font-weight="600" text-anchor="start">/tenants/{tenantId}/agents/{agentId}/schedule</text>
 <text x="148" y="1044" font-family="DejaVu Sans, Arial, sans-serif" font-size="14" fill="#475569" font-weight="400" text-anchor="start">Create or replace the weekly schedule</text>
 </g>
-<g data-method="DELETE" data-path="/api/v1/tenants/{tenantId}/agents/{agentId}/schedules">
+<g data-method="DELETE" data-path="/api/v1/tenants/{tenantId}/agents/{agentId}/schedule">
 <rect x="36" y="1054" width="856" height="44" rx="7" fill="#f1f5f9" stroke="none" stroke-width="2"/>
 <rect x="44" y="1058" width="88" height="31" rx="7" fill="#a21caf" stroke="none" stroke-width="2"/>
 <text x="88" y="1080" font-family="DejaVu Sans, Arial, sans-serif" font-size="16" fill="#ffffff" font-weight="700" text-anchor="middle">DELETE</text>
-<text x="148" y="1071" font-family="DejaVu Sans Mono, monospace" font-size="16" fill="#0f172a" font-weight="600" text-anchor="start">/tenants/{tenantId}/agents/{agentId}/schedules</text>
+<text x="148" y="1071" font-family="DejaVu Sans Mono, monospace" font-size="16" fill="#0f172a" font-weight="600" text-anchor="start">/tenants/{tenantId}/agents/{agentId}/schedule</text>
 <text x="148" y="1090" font-family="DejaVu Sans, Arial, sans-serif" font-size="14" fill="#475569" font-weight="400" text-anchor="start">Delete the weekly schedule</text>
 </g>
 <rect x="24" y="1118" width="880" height="434" rx="14" fill="#f8fafc" stroke="#475569" stroke-width="2"/>
@@ -195,10 +195,10 @@
 <text x="1516" y="184" font-family="DejaVu Sans, Arial, sans-serif" font-size="15" fill="#475569" font-weight="400" text-anchor="start">Roles: cec_manager for display actions · system_operator for host actions</text>
 <g data-method="GET" data-path="/api/v1/tenants/{tenantId}/agents/{agentId}/diagnostics">
 <rect x="1508" y="196" width="856" height="44" rx="7" fill="#f1f5f9" stroke="none" stroke-width="2"/>
-<rect x="1516" y="200" width="88" height="31" rx="7" fill="#be123c" stroke="none" stroke-width="2"/>
+<rect x="1516" y="200" width="88" height="31" rx="7" fill="#92400e" stroke="none" stroke-width="2"/>
 <text x="1560" y="222" font-family="DejaVu Sans, Arial, sans-serif" font-size="16" fill="#ffffff" font-weight="700" text-anchor="middle">GET</text>
 <text x="1620" y="213" font-family="DejaVu Sans Mono, monospace" font-size="16" fill="#0f172a" font-weight="600" text-anchor="start">/tenants/{tenantId}/agents/{agentId}/diagnostics</text>
-<text x="1620" y="232" font-family="DejaVu Sans, Arial, sans-serif" font-size="14" fill="#475569" font-weight="400" text-anchor="start">Read recent and live service logs with system_operator</text>
+<text x="1620" y="232" font-family="DejaVu Sans, Arial, sans-serif" font-size="14" fill="#475569" font-weight="400" text-anchor="start">Read recent and live service logs with support</text>
 </g>
 <g data-method="POST" data-path="/api/v1/tenants/{tenantId}/agents/{agentId}/{operation}">
 <rect x="1508" y="242" width="856" height="44" rx="7" fill="#ffffff" stroke="none" stroke-width="2"/>
@@ -287,23 +287,23 @@
 </g>
 <g data-method="GET" data-path="/api/v1/tenants/{tenantId}/groups/{groupId}/state">
 <rect x="36" y="1820" width="856" height="44" rx="7" fill="#f1f5f9" stroke="none" stroke-width="2"/>
-<rect x="44" y="1824" width="88" height="31" rx="7" fill="#2563eb" stroke="none" stroke-width="2"/>
+<rect x="44" y="1824" width="88" height="31" rx="7" fill="#365314" stroke="none" stroke-width="2"/>
 <text x="88" y="1846" font-family="DejaVu Sans, Arial, sans-serif" font-size="16" fill="#ffffff" font-weight="700" text-anchor="middle">GET</text>
 <text x="148" y="1837" font-family="DejaVu Sans Mono, monospace" font-size="16" fill="#0f172a" font-weight="600" text-anchor="start">/tenants/{tenantId}/groups/{groupId}/state</text>
 <text x="148" y="1856" font-family="DejaVu Sans, Arial, sans-serif" font-size="14" fill="#475569" font-weight="400" text-anchor="start">Inspect common settings and differences</text>
 </g>
-<g data-method="POST" data-path="/api/v1/tenants/{tenantId}/groups/{groupId}/schedules">
+<g data-method="PUT" data-path="/api/v1/tenants/{tenantId}/groups/{groupId}/schedule">
 <rect x="36" y="1866" width="856" height="44" rx="7" fill="#ffffff" stroke="none" stroke-width="2"/>
 <rect x="44" y="1870" width="88" height="31" rx="7" fill="#a21caf" stroke="none" stroke-width="2"/>
-<text x="88" y="1892" font-family="DejaVu Sans, Arial, sans-serif" font-size="16" fill="#ffffff" font-weight="700" text-anchor="middle">POST</text>
-<text x="148" y="1883" font-family="DejaVu Sans Mono, monospace" font-size="16" fill="#0f172a" font-weight="600" text-anchor="start">/tenants/{tenantId}/groups/{groupId}/schedules</text>
+<text x="88" y="1892" font-family="DejaVu Sans, Arial, sans-serif" font-size="16" fill="#ffffff" font-weight="700" text-anchor="middle">PUT</text>
+<text x="148" y="1883" font-family="DejaVu Sans Mono, monospace" font-size="16" fill="#0f172a" font-weight="600" text-anchor="start">/tenants/{tenantId}/groups/{groupId}/schedule</text>
 <text x="148" y="1902" font-family="DejaVu Sans, Arial, sans-serif" font-size="14" fill="#475569" font-weight="400" text-anchor="start">Publish weekly power times</text>
 </g>
-<g data-method="DELETE" data-path="/api/v1/tenants/{tenantId}/groups/{groupId}/schedules">
+<g data-method="DELETE" data-path="/api/v1/tenants/{tenantId}/groups/{groupId}/schedule">
 <rect x="36" y="1912" width="856" height="44" rx="7" fill="#f1f5f9" stroke="none" stroke-width="2"/>
 <rect x="44" y="1916" width="88" height="31" rx="7" fill="#a21caf" stroke="none" stroke-width="2"/>
 <text x="88" y="1938" font-family="DejaVu Sans, Arial, sans-serif" font-size="16" fill="#ffffff" font-weight="700" text-anchor="middle">DELETE</text>
-<text x="148" y="1929" font-family="DejaVu Sans Mono, monospace" font-size="16" fill="#0f172a" font-weight="600" text-anchor="start">/tenants/{tenantId}/groups/{groupId}/schedules</text>
+<text x="148" y="1929" font-family="DejaVu Sans Mono, monospace" font-size="16" fill="#0f172a" font-weight="600" text-anchor="start">/tenants/{tenantId}/groups/{groupId}/schedule</text>
 <text x="148" y="1948" font-family="DejaVu Sans, Arial, sans-serif" font-size="14" fill="#475569" font-weight="400" text-anchor="start">Remove weekly power times</text>
 </g>
 <g data-method="PUT" data-path="/api/v1/tenants/{tenantId}/groups/{groupId}/playlist">
@@ -381,31 +381,31 @@
 <rect x="44" y="2422" width="88" height="31" rx="7" fill="#be123c" stroke="none" stroke-width="2"/>
 <text x="88" y="2444" font-family="DejaVu Sans, Arial, sans-serif" font-size="16" fill="#ffffff" font-weight="700" text-anchor="middle">POST</text>
 <text x="148" y="2435" font-family="DejaVu Sans Mono, monospace" font-size="16" fill="#0f172a" font-weight="600" text-anchor="start">/tenants/{tenantId}/groups/{groupId}/{operation}</text>
-<text x="148" y="2454" font-family="DejaVu Sans, Arial, sans-serif" font-size="14" fill="#475569" font-weight="400" text-anchor="start">restart / reboot / shutdown; per-target outcomes</text>
+<text x="148" y="2454" font-family="DejaVu Sans, Arial, sans-serif" font-size="14" fill="#475569" font-weight="400" text-anchor="start">restart / reboot / shutdown for reviewed members</text>
 </g>
-<rect x="1496" y="666" width="880" height="710" rx="14" fill="#f8fafc" stroke="#7c3aed" stroke-width="2"/>
+<rect x="1496" y="666" width="880" height="664" rx="14" fill="#f8fafc" stroke="#7c3aed" stroke-width="2"/>
 <use href="#icon-broadcast" transform="translate(1516 677) scale(0.7)" color="#7c3aed" aria-hidden="true"/>
 <text x="1558" y="698" font-family="DejaVu Sans, Arial, sans-serif" font-size="24" fill="#7c3aed" font-weight="700" text-anchor="start">BROADCAST</text>
 <text x="1516" y="720" font-family="DejaVu Sans, Arial, sans-serif" font-size="15" fill="#475569" font-weight="400" text-anchor="start">Same role as the matching single-agent action · One tenant per broadcast</text>
 <g data-method="GET" data-path="/api/v1/tenants/{tenantId}/agents/broadcast/state">
 <rect x="1508" y="732" width="856" height="44" rx="7" fill="#f1f5f9" stroke="none" stroke-width="2"/>
-<rect x="1516" y="736" width="88" height="31" rx="7" fill="#2563eb" stroke="none" stroke-width="2"/>
+<rect x="1516" y="736" width="88" height="31" rx="7" fill="#365314" stroke="none" stroke-width="2"/>
 <text x="1560" y="758" font-family="DejaVu Sans, Arial, sans-serif" font-size="16" fill="#ffffff" font-weight="700" text-anchor="middle">GET</text>
 <text x="1620" y="749" font-family="DejaVu Sans Mono, monospace" font-size="16" fill="#0f172a" font-weight="600" text-anchor="start">/tenants/{tenantId}/agents/broadcast/state</text>
 <text x="1620" y="768" font-family="DejaVu Sans, Arial, sans-serif" font-size="14" fill="#475569" font-weight="400" text-anchor="start">Inspect common settings and differences</text>
 </g>
-<g data-method="POST" data-path="/api/v1/tenants/{tenantId}/agents/broadcast/schedules">
+<g data-method="PUT" data-path="/api/v1/tenants/{tenantId}/agents/broadcast/schedule">
 <rect x="1508" y="778" width="856" height="44" rx="7" fill="#ffffff" stroke="none" stroke-width="2"/>
 <rect x="1516" y="782" width="88" height="31" rx="7" fill="#a21caf" stroke="none" stroke-width="2"/>
-<text x="1560" y="804" font-family="DejaVu Sans, Arial, sans-serif" font-size="16" fill="#ffffff" font-weight="700" text-anchor="middle">POST</text>
-<text x="1620" y="795" font-family="DejaVu Sans Mono, monospace" font-size="16" fill="#0f172a" font-weight="600" text-anchor="start">/tenants/{tenantId}/agents/broadcast/schedules</text>
+<text x="1560" y="804" font-family="DejaVu Sans, Arial, sans-serif" font-size="16" fill="#ffffff" font-weight="700" text-anchor="middle">PUT</text>
+<text x="1620" y="795" font-family="DejaVu Sans Mono, monospace" font-size="16" fill="#0f172a" font-weight="600" text-anchor="start">/tenants/{tenantId}/agents/broadcast/schedule</text>
 <text x="1620" y="814" font-family="DejaVu Sans, Arial, sans-serif" font-size="14" fill="#475569" font-weight="400" text-anchor="start">Publish weekly power times</text>
 </g>
-<g data-method="DELETE" data-path="/api/v1/tenants/{tenantId}/agents/broadcast/schedules">
+<g data-method="DELETE" data-path="/api/v1/tenants/{tenantId}/agents/broadcast/schedule">
 <rect x="1508" y="824" width="856" height="44" rx="7" fill="#f1f5f9" stroke="none" stroke-width="2"/>
 <rect x="1516" y="828" width="88" height="31" rx="7" fill="#a21caf" stroke="none" stroke-width="2"/>
 <text x="1560" y="850" font-family="DejaVu Sans, Arial, sans-serif" font-size="16" fill="#ffffff" font-weight="700" text-anchor="middle">DELETE</text>
-<text x="1620" y="841" font-family="DejaVu Sans Mono, monospace" font-size="16" fill="#0f172a" font-weight="600" text-anchor="start">/tenants/{tenantId}/agents/broadcast/schedules</text>
+<text x="1620" y="841" font-family="DejaVu Sans Mono, monospace" font-size="16" fill="#0f172a" font-weight="600" text-anchor="start">/tenants/{tenantId}/agents/broadcast/schedule</text>
 <text x="1620" y="860" font-family="DejaVu Sans, Arial, sans-serif" font-size="14" fill="#475569" font-weight="400" text-anchor="start">Remove weekly power times</text>
 </g>
 <g data-method="PUT" data-path="/api/v1/tenants/{tenantId}/agents/broadcast/playlist">
@@ -478,157 +478,150 @@
 <text x="1620" y="1301" font-family="DejaVu Sans Mono, monospace" font-size="16" fill="#0f172a" font-weight="600" text-anchor="start">/tenants/{tenantId}/agents/broadcast/serial</text>
 <text x="1620" y="1320" font-family="DejaVu Sans, Arial, sans-serif" font-size="14" fill="#475569" font-weight="400" text-anchor="start">Send a structured peripheral action</text>
 </g>
-<g data-method="POST" data-path="/api/v1/tenants/{tenantId}/agents/broadcast/{operation}">
-<rect x="1508" y="1330" width="856" height="44" rx="7" fill="#ffffff" stroke="none" stroke-width="2"/>
-<rect x="1516" y="1334" width="88" height="31" rx="7" fill="#be123c" stroke="none" stroke-width="2"/>
-<text x="1560" y="1356" font-family="DejaVu Sans, Arial, sans-serif" font-size="16" fill="#ffffff" font-weight="700" text-anchor="middle">POST</text>
-<text x="1620" y="1347" font-family="DejaVu Sans Mono, monospace" font-size="16" fill="#0f172a" font-weight="600" text-anchor="start">/tenants/{tenantId}/agents/broadcast/{operation}</text>
-<text x="1620" y="1366" font-family="DejaVu Sans, Arial, sans-serif" font-size="14" fill="#475569" font-weight="400" text-anchor="start">restart / reboot / shutdown; per-target outcomes</text>
-</g>
-<rect x="1496" y="1394" width="880" height="388" rx="14" fill="#f8fafc" stroke="#475569" stroke-width="2"/>
-<use href="#icon-accounts" transform="translate(1516 1405) scale(0.7)" color="#475569" aria-hidden="true"/>
-<text x="1558" y="1426" font-family="DejaVu Sans, Arial, sans-serif" font-size="24" fill="#475569" font-weight="700" text-anchor="start">ADMINISTRATION</text>
-<text x="1516" y="1448" font-family="DejaVu Sans, Arial, sans-serif" font-size="15" fill="#475569" font-weight="400" text-anchor="start">controller_admin manages global accounts</text>
+<rect x="1496" y="1348" width="880" height="388" rx="14" fill="#f8fafc" stroke="#475569" stroke-width="2"/>
+<use href="#icon-accounts" transform="translate(1516 1359) scale(0.7)" color="#475569" aria-hidden="true"/>
+<text x="1558" y="1380" font-family="DejaVu Sans, Arial, sans-serif" font-size="24" fill="#475569" font-weight="700" text-anchor="start">ADMINISTRATION</text>
+<text x="1516" y="1402" font-family="DejaVu Sans, Arial, sans-serif" font-size="15" fill="#475569" font-weight="400" text-anchor="start">controller_admin manages global accounts</text>
 <g data-method="GET" data-path="/api/v1/service-accounts">
-<rect x="1508" y="1460" width="856" height="44" rx="7" fill="#f1f5f9" stroke="none" stroke-width="2"/>
-<rect x="1516" y="1464" width="88" height="31" rx="7" fill="#475569" stroke="none" stroke-width="2"/>
-<text x="1560" y="1486" font-family="DejaVu Sans, Arial, sans-serif" font-size="16" fill="#ffffff" font-weight="700" text-anchor="middle">GET</text>
-<text x="1620" y="1477" font-family="DejaVu Sans Mono, monospace" font-size="16" fill="#0f172a" font-weight="600" text-anchor="start">/service-accounts</text>
-<text x="1620" y="1496" font-family="DejaVu Sans, Arial, sans-serif" font-size="14" fill="#475569" font-weight="400" text-anchor="start">List service accounts</text>
+<rect x="1508" y="1414" width="856" height="44" rx="7" fill="#f1f5f9" stroke="none" stroke-width="2"/>
+<rect x="1516" y="1418" width="88" height="31" rx="7" fill="#475569" stroke="none" stroke-width="2"/>
+<text x="1560" y="1440" font-family="DejaVu Sans, Arial, sans-serif" font-size="16" fill="#ffffff" font-weight="700" text-anchor="middle">GET</text>
+<text x="1620" y="1431" font-family="DejaVu Sans Mono, monospace" font-size="16" fill="#0f172a" font-weight="600" text-anchor="start">/service-accounts</text>
+<text x="1620" y="1450" font-family="DejaVu Sans, Arial, sans-serif" font-size="14" fill="#475569" font-weight="400" text-anchor="start">List service accounts</text>
 </g>
 <g data-method="POST" data-path="/api/v1/service-accounts">
-<rect x="1508" y="1506" width="856" height="44" rx="7" fill="#ffffff" stroke="none" stroke-width="2"/>
-<rect x="1516" y="1510" width="88" height="31" rx="7" fill="#475569" stroke="none" stroke-width="2"/>
-<text x="1560" y="1532" font-family="DejaVu Sans, Arial, sans-serif" font-size="16" fill="#ffffff" font-weight="700" text-anchor="middle">POST</text>
-<text x="1620" y="1523" font-family="DejaVu Sans Mono, monospace" font-size="16" fill="#0f172a" font-weight="600" text-anchor="start">/service-accounts</text>
-<text x="1620" y="1542" font-family="DejaVu Sans, Arial, sans-serif" font-size="14" fill="#475569" font-weight="400" text-anchor="start">Create an account and issue a temporary password or bearer token</text>
+<rect x="1508" y="1460" width="856" height="44" rx="7" fill="#ffffff" stroke="none" stroke-width="2"/>
+<rect x="1516" y="1464" width="88" height="31" rx="7" fill="#475569" stroke="none" stroke-width="2"/>
+<text x="1560" y="1486" font-family="DejaVu Sans, Arial, sans-serif" font-size="16" fill="#ffffff" font-weight="700" text-anchor="middle">POST</text>
+<text x="1620" y="1477" font-family="DejaVu Sans Mono, monospace" font-size="16" fill="#0f172a" font-weight="600" text-anchor="start">/service-accounts</text>
+<text x="1620" y="1496" font-family="DejaVu Sans, Arial, sans-serif" font-size="14" fill="#475569" font-weight="400" text-anchor="start">Create an account and issue a temporary password or bearer token</text>
 </g>
 <g data-method="GET" data-path="/api/v1/service-accounts/{accountId}">
-<rect x="1508" y="1552" width="856" height="44" rx="7" fill="#f1f5f9" stroke="none" stroke-width="2"/>
-<rect x="1516" y="1556" width="88" height="31" rx="7" fill="#475569" stroke="none" stroke-width="2"/>
-<text x="1560" y="1578" font-family="DejaVu Sans, Arial, sans-serif" font-size="16" fill="#ffffff" font-weight="700" text-anchor="middle">GET</text>
-<text x="1620" y="1569" font-family="DejaVu Sans Mono, monospace" font-size="16" fill="#0f172a" font-weight="600" text-anchor="start">/service-accounts/{accountId}</text>
-<text x="1620" y="1588" font-family="DejaVu Sans, Arial, sans-serif" font-size="14" fill="#475569" font-weight="400" text-anchor="start">Read one service account</text>
+<rect x="1508" y="1506" width="856" height="44" rx="7" fill="#f1f5f9" stroke="none" stroke-width="2"/>
+<rect x="1516" y="1510" width="88" height="31" rx="7" fill="#475569" stroke="none" stroke-width="2"/>
+<text x="1560" y="1532" font-family="DejaVu Sans, Arial, sans-serif" font-size="16" fill="#ffffff" font-weight="700" text-anchor="middle">GET</text>
+<text x="1620" y="1523" font-family="DejaVu Sans Mono, monospace" font-size="16" fill="#0f172a" font-weight="600" text-anchor="start">/service-accounts/{accountId}</text>
+<text x="1620" y="1542" font-family="DejaVu Sans, Arial, sans-serif" font-size="14" fill="#475569" font-weight="400" text-anchor="start">Read one service account</text>
 </g>
 <g data-method="PUT" data-path="/api/v1/service-accounts/{accountId}">
-<rect x="1508" y="1598" width="856" height="44" rx="7" fill="#ffffff" stroke="none" stroke-width="2"/>
-<rect x="1516" y="1602" width="88" height="31" rx="7" fill="#475569" stroke="none" stroke-width="2"/>
-<text x="1560" y="1624" font-family="DejaVu Sans, Arial, sans-serif" font-size="16" fill="#ffffff" font-weight="700" text-anchor="middle">PUT</text>
-<text x="1620" y="1615" font-family="DejaVu Sans Mono, monospace" font-size="16" fill="#0f172a" font-weight="600" text-anchor="start">/service-accounts/{accountId}</text>
-<text x="1620" y="1634" font-family="DejaVu Sans, Arial, sans-serif" font-size="14" fill="#475569" font-weight="400" text-anchor="start">Replace account metadata and controller roles</text>
+<rect x="1508" y="1552" width="856" height="44" rx="7" fill="#ffffff" stroke="none" stroke-width="2"/>
+<rect x="1516" y="1556" width="88" height="31" rx="7" fill="#475569" stroke="none" stroke-width="2"/>
+<text x="1560" y="1578" font-family="DejaVu Sans, Arial, sans-serif" font-size="16" fill="#ffffff" font-weight="700" text-anchor="middle">PUT</text>
+<text x="1620" y="1569" font-family="DejaVu Sans Mono, monospace" font-size="16" fill="#0f172a" font-weight="600" text-anchor="start">/service-accounts/{accountId}</text>
+<text x="1620" y="1588" font-family="DejaVu Sans, Arial, sans-serif" font-size="14" fill="#475569" font-weight="400" text-anchor="start">Replace account metadata and controller roles</text>
 </g>
 <g data-method="DELETE" data-path="/api/v1/service-accounts/{accountId}">
-<rect x="1508" y="1644" width="856" height="44" rx="7" fill="#f1f5f9" stroke="none" stroke-width="2"/>
-<rect x="1516" y="1648" width="88" height="31" rx="7" fill="#475569" stroke="none" stroke-width="2"/>
-<text x="1560" y="1670" font-family="DejaVu Sans, Arial, sans-serif" font-size="16" fill="#ffffff" font-weight="700" text-anchor="middle">DELETE</text>
-<text x="1620" y="1661" font-family="DejaVu Sans Mono, monospace" font-size="16" fill="#0f172a" font-weight="600" text-anchor="start">/service-accounts/{accountId}</text>
-<text x="1620" y="1680" font-family="DejaVu Sans, Arial, sans-serif" font-size="14" fill="#475569" font-weight="400" text-anchor="start">Delete the account and revoke its token</text>
+<rect x="1508" y="1598" width="856" height="44" rx="7" fill="#f1f5f9" stroke="none" stroke-width="2"/>
+<rect x="1516" y="1602" width="88" height="31" rx="7" fill="#475569" stroke="none" stroke-width="2"/>
+<text x="1560" y="1624" font-family="DejaVu Sans, Arial, sans-serif" font-size="16" fill="#ffffff" font-weight="700" text-anchor="middle">DELETE</text>
+<text x="1620" y="1615" font-family="DejaVu Sans Mono, monospace" font-size="16" fill="#0f172a" font-weight="600" text-anchor="start">/service-accounts/{accountId}</text>
+<text x="1620" y="1634" font-family="DejaVu Sans, Arial, sans-serif" font-size="14" fill="#475569" font-weight="400" text-anchor="start">Delete the account and revoke its token</text>
 </g>
 <g data-method="POST" data-path="/api/v1/service-accounts/{accountId}/reset-password">
-<rect x="1508" y="1690" width="856" height="44" rx="7" fill="#ffffff" stroke="none" stroke-width="2"/>
-<rect x="1516" y="1694" width="88" height="31" rx="7" fill="#475569" stroke="none" stroke-width="2"/>
-<text x="1560" y="1716" font-family="DejaVu Sans, Arial, sans-serif" font-size="16" fill="#ffffff" font-weight="700" text-anchor="middle">POST</text>
-<text x="1620" y="1707" font-family="DejaVu Sans Mono, monospace" font-size="16" fill="#0f172a" font-weight="600" text-anchor="start">/service-accounts/{accountId}/reset-password</text>
-<text x="1620" y="1726" font-family="DejaVu Sans, Arial, sans-serif" font-size="14" fill="#475569" font-weight="400" text-anchor="start">Invalidate sessions and issue a temporary password</text>
+<rect x="1508" y="1644" width="856" height="44" rx="7" fill="#ffffff" stroke="none" stroke-width="2"/>
+<rect x="1516" y="1648" width="88" height="31" rx="7" fill="#475569" stroke="none" stroke-width="2"/>
+<text x="1560" y="1670" font-family="DejaVu Sans, Arial, sans-serif" font-size="16" fill="#ffffff" font-weight="700" text-anchor="middle">POST</text>
+<text x="1620" y="1661" font-family="DejaVu Sans Mono, monospace" font-size="16" fill="#0f172a" font-weight="600" text-anchor="start">/service-accounts/{accountId}/reset-password</text>
+<text x="1620" y="1680" font-family="DejaVu Sans, Arial, sans-serif" font-size="14" fill="#475569" font-weight="400" text-anchor="start">Invalidate sessions and issue a temporary password</text>
 </g>
 <g data-method="POST" data-path="/api/v1/service-accounts/{accountId}/rotate-token">
-<rect x="1508" y="1736" width="856" height="44" rx="7" fill="#f1f5f9" stroke="none" stroke-width="2"/>
-<rect x="1516" y="1740" width="88" height="31" rx="7" fill="#475569" stroke="none" stroke-width="2"/>
-<text x="1560" y="1762" font-family="DejaVu Sans, Arial, sans-serif" font-size="16" fill="#ffffff" font-weight="700" text-anchor="middle">POST</text>
-<text x="1620" y="1753" font-family="DejaVu Sans Mono, monospace" font-size="16" fill="#0f172a" font-weight="600" text-anchor="start">/service-accounts/{accountId}/rotate-token</text>
-<text x="1620" y="1772" font-family="DejaVu Sans, Arial, sans-serif" font-size="14" fill="#475569" font-weight="400" text-anchor="start">Replace the account&#x27;s bearer token</text>
+<rect x="1508" y="1690" width="856" height="44" rx="7" fill="#f1f5f9" stroke="none" stroke-width="2"/>
+<rect x="1516" y="1694" width="88" height="31" rx="7" fill="#475569" stroke="none" stroke-width="2"/>
+<text x="1560" y="1716" font-family="DejaVu Sans, Arial, sans-serif" font-size="16" fill="#ffffff" font-weight="700" text-anchor="middle">POST</text>
+<text x="1620" y="1707" font-family="DejaVu Sans Mono, monospace" font-size="16" fill="#0f172a" font-weight="600" text-anchor="start">/service-accounts/{accountId}/rotate-token</text>
+<text x="1620" y="1726" font-family="DejaVu Sans, Arial, sans-serif" font-size="14" fill="#475569" font-weight="400" text-anchor="start">Replace the account&#x27;s bearer token</text>
 </g>
-<rect x="1496" y="1800" width="880" height="250" rx="14" fill="#f8fafc" stroke="#0f766e" stroke-width="2"/>
-<use href="#icon-monitor" transform="translate(1516 1811) scale(0.7)" color="#0f766e" aria-hidden="true"/>
-<text x="1558" y="1832" font-family="DejaVu Sans, Arial, sans-serif" font-size="24" fill="#0f766e" font-weight="700" text-anchor="start">ENROLLMENT</text>
-<text x="1516" y="1854" font-family="DejaVu Sans, Arial, sans-serif" font-size="15" fill="#475569" font-weight="400" text-anchor="start">tenant_admin · Select the destination tenant</text>
+<rect x="1496" y="1754" width="880" height="250" rx="14" fill="#f8fafc" stroke="#0f766e" stroke-width="2"/>
+<use href="#icon-monitor" transform="translate(1516 1765) scale(0.7)" color="#0f766e" aria-hidden="true"/>
+<text x="1558" y="1786" font-family="DejaVu Sans, Arial, sans-serif" font-size="24" fill="#0f766e" font-weight="700" text-anchor="start">ENROLLMENT</text>
+<text x="1516" y="1808" font-family="DejaVu Sans, Arial, sans-serif" font-size="15" fill="#475569" font-weight="400" text-anchor="start">tenant_admin · Select the destination tenant</text>
 <g data-method="GET" data-path="/api/v1/tenants/{tenantId}/inventory">
-<rect x="1508" y="1866" width="856" height="44" rx="7" fill="#f1f5f9" stroke="none" stroke-width="2"/>
-<rect x="1516" y="1870" width="88" height="31" rx="7" fill="#0f766e" stroke="none" stroke-width="2"/>
-<text x="1560" y="1892" font-family="DejaVu Sans, Arial, sans-serif" font-size="16" fill="#ffffff" font-weight="700" text-anchor="middle">GET</text>
-<text x="1620" y="1883" font-family="DejaVu Sans Mono, monospace" font-size="16" fill="#0f172a" font-weight="600" text-anchor="start">/tenants/{tenantId}/inventory</text>
-<text x="1620" y="1902" font-family="DejaVu Sans, Arial, sans-serif" font-size="14" fill="#475569" font-weight="400" text-anchor="start">List display identities and versions</text>
+<rect x="1508" y="1820" width="856" height="44" rx="7" fill="#f1f5f9" stroke="none" stroke-width="2"/>
+<rect x="1516" y="1824" width="88" height="31" rx="7" fill="#0f766e" stroke="none" stroke-width="2"/>
+<text x="1560" y="1846" font-family="DejaVu Sans, Arial, sans-serif" font-size="16" fill="#ffffff" font-weight="700" text-anchor="middle">GET</text>
+<text x="1620" y="1837" font-family="DejaVu Sans Mono, monospace" font-size="16" fill="#0f172a" font-weight="600" text-anchor="start">/tenants/{tenantId}/inventory</text>
+<text x="1620" y="1856" font-family="DejaVu Sans, Arial, sans-serif" font-size="14" fill="#475569" font-weight="400" text-anchor="start">List display identities and versions</text>
 </g>
 <g data-method="DELETE" data-path="/api/v1/tenants/{tenantId}/agents/{agentId}">
-<rect x="1508" y="1912" width="856" height="44" rx="7" fill="#ffffff" stroke="none" stroke-width="2"/>
-<rect x="1516" y="1916" width="88" height="31" rx="7" fill="#0f766e" stroke="none" stroke-width="2"/>
-<text x="1560" y="1938" font-family="DejaVu Sans, Arial, sans-serif" font-size="16" fill="#ffffff" font-weight="700" text-anchor="middle">DELETE</text>
-<text x="1620" y="1929" font-family="DejaVu Sans Mono, monospace" font-size="16" fill="#0f172a" font-weight="600" text-anchor="start">/tenants/{tenantId}/agents/{agentId}</text>
-<text x="1620" y="1948" font-family="DejaVu Sans, Arial, sans-serif" font-size="14" fill="#475569" font-weight="400" text-anchor="start">Remove an enrolled display and its settings, content and schedules</text>
+<rect x="1508" y="1866" width="856" height="44" rx="7" fill="#ffffff" stroke="none" stroke-width="2"/>
+<rect x="1516" y="1870" width="88" height="31" rx="7" fill="#0f766e" stroke="none" stroke-width="2"/>
+<text x="1560" y="1892" font-family="DejaVu Sans, Arial, sans-serif" font-size="16" fill="#ffffff" font-weight="700" text-anchor="middle">DELETE</text>
+<text x="1620" y="1883" font-family="DejaVu Sans Mono, monospace" font-size="16" fill="#0f172a" font-weight="600" text-anchor="start">/tenants/{tenantId}/agents/{agentId}</text>
+<text x="1620" y="1902" font-family="DejaVu Sans, Arial, sans-serif" font-size="14" fill="#475569" font-weight="400" text-anchor="start">Remove an enrolled display and its settings, content and schedules</text>
 </g>
 <g data-method="POST" data-path="/api/v1/tenants/{tenantId}/pairings/preview">
-<rect x="1508" y="1958" width="856" height="44" rx="7" fill="#f1f5f9" stroke="none" stroke-width="2"/>
-<rect x="1516" y="1962" width="88" height="31" rx="7" fill="#0f766e" stroke="none" stroke-width="2"/>
-<text x="1560" y="1984" font-family="DejaVu Sans, Arial, sans-serif" font-size="16" fill="#ffffff" font-weight="700" text-anchor="middle">POST</text>
-<text x="1620" y="1975" font-family="DejaVu Sans Mono, monospace" font-size="16" fill="#0f172a" font-weight="600" text-anchor="start">/tenants/{tenantId}/pairings/preview</text>
-<text x="1620" y="1994" font-family="DejaVu Sans, Arial, sans-serif" font-size="14" fill="#475569" font-weight="400" text-anchor="start">Review the display presenting a short-lived code</text>
+<rect x="1508" y="1912" width="856" height="44" rx="7" fill="#f1f5f9" stroke="none" stroke-width="2"/>
+<rect x="1516" y="1916" width="88" height="31" rx="7" fill="#0f766e" stroke="none" stroke-width="2"/>
+<text x="1560" y="1938" font-family="DejaVu Sans, Arial, sans-serif" font-size="16" fill="#ffffff" font-weight="700" text-anchor="middle">POST</text>
+<text x="1620" y="1929" font-family="DejaVu Sans Mono, monospace" font-size="16" fill="#0f172a" font-weight="600" text-anchor="start">/tenants/{tenantId}/pairings/preview</text>
+<text x="1620" y="1948" font-family="DejaVu Sans, Arial, sans-serif" font-size="14" fill="#475569" font-weight="400" text-anchor="start">Review the display presenting a short-lived code</text>
 </g>
 <g data-method="POST" data-path="/api/v1/tenants/{tenantId}/pairings/approve">
-<rect x="1508" y="2004" width="856" height="44" rx="7" fill="#ffffff" stroke="none" stroke-width="2"/>
-<rect x="1516" y="2008" width="88" height="31" rx="7" fill="#0f766e" stroke="none" stroke-width="2"/>
-<text x="1560" y="2030" font-family="DejaVu Sans, Arial, sans-serif" font-size="16" fill="#ffffff" font-weight="700" text-anchor="middle">POST</text>
-<text x="1620" y="2021" font-family="DejaVu Sans Mono, monospace" font-size="16" fill="#0f172a" font-weight="600" text-anchor="start">/tenants/{tenantId}/pairings/approve</text>
-<text x="1620" y="2040" font-family="DejaVu Sans, Arial, sans-serif" font-size="14" fill="#475569" font-weight="400" text-anchor="start">Enroll a display or replace one in this tenant</text>
+<rect x="1508" y="1958" width="856" height="44" rx="7" fill="#ffffff" stroke="none" stroke-width="2"/>
+<rect x="1516" y="1962" width="88" height="31" rx="7" fill="#0f766e" stroke="none" stroke-width="2"/>
+<text x="1560" y="1984" font-family="DejaVu Sans, Arial, sans-serif" font-size="16" fill="#ffffff" font-weight="700" text-anchor="middle">POST</text>
+<text x="1620" y="1975" font-family="DejaVu Sans Mono, monospace" font-size="16" fill="#0f172a" font-weight="600" text-anchor="start">/tenants/{tenantId}/pairings/approve</text>
+<text x="1620" y="1994" font-family="DejaVu Sans, Arial, sans-serif" font-size="14" fill="#475569" font-weight="400" text-anchor="start">Enroll a display or replace one in this tenant</text>
 </g>
-<rect x="1496" y="2068" width="880" height="434" rx="14" fill="#f8fafc" stroke="#0f766e" stroke-width="2"/>
-<use href="#icon-gear" transform="translate(1516 2079) scale(0.7)" color="#0f766e" aria-hidden="true"/>
-<text x="1558" y="2100" font-family="DejaVu Sans, Arial, sans-serif" font-size="24" fill="#0f766e" font-weight="700" text-anchor="start">DISPLAY SETTINGS</text>
-<text x="1516" y="2122" font-family="DejaVu Sans, Arial, sans-serif" font-size="15" fill="#475569" font-weight="400" text-anchor="start">tenant_admin · Defaults, overrides and sounds within one tenant</text>
+<rect x="1496" y="2022" width="880" height="434" rx="14" fill="#f8fafc" stroke="#0f766e" stroke-width="2"/>
+<use href="#icon-gear" transform="translate(1516 2033) scale(0.7)" color="#0f766e" aria-hidden="true"/>
+<text x="1558" y="2054" font-family="DejaVu Sans, Arial, sans-serif" font-size="24" fill="#0f766e" font-weight="700" text-anchor="start">DISPLAY SETTINGS</text>
+<text x="1516" y="2076" font-family="DejaVu Sans, Arial, sans-serif" font-size="15" fill="#475569" font-weight="400" text-anchor="start">tenant_admin · Defaults, overrides and sounds within one tenant</text>
 <g data-method="GET" data-path="/api/v1/tenants/{tenantId}/display-settings">
-<rect x="1508" y="2134" width="856" height="44" rx="7" fill="#f1f5f9" stroke="none" stroke-width="2"/>
-<rect x="1516" y="2138" width="88" height="31" rx="7" fill="#0f766e" stroke="none" stroke-width="2"/>
-<text x="1560" y="2160" font-family="DejaVu Sans, Arial, sans-serif" font-size="16" fill="#ffffff" font-weight="700" text-anchor="middle">GET</text>
-<text x="1620" y="2151" font-family="DejaVu Sans Mono, monospace" font-size="16" fill="#0f172a" font-weight="600" text-anchor="start">/tenants/{tenantId}/display-settings</text>
-<text x="1620" y="2170" font-family="DejaVu Sans, Arial, sans-serif" font-size="14" fill="#475569" font-weight="400" text-anchor="start">Read tenant defaults and inherited values</text>
+<rect x="1508" y="2088" width="856" height="44" rx="7" fill="#f1f5f9" stroke="none" stroke-width="2"/>
+<rect x="1516" y="2092" width="88" height="31" rx="7" fill="#0f766e" stroke="none" stroke-width="2"/>
+<text x="1560" y="2114" font-family="DejaVu Sans, Arial, sans-serif" font-size="16" fill="#ffffff" font-weight="700" text-anchor="middle">GET</text>
+<text x="1620" y="2105" font-family="DejaVu Sans Mono, monospace" font-size="16" fill="#0f172a" font-weight="600" text-anchor="start">/tenants/{tenantId}/display-settings</text>
+<text x="1620" y="2124" font-family="DejaVu Sans, Arial, sans-serif" font-size="14" fill="#475569" font-weight="400" text-anchor="start">Read tenant defaults and inherited values</text>
 </g>
 <g data-method="PUT" data-path="/api/v1/tenants/{tenantId}/display-settings">
-<rect x="1508" y="2180" width="856" height="44" rx="7" fill="#ffffff" stroke="none" stroke-width="2"/>
-<rect x="1516" y="2184" width="88" height="31" rx="7" fill="#0f766e" stroke="none" stroke-width="2"/>
-<text x="1560" y="2206" font-family="DejaVu Sans, Arial, sans-serif" font-size="16" fill="#ffffff" font-weight="700" text-anchor="middle">PUT</text>
-<text x="1620" y="2197" font-family="DejaVu Sans Mono, monospace" font-size="16" fill="#0f172a" font-weight="600" text-anchor="start">/tenants/{tenantId}/display-settings</text>
-<text x="1620" y="2216" font-family="DejaVu Sans, Arial, sans-serif" font-size="14" fill="#475569" font-weight="400" text-anchor="start">Replace tenant defaults</text>
+<rect x="1508" y="2134" width="856" height="44" rx="7" fill="#ffffff" stroke="none" stroke-width="2"/>
+<rect x="1516" y="2138" width="88" height="31" rx="7" fill="#0f766e" stroke="none" stroke-width="2"/>
+<text x="1560" y="2160" font-family="DejaVu Sans, Arial, sans-serif" font-size="16" fill="#ffffff" font-weight="700" text-anchor="middle">PUT</text>
+<text x="1620" y="2151" font-family="DejaVu Sans Mono, monospace" font-size="16" fill="#0f172a" font-weight="600" text-anchor="start">/tenants/{tenantId}/display-settings</text>
+<text x="1620" y="2170" font-family="DejaVu Sans, Arial, sans-serif" font-size="14" fill="#475569" font-weight="400" text-anchor="start">Replace tenant defaults</text>
 </g>
 <g data-method="GET" data-path="/api/v1/tenants/{tenantId}/agents/{agentId}/settings">
-<rect x="1508" y="2226" width="856" height="44" rx="7" fill="#f1f5f9" stroke="none" stroke-width="2"/>
-<rect x="1516" y="2230" width="88" height="31" rx="7" fill="#0f766e" stroke="none" stroke-width="2"/>
-<text x="1560" y="2252" font-family="DejaVu Sans, Arial, sans-serif" font-size="16" fill="#ffffff" font-weight="700" text-anchor="middle">GET</text>
-<text x="1620" y="2243" font-family="DejaVu Sans Mono, monospace" font-size="16" fill="#0f172a" font-weight="600" text-anchor="start">/tenants/{tenantId}/agents/{agentId}/settings</text>
-<text x="1620" y="2262" font-family="DejaVu Sans, Arial, sans-serif" font-size="14" fill="#475569" font-weight="400" text-anchor="start">Inspect effective settings and application status</text>
+<rect x="1508" y="2180" width="856" height="44" rx="7" fill="#f1f5f9" stroke="none" stroke-width="2"/>
+<rect x="1516" y="2184" width="88" height="31" rx="7" fill="#0f766e" stroke="none" stroke-width="2"/>
+<text x="1560" y="2206" font-family="DejaVu Sans, Arial, sans-serif" font-size="16" fill="#ffffff" font-weight="700" text-anchor="middle">GET</text>
+<text x="1620" y="2197" font-family="DejaVu Sans Mono, monospace" font-size="16" fill="#0f172a" font-weight="600" text-anchor="start">/tenants/{tenantId}/agents/{agentId}/settings</text>
+<text x="1620" y="2216" font-family="DejaVu Sans, Arial, sans-serif" font-size="14" fill="#475569" font-weight="400" text-anchor="start">Inspect effective settings and application status</text>
 </g>
 <g data-method="PUT" data-path="/api/v1/tenants/{tenantId}/agents/{agentId}/settings">
-<rect x="1508" y="2272" width="856" height="44" rx="7" fill="#ffffff" stroke="none" stroke-width="2"/>
-<rect x="1516" y="2276" width="88" height="31" rx="7" fill="#0f766e" stroke="none" stroke-width="2"/>
-<text x="1560" y="2298" font-family="DejaVu Sans, Arial, sans-serif" font-size="16" fill="#ffffff" font-weight="700" text-anchor="middle">PUT</text>
-<text x="1620" y="2289" font-family="DejaVu Sans Mono, monospace" font-size="16" fill="#0f172a" font-weight="600" text-anchor="start">/tenants/{tenantId}/agents/{agentId}/settings</text>
-<text x="1620" y="2308" font-family="DejaVu Sans, Arial, sans-serif" font-size="14" fill="#475569" font-weight="400" text-anchor="start">Replace overrides or reset to tenant defaults</text>
+<rect x="1508" y="2226" width="856" height="44" rx="7" fill="#ffffff" stroke="none" stroke-width="2"/>
+<rect x="1516" y="2230" width="88" height="31" rx="7" fill="#0f766e" stroke="none" stroke-width="2"/>
+<text x="1560" y="2252" font-family="DejaVu Sans, Arial, sans-serif" font-size="16" fill="#ffffff" font-weight="700" text-anchor="middle">PUT</text>
+<text x="1620" y="2243" font-family="DejaVu Sans Mono, monospace" font-size="16" fill="#0f172a" font-weight="600" text-anchor="start">/tenants/{tenantId}/agents/{agentId}/settings</text>
+<text x="1620" y="2262" font-family="DejaVu Sans, Arial, sans-serif" font-size="14" fill="#475569" font-weight="400" text-anchor="start">Replace overrides or reset to tenant defaults</text>
 </g>
 <g data-method="GET" data-path="/api/v1/tenants/{tenantId}/sounds">
-<rect x="1508" y="2318" width="856" height="44" rx="7" fill="#f1f5f9" stroke="none" stroke-width="2"/>
-<rect x="1516" y="2322" width="88" height="31" rx="7" fill="#0f766e" stroke="none" stroke-width="2"/>
-<text x="1560" y="2344" font-family="DejaVu Sans, Arial, sans-serif" font-size="16" fill="#ffffff" font-weight="700" text-anchor="middle">GET</text>
-<text x="1620" y="2335" font-family="DejaVu Sans Mono, monospace" font-size="16" fill="#0f172a" font-weight="600" text-anchor="start">/tenants/{tenantId}/sounds</text>
-<text x="1620" y="2354" font-family="DejaVu Sans, Arial, sans-serif" font-size="14" fill="#475569" font-weight="400" text-anchor="start">List custom alert sounds</text>
+<rect x="1508" y="2272" width="856" height="44" rx="7" fill="#f1f5f9" stroke="none" stroke-width="2"/>
+<rect x="1516" y="2276" width="88" height="31" rx="7" fill="#0f766e" stroke="none" stroke-width="2"/>
+<text x="1560" y="2298" font-family="DejaVu Sans, Arial, sans-serif" font-size="16" fill="#ffffff" font-weight="700" text-anchor="middle">GET</text>
+<text x="1620" y="2289" font-family="DejaVu Sans Mono, monospace" font-size="16" fill="#0f172a" font-weight="600" text-anchor="start">/tenants/{tenantId}/sounds</text>
+<text x="1620" y="2308" font-family="DejaVu Sans, Arial, sans-serif" font-size="14" fill="#475569" font-weight="400" text-anchor="start">List custom alert sounds</text>
 </g>
 <g data-method="POST" data-path="/api/v1/tenants/{tenantId}/sounds">
-<rect x="1508" y="2364" width="856" height="44" rx="7" fill="#ffffff" stroke="none" stroke-width="2"/>
-<rect x="1516" y="2368" width="88" height="31" rx="7" fill="#0f766e" stroke="none" stroke-width="2"/>
-<text x="1560" y="2390" font-family="DejaVu Sans, Arial, sans-serif" font-size="16" fill="#ffffff" font-weight="700" text-anchor="middle">POST</text>
-<text x="1620" y="2381" font-family="DejaVu Sans Mono, monospace" font-size="16" fill="#0f172a" font-weight="600" text-anchor="start">/tenants/{tenantId}/sounds</text>
-<text x="1620" y="2400" font-family="DejaVu Sans, Arial, sans-serif" font-size="14" fill="#475569" font-weight="400" text-anchor="start">Upload a PCM WAV clip</text>
+<rect x="1508" y="2318" width="856" height="44" rx="7" fill="#ffffff" stroke="none" stroke-width="2"/>
+<rect x="1516" y="2322" width="88" height="31" rx="7" fill="#0f766e" stroke="none" stroke-width="2"/>
+<text x="1560" y="2344" font-family="DejaVu Sans, Arial, sans-serif" font-size="16" fill="#ffffff" font-weight="700" text-anchor="middle">POST</text>
+<text x="1620" y="2335" font-family="DejaVu Sans Mono, monospace" font-size="16" fill="#0f172a" font-weight="600" text-anchor="start">/tenants/{tenantId}/sounds</text>
+<text x="1620" y="2354" font-family="DejaVu Sans, Arial, sans-serif" font-size="14" fill="#475569" font-weight="400" text-anchor="start">Upload a PCM WAV clip</text>
 </g>
 <g data-method="GET" data-path="/api/v1/tenants/{tenantId}/sounds/{soundId}">
-<rect x="1508" y="2410" width="856" height="44" rx="7" fill="#f1f5f9" stroke="none" stroke-width="2"/>
-<rect x="1516" y="2414" width="88" height="31" rx="7" fill="#0f766e" stroke="none" stroke-width="2"/>
-<text x="1560" y="2436" font-family="DejaVu Sans, Arial, sans-serif" font-size="16" fill="#ffffff" font-weight="700" text-anchor="middle">GET</text>
-<text x="1620" y="2427" font-family="DejaVu Sans Mono, monospace" font-size="16" fill="#0f172a" font-weight="600" text-anchor="start">/tenants/{tenantId}/sounds/{soundId}</text>
-<text x="1620" y="2446" font-family="DejaVu Sans, Arial, sans-serif" font-size="14" fill="#475569" font-weight="400" text-anchor="start">Preview a clip</text>
+<rect x="1508" y="2364" width="856" height="44" rx="7" fill="#f1f5f9" stroke="none" stroke-width="2"/>
+<rect x="1516" y="2368" width="88" height="31" rx="7" fill="#0f766e" stroke="none" stroke-width="2"/>
+<text x="1560" y="2390" font-family="DejaVu Sans, Arial, sans-serif" font-size="16" fill="#ffffff" font-weight="700" text-anchor="middle">GET</text>
+<text x="1620" y="2381" font-family="DejaVu Sans Mono, monospace" font-size="16" fill="#0f172a" font-weight="600" text-anchor="start">/tenants/{tenantId}/sounds/{soundId}</text>
+<text x="1620" y="2400" font-family="DejaVu Sans, Arial, sans-serif" font-size="14" fill="#475569" font-weight="400" text-anchor="start">Preview a clip</text>
 </g>
 <g data-method="DELETE" data-path="/api/v1/tenants/{tenantId}/sounds/{soundId}">
-<rect x="1508" y="2456" width="856" height="44" rx="7" fill="#ffffff" stroke="none" stroke-width="2"/>
-<rect x="1516" y="2460" width="88" height="31" rx="7" fill="#0f766e" stroke="none" stroke-width="2"/>
-<text x="1560" y="2482" font-family="DejaVu Sans, Arial, sans-serif" font-size="16" fill="#ffffff" font-weight="700" text-anchor="middle">DELETE</text>
-<text x="1620" y="2473" font-family="DejaVu Sans Mono, monospace" font-size="16" fill="#0f172a" font-weight="600" text-anchor="start">/tenants/{tenantId}/sounds/{soundId}</text>
-<text x="1620" y="2492" font-family="DejaVu Sans, Arial, sans-serif" font-size="14" fill="#475569" font-weight="400" text-anchor="start">Delete an unassigned clip</text>
+<rect x="1508" y="2410" width="856" height="44" rx="7" fill="#ffffff" stroke="none" stroke-width="2"/>
+<rect x="1516" y="2414" width="88" height="31" rx="7" fill="#0f766e" stroke="none" stroke-width="2"/>
+<text x="1560" y="2436" font-family="DejaVu Sans, Arial, sans-serif" font-size="16" fill="#ffffff" font-weight="700" text-anchor="middle">DELETE</text>
+<text x="1620" y="2427" font-family="DejaVu Sans Mono, monospace" font-size="16" fill="#0f172a" font-weight="600" text-anchor="start">/tenants/{tenantId}/sounds/{soundId}</text>
+<text x="1620" y="2446" font-family="DejaVu Sans, Arial, sans-serif" font-size="14" fill="#475569" font-weight="400" text-anchor="start">Delete an unassigned clip</text>
 </g>
 <rect x="932" y="130" width="536" height="100" rx="14" fill="#eff6ff" stroke="none" stroke-width="2"/>
 <text x="1200" y="174" font-family="DejaVu Sans Mono, monospace" font-size="38" fill="#0f172a" font-weight="700" text-anchor="middle">/api/v1</text>
@@ -737,24 +730,30 @@
 <rect x="24" y="2544" width="2352" height="236" rx="14" fill="#eff6ff" stroke="none" stroke-width="2"/>
 <circle cx="66" cy="2594" r="12" fill="#036982"/>
 <text x="90" y="2600" font-family="DejaVu Sans, Arial, sans-serif" font-size="19" fill="#0f172a" font-weight="400" text-anchor="start">authenticated account</text>
-<circle cx="526" cy="2594" r="12" fill="#2563eb"/>
+<circle cx="526" cy="2594" r="12" fill="#1d4ed8"/>
 <text x="550" y="2600" font-family="DejaVu Sans, Arial, sans-serif" font-size="19" fill="#0f172a" font-weight="400" text-anchor="start">any functional role</text>
-<circle cx="986" cy="2594" r="12" fill="#15803d"/>
-<text x="1010" y="2600" font-family="DejaVu Sans, Arial, sans-serif" font-size="19" fill="#0f172a" font-weight="400" text-anchor="start">content_manager</text>
-<circle cx="1446" cy="2594" r="12" fill="#c2410c"/>
-<text x="1470" y="2600" font-family="DejaVu Sans, Arial, sans-serif" font-size="19" fill="#0f172a" font-weight="400" text-anchor="start">cec_manager</text>
-<circle cx="1906" cy="2594" r="12" fill="#7c3aed"/>
-<text x="1930" y="2600" font-family="DejaVu Sans, Arial, sans-serif" font-size="19" fill="#0f172a" font-weight="400" text-anchor="start">alert_operator</text>
-<circle cx="66" cy="2660" r="12" fill="#be123c"/>
-<text x="90" y="2666" font-family="DejaVu Sans, Arial, sans-serif" font-size="19" fill="#0f172a" font-weight="400" text-anchor="start">system_operator</text>
-<circle cx="526" cy="2660" r="12" fill="#a21caf"/>
-<text x="550" y="2666" font-family="DejaVu Sans, Arial, sans-serif" font-size="19" fill="#0f172a" font-weight="400" text-anchor="start">schedule_manager</text>
-<circle cx="986" cy="2660" r="12" fill="#475569"/>
-<text x="1010" y="2666" font-family="DejaVu Sans, Arial, sans-serif" font-size="19" fill="#0f172a" font-weight="400" text-anchor="start">controller_admin</text>
-<circle cx="1446" cy="2660" r="12" fill="#0f766e"/>
-<text x="1470" y="2666" font-family="DejaVu Sans, Arial, sans-serif" font-size="19" fill="#0f172a" font-weight="400" text-anchor="start">tenant_admin</text>
-<circle cx="1906" cy="2660" r="12" fill="#854d0e"/>
-<text x="1930" y="2666" font-family="DejaVu Sans, Arial, sans-serif" font-size="19" fill="#0f172a" font-weight="400" text-anchor="start">membership management</text>
-<circle cx="66" cy="2726" r="12" fill="#4338ca"/>
-<text x="90" y="2732" font-family="DejaVu Sans, Arial, sans-serif" font-size="19" fill="#0f172a" font-weight="400" text-anchor="start">tenant admin or functional role</text>
+<circle cx="986" cy="2594" r="12" fill="#2563eb"/>
+<text x="1010" y="2600" font-family="DejaVu Sans, Arial, sans-serif" font-size="19" fill="#0f172a" font-weight="400" text-anchor="start">viewer</text>
+<circle cx="1446" cy="2594" r="12" fill="#92400e"/>
+<text x="1470" y="2600" font-family="DejaVu Sans, Arial, sans-serif" font-size="19" fill="#0f172a" font-weight="400" text-anchor="start">support</text>
+<circle cx="1906" cy="2594" r="12" fill="#365314"/>
+<text x="1930" y="2600" font-family="DejaVu Sans, Arial, sans-serif" font-size="19" fill="#0f172a" font-weight="400" text-anchor="start">content or schedule access</text>
+<circle cx="66" cy="2660" r="12" fill="#15803d"/>
+<text x="90" y="2666" font-family="DejaVu Sans, Arial, sans-serif" font-size="19" fill="#0f172a" font-weight="400" text-anchor="start">content_manager</text>
+<circle cx="526" cy="2660" r="12" fill="#c2410c"/>
+<text x="550" y="2666" font-family="DejaVu Sans, Arial, sans-serif" font-size="19" fill="#0f172a" font-weight="400" text-anchor="start">cec_manager</text>
+<circle cx="986" cy="2660" r="12" fill="#7c3aed"/>
+<text x="1010" y="2666" font-family="DejaVu Sans, Arial, sans-serif" font-size="19" fill="#0f172a" font-weight="400" text-anchor="start">alert_operator</text>
+<circle cx="1446" cy="2660" r="12" fill="#be123c"/>
+<text x="1470" y="2666" font-family="DejaVu Sans, Arial, sans-serif" font-size="19" fill="#0f172a" font-weight="400" text-anchor="start">system_operator</text>
+<circle cx="1906" cy="2660" r="12" fill="#a21caf"/>
+<text x="1930" y="2666" font-family="DejaVu Sans, Arial, sans-serif" font-size="19" fill="#0f172a" font-weight="400" text-anchor="start">schedule_manager</text>
+<circle cx="66" cy="2726" r="12" fill="#475569"/>
+<text x="90" y="2732" font-family="DejaVu Sans, Arial, sans-serif" font-size="19" fill="#0f172a" font-weight="400" text-anchor="start">controller_admin</text>
+<circle cx="526" cy="2726" r="12" fill="#0f766e"/>
+<text x="550" y="2732" font-family="DejaVu Sans, Arial, sans-serif" font-size="19" fill="#0f172a" font-weight="400" text-anchor="start">tenant_admin</text>
+<circle cx="986" cy="2726" r="12" fill="#854d0e"/>
+<text x="1010" y="2732" font-family="DejaVu Sans, Arial, sans-serif" font-size="19" fill="#0f172a" font-weight="400" text-anchor="start">membership management</text>
+<circle cx="1446" cy="2726" r="12" fill="#4338ca"/>
+<text x="1470" y="2732" font-family="DejaVu Sans, Arial, sans-serif" font-size="19" fill="#0f172a" font-weight="400" text-anchor="start">tenant admin or functional role</text>
 </svg>

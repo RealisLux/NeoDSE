@@ -20,6 +20,7 @@ typedef enum
     IPC_RESTART,
     IPC_INVALID_COMMAND,
     IPC_NOT_APPLIED,
+    IPC_PROXY_NOT_READY,
     IPC_INVALID_FRAME
 } IpcResult;
 
@@ -32,9 +33,6 @@ ssize_t ipc_receive_message(int client, char* buffer, size_t capacity);
 
 /* Starts the authenticated Unix-domain IPC listener. */
 gboolean ipc_start(GMainLoop* main_loop);
-
-/* Rechecks queued playlist work after the renderer proxy state changes. */
-void ipc_proxy_state_changed(void);
 
 /* Parses one bounded command and optionally waits for main-thread application. */
 IpcResult ipc_process_message(const char* message, gboolean wait_for_application);

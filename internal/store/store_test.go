@@ -47,7 +47,7 @@ func TestStoppedDatabaseBackupRestoresAuthority(t *testing.T) {
 	if _, err := database.UpdateDesiredStates(ctx, testTenant, "content", "test", []string{"display"}, DesiredChange{Content: &content}, now); err != nil {
 		t.Fatal(err)
 	}
-	if err := database.UpsertSchedule(ctx, Schedule{TenantID: testTenant, AgentID: "display", Days: []string{"monday"}, PowerOn: "08:00", PowerOff: "18:00", Enabled: true}); err != nil {
+	if err := database.SetSchedule(ctx, testTenant, Scope{}, "display", &Schedule{Days: []string{"monday"}, PowerOn: "08:00", PowerOff: "18:00", Enabled: true}, ""); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := database.CreateCommand(ctx, testTenant, "hardware", "test", []string{"display"}, instruction.NewCommand(instruction.RebootCommand{}), now, now.Add(time.Minute)); err != nil {
@@ -95,7 +95,7 @@ func TestStoppedDatabaseBackupRestoresAuthority(t *testing.T) {
 	if err := restored.RecoverDeliveries(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if queued, err := restored.PendingCommands(ctx, testTenant, "display", now, 128); err != nil || len(queued) != 0 {
+	if queued, err := restored.ClaimDelivery(ctx, testTenant, "hardware", "display", now); err != nil || queued {
 		t.Fatalf("restore reopened an attempted hardware action: %#v %v", queued, err)
 	}
 	event, err := restored.Event(ctx, testTenant, "hardware")
@@ -141,23 +141,27 @@ func TestAgentStateSurvivesDatabaseReopen(t *testing.T) {
 	}
 }
 
-// Refuse prior controller formats and unrelated files before enabling WAL
-// or attempting to apply the first controller migration.
+// TestOpenRefusesUnrecognizedDatabase checks both format markers before SQLite
+// switches a foreign database from its original journal mode to WAL.
 func TestOpenRefusesUnrecognizedDatabase(t *testing.T) {
-	const (
-		pairingControllerID     = 0x4e445350 // NDSP
-		scopedRolesControllerID = 0x4e445352 // NDSR
-		playlistControllerID    = 0x4e44534c // NDSL
-		passwordControllerID    = 0x4e445341 // NDSA
-	)
-	for _, marker := range []int{0, 1234, pairingControllerID, scopedRolesControllerID, playlistControllerID, passwordControllerID} {
-		t.Run(fmt.Sprint(marker), func(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		id, version int
+	}{
+		{"unmarked", 0, 0},
+		{"unrelated", 1234, databaseSchemaVersion},
+		{"previous", 0x4e445347, 0},
+		{"unversioned", databaseApplicationID, 0},
+		{"prior-version", databaseApplicationID, databaseSchemaVersion - 1},
+		{"unknown-version", databaseApplicationID, databaseSchemaVersion + 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "unrelated.db")
 			db, err := sql.Open("sqlite3", path)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := db.Exec(fmt.Sprintf("PRAGMA application_id = %d", marker)); err != nil {
+			if _, err := db.Exec(fmt.Sprintf("PRAGMA application_id=%d; PRAGMA user_version=%d", tc.id, tc.version)); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := db.Exec("CREATE TABLE unrelated(value TEXT); INSERT INTO unrelated VALUES ('existing data')"); err != nil {
@@ -166,12 +170,11 @@ func TestOpenRefusesUnrecognizedDatabase(t *testing.T) {
 			if err := db.Close(); err != nil {
 				t.Fatal(err)
 			}
-
 			before := fileDigest(t, path)
 			if opened, err := OpenPlaintext(t.Context(), path); err == nil {
 				_ = opened.Close()
 				t.Fatal("unrecognized database was opened")
-			} else if !strings.Contains(err.Error(), "unsupported controller database format") {
+			} else if !errors.Is(err, errUnsupportedFormat) {
 				t.Fatal(err)
 			}
 			if fileDigest(t, path) != before {
@@ -181,30 +184,65 @@ func TestOpenRefusesUnrecognizedDatabase(t *testing.T) {
 	}
 }
 
-// TestOpenRejectsInvalidMigrationHistory verifies open rejects invalid migration history.
-func TestOpenRejectsInvalidMigrationHistory(t *testing.T) {
-	for name, versions := range map[string][]int{"newer": {2}, "gap": {3}} {
-		t.Run(name, func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), "controller.db")
-			created, err := Create(t.Context(), path, testKey)
+// TestOpenWithPendingWAL copies an idle database before its last connection
+// closes, simulating the uncheckpointed writes left by a crash.
+func TestOpenWithPendingWAL(t *testing.T) {
+	for _, tc := range []struct {
+		name, change string
+	}{
+		{"current", ""},
+		{"foreign-header", "PRAGMA application_id=1234; PRAGMA wal_checkpoint(TRUNCATE)"},
+		{"foreign-wal", "PRAGMA user_version=0"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			source := filepath.Join(t.TempDir(), "source.db")
+			db, err := Create(t.Context(), source, testKey)
 			if err != nil {
 				t.Fatal(err)
 			}
-			for _, version := range versions {
-				if _, err := created.db.Exec(`INSERT INTO schema_migrations(version,applied_at) VALUES(?,?)`, version, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+			defer db.Close()
+			if tc.change != "" {
+				if _, err := db.db.Exec(tc.change); err != nil {
 					t.Fatal(err)
 				}
 			}
-			if err := created.Close(); err != nil {
+			if err := db.CreateTenant(t.Context(), testTenant, "pending", "", time.Now()); err != nil {
 				t.Fatal(err)
 			}
-			opened, err := Open(context.Background(), path, testKey)
-			if err == nil {
-				_ = opened.Close()
-				t.Fatal("invalid migration history was accepted")
+			path := filepath.Join(t.TempDir(), "controller.db")
+			for _, suffix := range []string{"", "-wal", "-shm"} {
+				data, err := os.ReadFile(source + suffix)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err = os.WriteFile(path+suffix, data, 0o600); err != nil {
+					t.Fatal(err)
+				}
 			}
-			if name == "newer" && !strings.Contains(err.Error(), "newer than this binary") {
-				t.Fatalf("unexpected newer-schema error: %v", err)
+			opened, err := Open(t.Context(), path, testKey)
+			if tc.change == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer opened.Close()
+				if err := opened.CreateTenant(t.Context(), testTenant, "duplicate", "", time.Now()); !errors.Is(err, ErrConflict) {
+					t.Fatalf("missing committed tenant from WAL: %v", err)
+				}
+				return
+			}
+			if !errors.Is(err, errUnsupportedFormat) {
+				_ = opened.Close()
+				t.Fatalf("unexpected open result: %v", err)
+			}
+			// SQLite rebuilds the disposable SHM index to read an existing WAL.
+			// A foreign main header must be rejected before even this step.
+			for _, suffix := range []string{"", "-wal", "-shm"} {
+				if suffix == "-shm" && tc.name == "foreign-wal" {
+					continue
+				}
+				if fileDigest(t, path+suffix) != fileDigest(t, source+suffix) {
+					t.Errorf("opening an unrecognized database modified %s", path+suffix)
+				}
 			}
 		})
 	}
@@ -218,10 +256,6 @@ func TestAgentQueriesAndStatusProjection(t *testing.T) {
 	ctx := context.Background()
 	if err := store.Ping(ctx); err != nil {
 		t.Fatal(err)
-	}
-	identifiers, err := store.AgentIDs(ctx, testTenant)
-	if err != nil || strings.Join(identifiers, ",") != "display-a,display-b" {
-		t.Fatalf("AgentIDs()=%v error=%v", identifiers, err)
 	}
 	exists, err := store.AgentExists(ctx, testTenant, "display-a")
 	if err != nil || !exists {
@@ -237,7 +271,8 @@ func TestAgentQueriesAndStatusProjection(t *testing.T) {
 		t.Fatal(err)
 	}
 	statuses, err := store.AgentStatuses(ctx, testTenant)
-	if err != nil || len(statuses) != 2 || statuses[0].Hostname != "screen.local" || statuses[0].Status != "offline" {
+	if err != nil || len(statuses) != 2 || statuses[0].AgentID != "display-a" || statuses[1].AgentID != "display-b" ||
+		statuses[0].Hostname != "screen.local" || statuses[0].Status != "offline" {
 		t.Fatalf("AgentStatuses()=%#v error=%v", statuses, err)
 	}
 	for _, want := range statuses {
@@ -382,7 +417,7 @@ var testKey = bytes.Repeat([]byte{0x42}, KeySize)
 
 const testTenant = "11111111111111111111111111111111"
 
-// openTestStore creates an isolated migrated database and registers cleanup.
+// openTestStore creates an isolated database and registers cleanup.
 func openTestStore(t *testing.T) *Store {
 	t.Helper()
 	store, err := Create(context.Background(), filepath.Join(t.TempDir(), "controller.db"), testKey)

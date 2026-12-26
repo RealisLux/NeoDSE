@@ -35,7 +35,7 @@ func (a *Agent) startProxyRelay(ctx context.Context) error {
 		return fmt.Errorf("start local proxy relay: %w", err)
 	}
 	a.proxyRelayURL = "http://" + listener.Addr().String()
-	a.proxyRelayStatus = make(chan bool, 1)
+	a.proxyRelayStatus = make(chan struct{}, 1)
 	a.workers.Go(func() {
 		<-ctx.Done()
 		_ = listener.Close()
@@ -113,10 +113,7 @@ func (a *Agent) dialProxyRelay(ctx context.Context, upstreamAddress, sessionID s
 // probeProxyRelayRecovery runs only after a reported proxy failure. It lets
 // the renderer recover even if a hidden page sends no further requests.
 func (a *Agent) probeProxyRelayRecovery(ctx context.Context) {
-	a.proxyRelayStateMu.Lock()
-	failed := a.proxyRelayFailed
-	a.proxyRelayStateMu.Unlock()
-	if !failed {
+	if !a.proxyRelayFailed.Load() {
 		return
 	}
 
@@ -143,46 +140,24 @@ func (a *Agent) probeProxyRelayRecovery(ctx context.Context) {
 // setProxyRelayAvailability coalesces relay state transitions for the UI publisher.
 func (a *Agent) setProxyRelayAvailability(available bool) {
 	failed := !available
-	a.proxyRelayStateMu.Lock()
-	defer a.proxyRelayStateMu.Unlock()
-	if a.proxyRelayFailed == failed {
-		return
-	}
-	a.proxyRelayFailed = failed
-	if a.proxyRelayStatus == nil {
+	if a.proxyRelayFailed.Swap(failed) == failed {
 		return
 	}
 	select {
-	case <-a.proxyRelayStatus:
-	default:
-	}
-	select {
-	case a.proxyRelayStatus <- failed:
+	case a.proxyRelayStatus <- struct{}{}:
 	default:
 	}
 }
 
-// publishProxyRelayStatus serializes immediate relay failure and recovery updates.
 func (a *Agent) publishProxyRelayStatus(ctx context.Context) {
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case failed := <-a.proxyRelayStatus:
-			stage, severity, message := proxyRelayUIStatus(failed)
-			if err := a.sendUIStatus(stage, severity, message); err != nil {
-				a.verbosef("! Could not update UI proxy relay status: %v", err)
-			}
+		case <-a.proxyRelayStatus:
+			a.updateControlConnectionStatus()
 		}
 	}
-}
-
-// proxyRelayUIStatus maps one relay transition to bounded renderer status fields.
-func proxyRelayUIStatus(failed bool) (stage, severity, message string) {
-	if failed {
-		return "proxy_connection_lost", "critical", "Connection to the proxy lost — reconnecting automatically"
-	}
-	return "proxy_connection_restored", "success", "Connection to the proxy restored"
 }
 
 // expectedProxyRelayClosure identifies clean shutdown and idle-timeout outcomes.

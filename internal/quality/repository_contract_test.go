@@ -606,7 +606,10 @@ id() {
 dpkg-divert() { return 0; }
 groupadd() { return 99; }
 useradd() { return 99; }
-usermod() { [[ "$SCENARIO" != usermod-fails || "$2" != video ]]; }
+usermod() {
+    [[ "$3" != neodse-agent || "$2" == neodse-ipc ]] || return 99
+    [[ "$SCENARIO" != usermod-fails || "$2" != video ]]
+}
 source "$1"
 `, "preinstall-test", filepath.Join(repositoryRoot(t), "scripts", "preinstall-agent.sh"))
 			cmd.Env = append(os.Environ(), "SCENARIO="+scenario)
@@ -622,65 +625,42 @@ source "$1"
 	}
 }
 
-// TestClientPostinstallRestartsRunningAgent checks the package lifecycle without touching host services.
-func TestClientPostinstallRestartsRunningAgent(t *testing.T) {
-	source, err := os.ReadFile(filepath.Join(repositoryRoot(t), "scripts", "postinstall-agent.sh"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	directory := t.TempDir()
-	setup := filepath.Join(directory, "tls-setup")
-	if err := os.WriteFile(setup, []byte("#!/bin/sh\n[ \"$SCENARIO\" != tls-setup-fails ]\n"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	script := filepath.Join(directory, "postinstall.sh")
-	// Isolate host detection and identity provisioning; service commands execute as shipped.
-	if err := os.WriteFile(script, []byte(strings.NewReplacer("/run/systemd/system", directory, "/usr/lib/neodse/neodse-vnc-tls", setup).Replace(string(source))), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	for _, scenario := range []string{"running", "stopped", "restart-fails", "tls-setup-fails"} {
-		t.Run(scenario, func(t *testing.T) {
+// TestPackageActivation leaves enrollment and administrator disablement intact on reinstall.
+func TestPackageActivation(t *testing.T) {
+	for _, pkg := range []string{"agent", "server"} {
+		source, err := os.ReadFile(filepath.Join(repositoryRoot(t), "scripts", "postinstall-"+pkg+".sh"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		dir := t.TempDir()
+		script := filepath.Join(dir, "install.sh")
+		isolated := strings.NewReplacer("/run/systemd/system", dir, "/usr/lib/neodse/neodse-vnc-tls", "setup_tls", "/usr/share/selinux/packages", dir, "/etc/neodse", dir).Replace(string(source))
+		if err = os.WriteFile(script, []byte(isolated), 0600); err != nil {
+			t.Fatal(err)
+		}
+		for _, args := range []string{"configure", "configure 1.0", "1", "2"} {
 			command := exec.Command("bash", "-c", `
 install() { return 0; }
 systemd-tmpfiles() { return 0; }
-systemctl() {
-    printf 'systemctl %s\n' "$*"
-    case "$1" in
-        --no-block) [[ "$SCENARIO" != restart-fails ]] ;;
-        try-restart)
-            [[ "$SCENARIO" != running ]] || printf 'agent replaced\n'
-            ;;
-        disable|daemon-reload|enable) ;;
-        *) return 99 ;;
-    esac
-}
-source "$1"
-`, "postinstall-test", script)
-			command.Env = append(os.Environ(), "SCENARIO="+scenario)
-			output, err := command.CombinedOutput()
-			if scenario == "tls-setup-fails" {
-				if err == nil || strings.Contains(string(output), "systemctl") {
-					t.Fatalf("TLS setup failure was ignored: %v\n%s", err, output)
+setup_tls() { return 0; }
+systemctl() { echo "systemctl $*"; }
+source "$1" $2
+`, "package-test", script, args)
+			out, err := command.CombinedOutput()
+			calls := ""
+			for _, line := range strings.Split(string(out), "\n") {
+				if strings.HasPrefix(line, "systemctl ") {
+					calls += line + "\n"
 				}
-				return
 			}
-			if scenario == "restart-fails" {
-				if err == nil || strings.Contains(string(output), "try-restart") {
-					t.Fatalf("renderer restart failure was ignored: %v\n%s", err, output)
-				}
-				return
+			want := "systemctl daemon-reload\n"
+			if pkg == "agent" && args == "configure" {
+				want += "systemctl enable neodse-weston.service\nsystemctl --no-block start neodse-weston.service\n"
 			}
-			if err != nil {
-				t.Fatalf("postinstall: %v\n%s", err, output)
+			if err != nil || calls != want {
+				t.Fatalf("%s %s: %v\n%s", pkg, args, err, out)
 			}
-			want := "systemctl --no-block restart neodse-weston.service\nsystemctl try-restart neodse-agent.service\n"
-			if !strings.Contains(string(output), want) {
-				t.Fatalf("agent was not conditionally restarted after renderer: %s", output)
-			}
-			if strings.Contains(string(output), "agent replaced") != (scenario == "running") {
-				t.Fatalf("stopped-agent state was not preserved: %s", output)
-			}
-		})
+		}
 	}
 }
 

@@ -34,8 +34,8 @@ jobs:
           check-latest: false
           cache: true
           cache-dependency-path: go.sum
-      - name: Verify modules and source
-        run: make verify-go 2>&1 | tee go-verification.log
+      - name: Verify modules, source and race safety
+        run: make verify-go-race 2>&1 | tee go-verification.log
       - name: Staticcheck and gosec
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:

@@ -53,7 +53,7 @@ type agentUIFixture struct {
 	borderWidth      int
 	proxyToken       string
 	proxyURL         string
-	proxyStage       string
+	proxyFailed      bool
 	credentials      int
 	updates          int
 	failPlaylist     atomic.Bool
@@ -98,14 +98,14 @@ func newAgentUIFixtureAt(t *testing.T, path string) *agentUIFixture {
 					return
 				}
 				var request struct {
-					Command   string   `json:"cmd"`
-					URL       string   `json:"url"`
-					Token     string   `json:"token"`
-					URLs      []string `json:"urls"`
-					Durations []int    `json:"durations"`
-					Code      string   `json:"code"`
-					Width     int      `json:"border_width"`
-					Stage     string   `json:"stage"`
+					Command     string   `json:"cmd"`
+					URL         string   `json:"url"`
+					Token       string   `json:"token"`
+					URLs        []string `json:"urls"`
+					Durations   []int    `json:"durations"`
+					Code        string   `json:"code"`
+					Width       int      `json:"border_width"`
+					ProxyFailed *bool    `json:"proxy_failed"`
 				}
 				if err := json.Unmarshal(data, &request); err != nil {
 					t.Error("agent sent invalid IPC JSON")
@@ -131,9 +131,11 @@ func newAgentUIFixtureAt(t *testing.T, path string) *agentUIFixture {
 					ui.credentials++
 					ui.mu.Unlock()
 				case "status":
-					if strings.HasPrefix(request.Stage, "proxy_connection_") {
+					if request.ProxyFailed == nil {
+						t.Error("missing proxy state")
+					} else {
 						ui.mu.Lock()
-						ui.proxyStage = request.Stage
+						ui.proxyFailed = *request.ProxyFailed
 						ui.mu.Unlock()
 					}
 				case "playlist", "default":
@@ -382,7 +384,7 @@ func TestRealAgentIntegration(t *testing.T) {
 	fleetWait(t, failures, 5*time.Second, func() bool {
 		ui.mu.Lock()
 		defer ui.mu.Unlock()
-		return ui.proxyStage == "proxy_connection_lost"
+		return ui.proxyFailed
 	})
 	restored := httptest.NewUnstartedServer(proxyHandler)
 	_ = restored.Listener.Close()
@@ -395,7 +397,7 @@ func TestRealAgentIntegration(t *testing.T) {
 	fleetWait(t, failures, 20*time.Second, func() bool {
 		ui.mu.Lock()
 		defer ui.mu.Unlock()
-		return ui.proxyStage == "proxy_connection_restored"
+		return !ui.proxyFailed
 	})
 
 	for path, want := range map[string]int{"/v2/content/" + cfg.Agent.ID: 403, "/v2/control/another-display": 403, "/internal/v1/proxy/authorize": 404, testBase + "/agents": 404} {
@@ -569,7 +571,7 @@ func unpairedFixture(t *testing.T, h *httptest.Server, id string) (config.Agent,
 		t.Fatal(err)
 	}
 	cfg := config.Agent{Agent: config.AgentSettings{ID: id, TLSCert: certPath, TLSKey: keyPath, PinnedCertificate: string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: h.Certificate().Raw}))}, Transport: config.Endpoint{URL: "wss" + strings.TrimPrefix(h.URL, "https")}, CEC: config.CECSettings{Device: "/dev/cec0"}}
-	client, err := device.Client(cfg.Agent)
+	client, _, err := device.Client(cfg.Agent)
 	if err != nil {
 		t.Fatal(err)
 	}

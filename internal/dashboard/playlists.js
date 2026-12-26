@@ -16,6 +16,8 @@ export function playlistSummary(content) {
 export function createPlaylistEditor({ command, notify, refreshState, confirmationTarget }) {
   const editor = $("playlist-editor"), interval = $("interval"), publish = $("publish");
   const rows = $("playlist-rows");
+  let version = "unloaded";
+  let label = "";
   let target = null, dirty = false, busy = false, drag, mixed = false, loaded = false;
   const pages = () => Array.from(rows.children);
 
@@ -151,12 +153,16 @@ export function createPlaylistEditor({ command, notify, refreshState, confirmati
   function scope(next) {
     if (next !== target) {
       target = next;
+      version = "unloaded";
+      label = "";
       busy = mixed = loaded = false;
       show();
     }
     editor.disabled = !target || busy || !loaded;
     publish.disabled = editor.disabled;
-    publish.textContent = target ? "Publish to " + confirmationTarget() : "Publish";
+    publish.textContent = label ? "Publish to " + label : "Publish";
+    $("sync-playback").disabled = $("sync-playback-at").disabled = editor.disabled;
+    document.querySelector('[data-action="playlist"]').disabled = editor.disabled;
     $("playlist-note").textContent = mixed ? "Playlists differ. Publishing replaces them across the selected scope." :
       target ? "Publishing saves content for offline displays too." : "Select a target with content management access.";
   }
@@ -165,14 +171,26 @@ export function createPlaylistEditor({ command, notify, refreshState, confirmati
     if (!target) return;
     loaded = true;
     mixed = state.mixed_content;
-    if (force || (!dirty && !busy && !editor.contains(document.activeElement))) show(state.content);
+    if (force || (!dirty && !busy && !editor.contains(document.activeElement))) {
+      version = state.content_version || state.generation + "-" + state.revision;
+      label = confirmationTarget(state);
+      show(state.content);
+    }
     scope(target);
   }
 
   publish.onclick = async () => {
     if (editor.disabled) return;
     const draft = content();
-    if (!draft || !confirm("Replace content and web permissions on " + confirmationTarget() + "?")) return;
+    if (!draft) return;
+    const origins = new Set();
+    for (const url of [...draft.urls, ...(draft.proxy_allow || [])]) {
+      if (!/^https?:\/\//i.test(url) || !URL.canParse(url))
+        return notify("Enter a valid HTTP(S) URL for each page and supporting origin.", true);
+      origins.add(new URL(url).origin);
+    }
+    if (!confirm("Replace content and web permissions on " + label +
+      "?\n\nAllowed web origins\n" + [...origins].join("\n"))) return;
     const current = target;
     busy = true;
     scope(target);
@@ -189,5 +207,5 @@ export function createPlaylistEditor({ command, notify, refreshState, confirmati
     }
   };
   show();
-  return { scope, loadDisplay };
+  return { scope, loadDisplay, version: () => version, target: () => label };
 }

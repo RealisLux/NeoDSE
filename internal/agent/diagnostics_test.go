@@ -126,7 +126,7 @@ func TestDiagnosticsStream(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer ws.CloseNow()
-	a.connection = &agentConnection{ws: ws}
+	a.connection.Store(newAgentConnection(t.Context(), ws))
 	now := time.Now()
 	id := strings.Repeat("a", 32)
 	done := make(chan string, 1)

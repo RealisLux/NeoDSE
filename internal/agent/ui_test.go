@@ -148,7 +148,7 @@ func TestInitializeUIConnectionStates(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			requests := make(chan map[string]string, 32)
+			requests := make(chan map[string]any, 32)
 			stopped := make(chan struct{})
 			go func() {
 				defer close(stopped)
@@ -159,7 +159,7 @@ func TestInitializeUIConnectionStates(t *testing.T) {
 						return
 					}
 					_ = peer.SetDeadline(time.Now().Add(time.Second))
-					var request map[string]string
+					var request map[string]any
 					if err := json.NewDecoder(peer).Decode(&request); err != nil {
 						t.Errorf("decode renderer request: %v", err)
 						_ = peer.Close()
@@ -184,9 +184,9 @@ func TestInitializeUIConnectionStates(t *testing.T) {
 			if ctx.Err() != nil {
 				t.Fatal("local initialization kept retrying while waiting for transport authentication")
 			}
-			want := []string{"status:initializing", "proxy_config"}
+			want := []string{"proxy_config"}
 			if scenario.rejectProxyOnce {
-				want = append(want, "status:initializing", "proxy_config")
+				want = append(want, "proxy_config")
 			}
 			if scenario.connected {
 				want = append(want, "proxy_auth")
@@ -197,9 +197,9 @@ func TestInitializeUIConnectionStates(t *testing.T) {
 			for _, expected := range want {
 				select {
 				case request := <-requests:
-					actual := request["cmd"]
+					actual := request["cmd"].(string)
 					if actual == "status" {
-						actual += ":" + request["stage"]
+						actual += ":" + request["stage"].(string)
 					}
 					if actual != expected {
 						t.Fatalf("UI command=%q, want=%q", actual, expected)
@@ -207,7 +207,7 @@ func TestInitializeUIConnectionStates(t *testing.T) {
 					if actual == "proxy_config" && request["url"] != agent.proxyRelayURL {
 						t.Fatal("UI did not receive the local proxy relay")
 					}
-					if actual == "proxy_auth" && (request["agent_id"] != agent.config.Agent.ID || len(request["token"]) != 64) {
+					if actual == "proxy_auth" && (request["agent_id"] != agent.config.Agent.ID || len(request["token"].(string)) != 64) {
 						t.Fatal("connected renderer did not receive session credentials")
 					}
 				default:

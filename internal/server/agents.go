@@ -76,10 +76,15 @@ func (s *Server) loadAgentStates(ctx context.Context, tenant string) ([]agentRes
 	if err != nil {
 		return nil, err
 	}
-	out := make([]agentResponse, 0)
+	out := make([]agentResponse, 0, len(records))
 	for _, record := range records {
-		session := s.authenticatedSession(ctx, record.AgentID)
-		connected := session != nil && session.tenantID == tenant
+		// Fleet display uses the same committed credential snapshot as its
+		// statuses. Operations still reauthorize at the point of use.
+		s.mu.RLock()
+		session := s.sessions[record.AgentID]
+		s.mu.RUnlock()
+		connected := session != nil && session.tenantID == tenant && session.credential == record.Credential &&
+			(s.link == nil || s.link.currentRoute(record.AgentID, session.connectionID))
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}

@@ -142,7 +142,7 @@ func (a *Agent) logCECOperation(operation string, started time.Time, details str
 }
 
 // cecPowerStatus queries the configured display and returns a normalized state
-// together with the bounded diagnostic output returned in the command receipt.
+// together with bounded diagnostic output for the heartbeat.
 func (a *Agent) cecPowerStatus() (string, string, error) {
 	if !a.operational().CEC.Enabled {
 		return "unknown", "", errors.New("HDMI-CEC is disabled in agent configuration")

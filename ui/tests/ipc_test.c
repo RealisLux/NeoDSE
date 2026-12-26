@@ -21,6 +21,7 @@
 
 static int proxy_config_calls;
 static int proxy_auth_calls;
+static gboolean last_proxy_failed;
 static int status_calls;
 static int banner_calls;
 static guint banner_duration;
@@ -75,11 +76,13 @@ void webview_show_pairing(
 
 /* webview_set_default_status records validated status dispatches. */
 void webview_set_default_status(const char* agent_name, const char* friendly_name,
-    const char* agent_ip, const char* stage, const char* severity, const char* message)
+    const char* agent_ip, const char* stage, const char* severity, const char* message,
+    gboolean proxy_failed)
 {
     (void)agent_name;
     (void)agent_ip;
     status_calls++;
+    last_proxy_failed = proxy_failed;
     g_set_str(&last_value, message);
     g_set_str(&last_stage, stage);
     g_set_str(&last_severity, severity);
@@ -179,12 +182,7 @@ static void drain_main_context(void)
 
 static void assert_playlist_applied(int before)
 {
-    gint64 deadline = g_get_monotonic_time() + 5 * G_TIME_SPAN_SECOND;
-    while (playlist_calls == before && g_get_monotonic_time() < deadline)
-    {
-        drain_main_context();
-        g_usleep(1000);
-    }
+    drain_main_context();
     g_assert_cmpint(playlist_calls, ==, before + 1);
 }
 
@@ -192,13 +190,15 @@ static void assert_playlist_applied(int before)
 static void test_malformed_messages(void)
 {
     const char* messages[] = { "", "{", "[]", "{}", "{\"cmd\":false}", "{\"cmd\":\"unknown\"}",
-        "{\"cmd\":\"default\",\"extra\":true}", "{\"cmd\":\"status\",\"message\":42}",
-        "{\"cmd\":\"status\",\"agent_name\":\"Display\",\"unknown\":true}",
+        "{\"cmd\":\"status\"}", "{\"cmd\":\"status\",\"proxy_failed\":1}",
+        "{\"cmd\":\"default\",\"extra\":true}",
+        "{\"cmd\":\"status\",\"proxy_failed\":false,\"message\":42}",
+        "{\"cmd\":\"status\",\"proxy_failed\":true,\"agent_name\":\"Display\",\"unknown\":true}",
         "{\"cmd\":\"banner\",\"message\":\" "
         "\\t\\n\\f\\r\",\"severity\":\"info\",\"duration_seconds\":1}",
         "{\"cmd\":\"playlist\",\"urls\":[\"https://example.test\"],\"start_at\":null}",
         "{\"cmd\":\"playback\",\"start_at\":100,\"urls\":[\"https://example.test\"]}",
-        "{\"cmd\":\"status\",\"severity\":\"error\"}",
+        "{\"cmd\":\"status\",\"proxy_failed\":false,\"severity\":\"error\"}",
         "{\"cmd\":\"banner\",\"message\":\"\",\"severity\":\"info\",\"duration_seconds\":10}",
         "{\"cmd\":\"banner\",\"message\":\"hello\",\"severity\":\"error\",\"duration_seconds\":10}",
         "{\"cmd\":\"banner\",\"message\":\"hello\",\"severity\":\"info\",\"duration_seconds\":301}",
@@ -307,12 +307,13 @@ static void test_valid_messages(void)
                            "\"code\":\"INVALID!\",\"expires_at\":1234}"));
     g_assert_false(process("{\"cmd\":\"pairing\",\"code\":\"K7MP4XRT\"}"));
 
-    g_assert_true(process("{\"cmd\":\"status\",\"agent_name\":\"Display\","
+    g_assert_true(process("{\"cmd\":\"status\",\"proxy_failed\":true,\"agent_name\":\"Display\","
                           "\"friendly_name\":\"Left lobby\","
                           "\"stage\":\"waiting_for_playlist\",\"severity\":\"success\","
                           "\"message\":\"Waiting\"}"));
     drain_main_context();
     g_assert_cmpint(status_calls, ==, 1);
+    g_assert_true(last_proxy_failed);
     g_assert_cmpstr(last_value, ==, "Waiting");
     g_assert_cmpstr(last_stage, ==, "waiting_for_playlist");
     g_assert_cmpstr(last_severity, ==, "success");
@@ -330,11 +331,12 @@ static void test_valid_messages(void)
     drain_main_context();
     g_assert_cmpstr(last_value, ==, "info:\v");
 
-    g_assert_true(process("{\"cmd\":\"status\"}"));
+    g_assert_true(process("{\"cmd\":\"status\",\"proxy_failed\":false}"));
     drain_main_context();
     g_assert_cmpstr(last_friendly_name, ==, "");
     g_assert_cmpstr(last_stage, ==, DEFAULT_STATUS_STAGE);
     g_assert_cmpstr(last_severity, ==, "info");
+    g_assert_false(last_proxy_failed);
     g_assert_cmpstr(last_value, ==, DEFAULT_STATUS_MESSAGE);
 
     g_assert_true(process("{\"cmd\":\"playlist\",\"urls\":[\"https://example.test\"],"
@@ -401,7 +403,8 @@ static void test_bounds(void)
     g_string_free(urls, TRUE);
 
     char* large = g_strnfill(2049, 'a');
-    char* status = g_strdup_printf("{\"cmd\":\"status\",\"message\":\"%s\"}", large);
+    char* status
+        = g_strdup_printf("{\"cmd\":\"status\",\"proxy_failed\":false,\"message\":\"%s\"}", large);
     g_assert_false(process(status));
     g_free(status);
     g_free(large);
@@ -427,7 +430,7 @@ static const char* update_messages[] = {
     "{\"cmd\":\"proxy_config\",\"url\":\"http://127.0.0.1:3129\"}",
     ("{\"cmd\":\"proxy_auth\",\"agent_id\":\"display-01\",\"token\":"
      "\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"}"),
-    "{\"cmd\":\"status\",\"message\":\"Updated\"}",
+    "{\"cmd\":\"status\",\"proxy_failed\":false,\"message\":\"Updated\"}",
     "{\"cmd\":\"banner\",\"message\":\"Updated\",\"severity\":\"info\",\"duration_seconds\":1}",
     "{\"cmd\":\"border\",\"severity\":\"critical\",\"duration_seconds\":1}"
 };
@@ -471,16 +474,11 @@ static void test_updates_wait_for_application(void)
     }
 }
 
-/* Expired updates must neither affect the display nor supersede a waiting playlist. */
+/* Expired updates must never affect the display. */
 static void test_update_timeout(void)
 {
-    int playlists = playlist_calls;
     int banners = banner_calls;
     int defaults = default_calls;
-    remote_content_ready = FALSE;
-    g_assert_true(process("{\"cmd\":\"playlist\",\"urls\":[\"https://example.test\"]}"));
-    drain_main_context();
-
     WaitingMessageResult result = { .message = update_messages[3] };
     GThread* thread = g_thread_new("ipc-timeout", process_waiting_playlist, &result);
     wait_for_queued_update(&result);
@@ -491,10 +489,6 @@ static void test_update_timeout(void)
     drain_main_context();
     g_assert_cmpint(banner_calls, ==, banners);
     g_assert_cmpint(default_calls, ==, defaults);
-    remote_content_ready = TRUE;
-    ipc_proxy_state_changed();
-    assert_playlist_applied(playlists);
-    remote_content_ready = FALSE;
 }
 
 /* test_update_shutdown discards all queued updates before renderer teardown. */
@@ -518,19 +512,18 @@ static void test_update_shutdown(void)
 /* test_waits_for_main_thread_application verifies synchronous GTK acknowledgement. */
 static void test_waits_for_main_thread_application(void)
 {
-    WaitingMessageResult result = { 0 };
     playlist_calls = 0;
-    remote_content_ready = TRUE;
-
-    GThread* thread = g_thread_new("ipc-wait-test", process_waiting_playlist, &result);
-    while (!g_atomic_int_get(&result.done))
+    for (int ready = 0; ready <= 1; ready++)
     {
-        g_main_context_iteration(NULL, TRUE);
+        remote_content_ready = ready;
+        WaitingMessageResult result = { 0 };
+        GThread* thread = g_thread_new("ipc-wait-test", process_waiting_playlist, &result);
+        wait_for_queued_update(&result);
+        drain_main_context();
+        g_thread_join(thread);
+        g_assert_cmpint(result.outcome, ==, ready ? IPC_ACCEPTED : IPC_PROXY_NOT_READY);
+        g_assert_cmpint(playlist_calls, ==, ready);
     }
-    g_thread_join(thread);
-
-    g_assert_cmpint(result.outcome, ==, IPC_ACCEPTED);
-    g_assert_cmpint(playlist_calls, ==, 1);
     remote_content_ready = FALSE;
 }
 

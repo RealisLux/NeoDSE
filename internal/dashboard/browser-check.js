@@ -29,7 +29,8 @@
     });
 
   // Browser checks accept destructive-operation confirmations deterministically.
-  window.confirm = () => true;
+  let confirmation;
+  window.confirm = (message) => { confirmation = message; return true; };
 
   // The fetch stub models authorization, fleet state, and command outcomes.
   window.fetch = async (path, options = {}) => {
@@ -44,6 +45,7 @@
       holds.delete(key);
       hold.called = true;
       hold.signal = options.signal;
+      hold.version = options.headers["X-NeoDSE-Version"];
       return hold.promise; // Deliberately ignore abort to test response invalidation.
     }
     if (path === "/api/v1/auth/session") {
@@ -90,11 +92,20 @@
     const login = options.headers["X-NeoDSE-CSRF"].slice(8);
     const controller = ["admin", "empty", "multi-admin", "controller"].includes(login);
     const global_roles = controller ? ["controller_admin"] : [];
-    const allRoles = ["tenant_admin", "viewer", "content_manager", "alert_operator", "cec_manager", "system_operator", "schedule_manager"];
+    const allRoles = ["tenant_admin", "viewer", "content_manager", "alert_operator", "cec_manager", "system_operator", "schedule_manager", "support"];
     const roles = login === "controller" ? [] : controller ? allRoles :
       [login === "content" || login === "multi" ? "content_manager" : login];
     const tenants = login === "unassigned" ? [] : [{ id: "demo", name: "Production", roles }];
     if (login === "multi" || login === "multi-admin") tenants.push({ id: "lab", name: "Lab", roles: ["viewer"] });
+    for (const tenant of tenants) {
+      const fixture = {
+        viewer: "view", support: "support", schedule_manager: "schedules",
+        content_manager: "content", system_operator: "system", cec_manager: "cec", alert_operator: "alert",
+      };
+      tenant.capabilities = tenant.roles.map(role => fixture[role] || role);
+      if (tenant.roles.some(role => fixture[role])) tenant.capabilities.push("targets", "groups");
+      if (controller || tenant.roles.includes("tenant_admin")) tenant.capabilities.push("members");
+    }
     if (path === "/api/v1/session")
       return json({ service_account_id: "account-" + login, profile: profile(login), global_roles, tenants });
     if (path === "/api/v1/tenants") return json(tenants);
@@ -166,25 +177,27 @@
     const target = path.split("/")[6];
     if (path.endsWith("/state"))
       return json({
+        generation: "test", content_version: target === "lobby" || target === "broadcast" ? "content-1" : undefined,
+        schedule_version: "schedule-1",
+        displays: target === "lobby" ? 1 : 2, defaults: target === "lobby" ? 1 : 3,
         revision: target === "alpha" ? 11 : 22,
         content: {
           mode: "playlist",
           urls: [`https://${target}-private.example/`],
         },
       });
-    if (path.endsWith("/schedules"))
+    if (path.endsWith("/schedule"))
       return json(
         target === "alpha"
-          ? [
-              {
+          ? {
+                version: "schedule-1",
                 days: ["sunday"],
                 power_on: "05:00",
                 power_off: "23:00",
                 enabled: false,
                 reminder_enabled: true,
-              },
-            ]
-          : [],
+              }
+          : null,
       );
     if (path.endsWith("/diagnostics")) {
       diagnosticsSignal = options.signal;
@@ -202,7 +215,7 @@
     if (path.endsWith("/display/stream"))
       return originalFetch("/browser-test/display", options);
     if (path.endsWith("/display/status"))
-      return json({ enabled: true, power_status: "on" });
+      return json({ enabled: true, power_status: "on", checked_at: new Date().toISOString() });
     const event_id = `event-${++nextEvent}`;
     events.set(event_id, {
       deliveries: [{ agent_id: target, status: outcome }],
@@ -262,14 +275,15 @@
     await until(() => !$("dashboard").classList.contains("hidden"), "login");
   };
 
-  // select chooses a display and waits until its private state is rendered.
+  // Wait only for the data that this role is authorized to load.
   const select = async (id) => {
-    const path = `GET /api/v1/tenants/demo/agents/${encodeURIComponent(id)}/state`;
+    const content = !document.querySelector('[data-view="playlists"]').classList.contains("hidden");
+    const path = `GET /api/v1/tenants/demo/agents/${encodeURIComponent(id)}/${content ? "state" : "display/status"}`;
     const previous = requests.filter(request => request === path).length;
     document.querySelector(`[data-id="${id}"]`).click();
     await until(
       () => requests.filter(request => request === path).length > previous
-        && $("content-detail").textContent.includes(`${id}-private`),
+        && (!content || $("content-detail").textContent.includes(`${id}-private`)),
       `select ${id}`,
     );
   };
@@ -499,8 +513,11 @@
         $("administration").querySelector("button").click();
         $("administration").querySelector("input").value = "Operator";
         const expiry = $("administration").querySelector('input[type="datetime-local"]');
-        assert(expiry && expiry.disabled && !expiry.value, "default to no expiry");
-        $("administration").querySelector('input[type="checkbox"]').click();
+        assert(expiry && expiry.disabled && !expiry.value, "local accounts default to no expiry");
+        const kind = $("administration").querySelector("select");
+        kind.value = "api";
+        kind.dispatchEvent(new Event("change"));
+        assert(Math.abs(Date.parse(expiry.value) - Date.now() - 90 * 86400000) < 60000, "token expiry default");
         assert(!expiry.disabled && expiry.required, "enable account expiry picker");
         expiry.value = "2090-01-02T12:30";
         $("administration").querySelector("form").requestSubmit();
@@ -511,7 +528,7 @@
         open("permissions");
         await until(() => document.querySelector(".admin-row input"), "permission matrix");
         const roles = document.querySelector(".admin-row").querySelectorAll("input");
-        assert(roles.length === 7 && roles[1].checked, "incorrect role assignments");
+        assert(roles.length === 8 && roles[1].checked, "incorrect role assignments");
         roles[2].click();
         document.querySelector(".admin-row").requestSubmit();
         await until(() => requests.includes("PUT /api/v1/tenants/demo/members/operator"), "save tenant roles");
@@ -532,6 +549,7 @@
           form.requestSubmit();
           await until(() => savedAccount, clear ? "clear expiry" : "save expiry");
           assert(savedAccount.expires_at === (clear ? null : operatorExpiry), "expiry changed unexpectedly");
+          assert(!!savedAccount.no_expiry === clear, "no-expiry choice must be explicit");
         }
       });
       await test("settings inherit, override and reset without changing playlist scope", async () => {
@@ -624,7 +642,7 @@
       await test("refresh reloads every visible display component", async () => {
         const paths = [
           "GET /api/v1/tenants/demo/agents/alpha/state",
-          "GET /api/v1/tenants/demo/agents/alpha/schedules",
+          "GET /api/v1/tenants/demo/agents/alpha/schedule",
           "GET /api/v1/tenants/demo/agents/alpha/display/status",
         ];
         const before = new Map(
@@ -654,7 +672,7 @@
         const monday = document.querySelector('#schedule-days input[value="monday"]');
         monday.click();
         $("refresh").focus();
-        const path = "GET /api/v1/tenants/demo/agents/alpha/schedules";
+        const path = "GET /api/v1/tenants/demo/agents/alpha/schedule";
         const count = requests.filter(request => request === path).length;
         const stateCount = requests.filter(request => request === "GET /api/v1/tenants/demo/agents/alpha/state").length;
         $("refresh").click();
@@ -679,7 +697,7 @@
         await login();
         await select("alpha");
         await until(() => !$("save-schedule").disabled, "loaded schedule");
-        const loaded = hold("GET /api/v1/tenants/demo/agents/alpha/schedules");
+        const loaded = hold("GET /api/v1/tenants/demo/agents/alpha/schedule");
         try {
           $("refresh").focus();
           $("refresh").click();
@@ -687,20 +705,20 @@
           assert($("power-on").disabled && $("save-schedule").disabled,
             "schedule remained editable during an outstanding read");
         } finally {
-          loaded.release([{ days: ["sunday"], power_on: "05:00", power_off: "23:00", enabled: false, reminder_enabled: true }]);
+          loaded.release({ days: ["sunday"], power_on: "05:00", power_off: "23:00", enabled: false, reminder_enabled: true });
         }
         await until(() => !$("save-schedule").disabled, "schedule read completed");
         $("power-on").value = "06:45";
         $("power-on").dispatchEvent(new Event("input", { bubbles: true }));
-        for (const [method, button] of [["POST", "save-schedule"], ["DELETE", "delete-schedule"]]) {
-          const pending = hold(`${method} /api/v1/tenants/demo/agents/alpha/schedules`);
+        for (const [method, button] of [["PUT", "save-schedule"], ["DELETE", "delete-schedule"]]) {
+          const pending = hold(`${method} /api/v1/tenants/demo/agents/alpha/schedule`);
           try {
             $(button).click();
             await until(() => pending.called, `pending schedule ${method}`);
             assert($("power-on").disabled && $("schedule-reminder").disabled
               && $("save-schedule").disabled && $("delete-schedule").disabled,
               `schedule remained editable during ${method}`);
-            const path = "GET /api/v1/tenants/demo/agents/alpha/schedules";
+            const path = "GET /api/v1/tenants/demo/agents/alpha/schedule";
             const count = requests.filter(request => request === path).length;
             const stateCount = requests.filter(request => request === "GET /api/v1/tenants/demo/agents/alpha/state").length;
             $("refresh").focus();
@@ -720,6 +738,7 @@
       await test("live JPEG renders on canvas, expands and clears on logout", async () => {
         await login();
         await select("alpha");
+        $("live-preview").click();
         await until(() => {
           const canvas = $("screen-content").querySelector("canvas");
           return canvas?.width === 8 && canvas.height === 6 &&
@@ -736,6 +755,7 @@
         $("close-display").click();
         assert(!$("screen").classList.contains("expanded"), "display did not close");
         await select("beta");
+        $("live-preview").click();
         await until(() => $("screen-content").querySelector("canvas")?.getAttribute("aria-label").includes("beta"), "replacement display frame");
         document.querySelector('[data-id="alpha"]').click();
         $("logout").click();
@@ -759,6 +779,7 @@
         try {
           await login();
           await select("alpha");
+          $("live-preview").click();
           await until(() => release, "pending bitmap decode");
           $("logout").click();
           release();
@@ -771,7 +792,7 @@
         await login();
       });
       await test("schedule belongs to the new target", async () => {
-        const pending = hold("GET /api/v1/tenants/demo/agents/beta/schedules");
+        const pending = hold("GET /api/v1/tenants/demo/agents/beta/schedule");
         try {
           await select("beta");
           await until(() => pending.called, "schedule request");
@@ -784,7 +805,7 @@
             "previous target's schedule remained in form",
           );
         } finally {
-          pending.release([]);
+          pending.release(null);
         }
         await until(
           () => $("schedule-note").textContent.includes("No weekly"),
@@ -833,7 +854,13 @@
         assert($("urls").value === "https://ops.example/", "page did not move");
         assert($("playlist-total").textContent.includes("57s"), "incorrect loop duration");
         playlistRequest = null;
+        input($("playlist-allow"), "wrong-origin");
         $("publish").click();
+        assert(!playlistRequest && $("toast").textContent.includes("supporting origin"), "bad origin was not rejected");
+        input($("playlist-allow"), "https://cdn.example/private");
+        $("publish").click();
+        assert(confirmation.includes("https://cdn.example") && !confirmation.includes("/private"),
+          "publication must confirm origins without disclosing URL paths");
         await until(() => playlistRequest && !$("publish").disabled, "direct publication");
         assert(playlistRequest.durations.join() === "42,0" && playlistRequest.urls[0] === "https://ops.example/",
           "duration separated from page");
@@ -851,6 +878,20 @@
         await until(() => $("content-detail").textContent.includes(url), "literal playlist URL");
         assert(!$("content-detail").childElementCount, "playlist details created HTML elements");
       });
+      await test("stale edits send the reviewed version and offer a reload", async () => {
+        await login();
+        await select("alpha");
+        await until(() => !$("save-schedule").disabled, "schedule loaded");
+        for (const [path, button, version] of [["playlist", "publish", "test-11"], ["schedule", "save-schedule", "schedule-1"]]) {
+          const edit = hold("PUT /api/v1/tenants/demo/agents/alpha/" + path);
+          confirmation = "";
+          $(button).click();
+          await until(() => edit.called, "conditional " + path + " write");
+          edit.release({ message: "stale" }, 409);
+          assert(edit.version === version, "missing " + path + " version");
+          await until(() => confirmation.includes("reload") && !$(button).disabled, "reload after " + path + " conflict");
+        }
+      });
       await test("late target response cannot replace current content", async () => {
         await login();
         const pending = hold("GET /api/v1/tenants/demo/agents/alpha/state");
@@ -867,7 +908,7 @@
           "stale target overwrote current revision",
         );
       });
-      await test("cancelled publication starts no new target request", async () => {
+      await test("publication continues for the submitted target after a selection change", async () => {
         await select("alpha");
         const pending = hold("PUT /api/v1/tenants/demo/agents/alpha/playlist");
         $("urls").value = "https://new.example/";
@@ -877,7 +918,9 @@
         const count = requests.filter(
           (path) => path === "GET /api/v1/tenants/demo/agents/beta/state",
         ).length;
-        pending.release({ event_id: "cancelled" });
+        assert(!pending.signal.aborted, "target change cancelled a submitted write");
+        pending.release({ event_id: "published-alpha" });
+        await until(() => $("activity").textContent.includes("published-alpha"), "submitted event retained");
         await pause(100);
         assert(
           requests.filter((path) => path === "GET /api/v1/tenants/demo/agents/beta/state")
@@ -908,12 +951,21 @@
         );
         agentsUnavailable = false;
       });
+      await test("old power measurements are not presented as current", async () => {
+        await login();
+        const read = hold("GET /api/v1/tenants/demo/agents/alpha/display/status");
+        document.querySelector('[data-id="alpha"]').click();
+        await until(() => read.called, "power status request");
+        read.release({ enabled: true, power_status: "on", checked_at: new Date(Date.now() - 180_000).toISOString() });
+        await until(() => document.querySelector("[data-cec-summary]").textContent.includes("Stale"), "stale power status");
+        assert(document.querySelector("[data-cec-badge]").dataset.state === "unknown", "old power marked on");
+      });
       await test("superseded refresh cannot overwrite current target details", async () => {
         await login();
         await select("alpha");
         const paths = [
           "GET /api/v1/tenants/demo/agents/alpha/state",
-          "GET /api/v1/tenants/demo/agents/alpha/schedules",
+          "GET /api/v1/tenants/demo/agents/alpha/schedule",
           "GET /api/v1/tenants/demo/agents/alpha/display/status",
         ];
         const pending = paths.map(hold);
@@ -926,7 +978,7 @@
             requests.filter(request => request === path).length > counts[index])
             && $("schedule-note").textContent === "Weekly schedule loaded", "new detail responses");
           pending[0].release({ revision: 1, content: { mode: "playlist", urls: ["https://stale.example/"] } });
-          pending[1].release([{ days: ["monday"], power_on: "00:01", power_off: "00:02", enabled: true }]);
+          pending[1].release({ days: ["monday"], power_on: "00:01", power_off: "00:02", enabled: true });
           pending[2].release({ enabled: true, power_status: "standby" });
           await pause(100);
           assert($("content-title").textContent.includes("11"), "old refresh overwrote current content revision");
@@ -1009,18 +1061,22 @@
           admin: [0, 1, 2, 3, 4, 5, 6],
           schedule_manager: [2],
           viewer: [],
+          support: [],
           content_manager: [0],
           cec_manager: [3],
           alert_operator: [1, 4, 5],
           system_operator: [6],
         };
         for (const [role, enabled] of Object.entries(expected)) {
+          const start = requests.length;
           await login(role);
           await select("beta");
-          await until(
-            () => $("schedule-note").textContent.includes("No weekly"),
-            "role schedule",
-          );
+          if (enabled.includes(2)) await until(() => !$("save-schedule").disabled, "role schedule");
+          const reads = requests.slice(start);
+          assert(reads.some(key => key.endsWith("/state")) === enabled.includes(0), role + " private state");
+          assert(reads.some(key => key.endsWith("/schedule")) === enabled.includes(2), role + " schedule");
+          assert(!reads.some(key => key.endsWith("/display/stream")), "automatic capture");
+          assert($("live-preview").disabled === !["admin", "viewer"].includes(role), role + " preview access");
           for (const [i, selector] of controls.entries()) {
             assert(
               document.querySelector(selector).disabled ===
@@ -1086,6 +1142,9 @@
           assert(!$("screen-content").querySelector("canvas"), "offline selection opened a live view");
           offline = false;
           $("refresh").click();
+          await until(() => !$("live-preview").disabled, "reconnected preview available");
+          assert(!$("screen-content").querySelector("canvas"), "capture started without request");
+          $("live-preview").click();
           await until(() => $("screen-content").querySelector("canvas"), "reconnected display live view");
           offline = true;
           $("refresh").click();
@@ -1106,6 +1165,7 @@
         };
         try {
           await select("alpha");
+          $("live-preview").click();
           await until(() => releases.length, "pending bitmap");
           document.querySelector('[data-id="beta"]').click();
           $("refresh").click();
@@ -1132,6 +1192,7 @@
         };
         try {
           await select("alpha");
+          $("live-preview").click();
           await until(() => releases.length, "pending bitmap");
           document.querySelector('[data-id="beta"]').click();
           offline = true;
@@ -1165,6 +1226,7 @@
         };
         try {
           await select("alpha");
+          $("live-preview").click();
           await until(() => releases.length, "pending bitmap");
           document.querySelector('[data-id="beta"]').click();
           delayedState = hold("GET /api/v1/tenants/demo/agents/alpha/state");
@@ -1196,6 +1258,7 @@
         };
         try {
           await select("beta");
+          $("live-preview").click();
           await until(() => releases.length, "pending bitmap");
           document.querySelector('[data-id="alpha"]').click();
           hideAlpha = true;
@@ -1226,6 +1289,7 @@
         };
         try {
           await select("alpha");
+          $("live-preview").click();
           await until(() => releases.length, "pending bitmap");
           $("target-broadcast").click();
           $("target-single").click();
@@ -1273,6 +1337,8 @@
         await login("viewer");
         assert($("diagnostics-nav").classList.contains("hidden"), "viewer gained diagnostic access");
         await login("system_operator");
+        assert($("diagnostics-nav").classList.contains("hidden"), "host operator gained diagnostic access");
+        await login("support");
         await select("alpha");
         $("diagnostics-nav").click();
         assert(!$("diagnostics-nav").classList.contains("hidden") && !$("logs-toggle").disabled, "diagnostics unavailable");
@@ -1325,9 +1391,9 @@
       });
       await test("activity filters and clear work across results", async () => {
         const status = $("activity-status");
-        status.value = "Failed";
+        status.value = "Rejected";
         status.dispatchEvent(new Event("input"));
-        assert($("activity").querySelectorAll(".activity-item").length === 1, "failed delivery filter");
+        assert($("activity").querySelectorAll(".activity-item").length === 1, "rejected delivery filter");
         $("activity-search").value = "other display";
         $("activity-search").dispatchEvent(new Event("input"));
         assert($("activity-count").textContent.startsWith("0 of 5"), "search filter");
@@ -1351,6 +1417,7 @@
         };
         await login();
         await select("alpha");
+        $("live-preview").click();
         await until(() => $("screen-content").querySelector("canvas"), "live preview");
         open("playlists");
         assert(!$("screen-content").querySelector("canvas"), "hidden stream still displayed");
@@ -1371,7 +1438,13 @@
         open("playlists");
         assert($("urls").value === "https://draft.example/", "playlist draft lost");
         assert($("current-target").textContent.includes("lobby-pi"), "target changed during navigation");
+        const streams = () => requests.filter(request => request.endsWith("/display/stream")).length;
+        const before = streams();
         open("fleet");
+        await pause(100);
+        assert(streams() === before && !$("screen-content").querySelector("canvas"),
+          "navigation restarted capture without a request");
+        $("live-preview").click();
         await until(() => $("screen-content").querySelector("canvas"), "resumed live preview");
       });
       await test("one shared selector follows the operator between views", async () => {
@@ -1408,16 +1481,22 @@
         $("send-border").click();
         $("save-schedule").click();
         $("publish").click();
-        for (const path of ["border","schedules","playlist"])
+        for (const path of ["border","schedule","playlist"])
           await until(() => requests.some((r) => r.endsWith("/groups/lobby/" + path + "?revision=2")), path);
       });
       await test("broadcast publishes a weekly schedule to the whole tenant", async () => {
         await login();
+        const read = hold("GET /api/v1/tenants/demo/agents/alpha/schedule");
+        document.querySelector('[data-id="alpha"]').click();
+        await until(() => read.called, "pending display schedule");
         $("current-target").click();
         $("target-broadcast").click();
+        read.release(null);
+        assert(read.signal.aborted, "old display schedule survived broadcast selection");
         await until(() => !$("save-schedule").disabled, "broadcast schedule ready");
         $("save-schedule").click();
-        await until(() => requests.includes("POST /api/v1/tenants/demo/agents/broadcast/schedules"), "broadcast schedule");
+        assert(confirmation.includes("2 displays now and defaults for 3 groups"), "scope confirmation used a different snapshot");
+        await until(() => requests.includes("PUT /api/v1/tenants/demo/agents/broadcast/schedule"), "broadcast schedule");
       });
       await test("search and status filters never change the command scope", async () => {
         await login();
@@ -1442,6 +1521,8 @@
         assert(!$("inventory").getClientRects().length && $("current-target").textContent.includes("Production"),
           "broadcast scope not explicit");
         await until(() => !$("save-schedule").disabled, "broadcast schedule available");
+        assert([...document.querySelectorAll("[data-operation]")].every(el => el.disabled),
+          "unreviewed broadcast host operation enabled");
         volume.click();
         await until(() => requests.includes("POST /api/v1/tenants/demo/agents/broadcast/display/volup"), "broadcast volume command");
         $("current-target").click();

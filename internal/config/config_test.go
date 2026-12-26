@@ -560,3 +560,18 @@ func FuzzWSSOrigin(f *testing.F) {
 		}
 	})
 }
+
+func TestListenerFamilies(t *testing.T) {
+	for address, want := range map[string]string{
+		"0.0.0.0:8443": "tcp4", "192.0.2.10:8443": "tcp4",
+		"[::]:8443": "tcp6", "[2001:db8::1]:8443": "tcp6",
+		"[::ffff:192.0.2.10]:8443": "", ":8443": "", "example.org:8443": "", "[::1]:0": "",
+	} {
+		if got, err := AgentNetwork(address); got != want || (err != nil) != (want == "") {
+			t.Errorf("%s: %q, %v", address, got, err)
+		}
+	}
+	if _, err := privateAddrPort("[::1]:9000"); err == nil {
+		t.Error("management must remain IPv4-only")
+	}
+}

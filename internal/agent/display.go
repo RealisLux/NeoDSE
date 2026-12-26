@@ -130,21 +130,21 @@ func (a *Agent) captureDisplayStream(streamID string, connection net.Conn, crede
 
 // sendDisplay signs and sends one display frame in the agent session sequence.
 func (a *Agent) sendDisplay(streamID, action string, data []byte, publicError string) error {
-	a.sessionMu.Lock()
-	defer a.sessionMu.Unlock()
-	if a.sessionID == "" {
-		return net.ErrClosed
+	previewID := ""
+	if action == "data" {
+		previewID = streamID
 	}
-	a.nextOutboundSequence++
-	message := protocol.Display{Protocol: protocol.Version, SessionID: a.sessionID, Sequence: a.nextOutboundSequence,
-		AgentID: a.config.Agent.ID, StreamID: streamID, Action: action, Data: data, Error: publicError,
-		Timestamp: time.Now().UTC().Format(time.RFC3339Nano)}
-	var err error
-	message.Signature, err = protocol.SignDisplay(message, a.sessionKeys[keyderivation.TransportDisplay])
-	if err != nil {
-		return fmt.Errorf("sign display relay: %w", err)
-	}
-	return a.send("display", message)
+	return a.submit(keyderivation.TransportDisplay, previewID, func(msg outbound) error {
+		message := protocol.Display{Protocol: protocol.Version, SessionID: msg.session, Sequence: msg.sequence,
+			AgentID: a.config.Agent.ID, StreamID: streamID, Action: action, Data: data, Error: publicError,
+			Timestamp: time.Now().UTC().Format(time.RFC3339Nano)}
+		var err error
+		message.Signature, err = protocol.SignDisplay(message, msg.key)
+		if err != nil {
+			return fmt.Errorf("sign display relay: %w", err)
+		}
+		return msg.send("display", message, msg.timeout)
+	})
 }
 
 // closeDisplayStream revokes credentials and closes the named active stream.

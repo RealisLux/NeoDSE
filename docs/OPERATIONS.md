@@ -2,16 +2,17 @@
 
 [All documentation](README.md)
 
-After [deployment](DEPLOYMENT.md), use this guide for daily operation, monitoring
-and upgrades. Configuration fields and display settings are in the
-[configuration reference](CONFIGURATION.md).
+New installation? [Start with one display](DEPLOYMENT.md). For an existing
+fleet, choose a task below. The [configuration reference](CONFIGURATION.md)
+lists file ownership, fields and restart requirements.
 
-[Dashboard](#dashboard) · [API access](#api-access) ·
-[Content and schedules](#content-and-schedules) ·
-[Automated alerts](#automated-alerts-and-peripherals) ·
-[Monitoring](#monitoring) · [Unlocking](#unlocking-the-controller) ·
-[Certificate renewal](#certificate-renewal) ·
-[Upgrades and restoration](#upgrades)
+| Task | Instructions |
+| --- | --- |
+| Manage access | [Sign in and manage your profile](#dashboard) · [Grant roles](#accounts-and-roles) · [Use the API](#api-access) |
+| Run displays | [Settings and sounds](#display-settings-and-sounds) · [Playlists](#content-and-schedules) · [Group targeting](#groups-and-publication) · [Power schedules](#power-schedules) |
+| Send and confirm alerts | [Examples](#automated-alerts-and-peripherals) · [Delivery status](#monitoring) |
+| Investigate a problem | [Diagnostics](#display-diagnostics) · [Local logs](#local-service-logs) · [Display session](#display-session-checks) |
+| Maintain the installation | [Restrict host power](#restrict-host-power-actions) · [Unlock](#unlocking-the-controller) · [Renew certificates](#certificate-renewal) · [Back up and restore](#backup-and-recovery) |
 
 ## Dashboard
 
@@ -29,8 +30,8 @@ Open `https://127.0.0.1:9000/` on the controller, through an SSH tunnel or with
   [Group mappings](CONFIGURATION.md#dashboard-authentication) determine access.
   Directory users have no editable local membership rows.
 
-For automation, create an **API service account** and store its bearer token
-securely. Use one account per integration. Tokens work only on direct API calls.
+For automation, create one **API service account** per integration. Store its
+bearer token securely and plan for [expiry and rotation](#accounts-and-roles).
 
 To change a local password, save any drafts and open **My profile → Change
 password**. Enter your current password, then type and confirm a different
@@ -77,13 +78,15 @@ by connection status. Filters only change the list.
 
 - **Single display** selects one display, including offline displays.
 - **Group** selects one tenant group. A display can belong to one group at a time.
-- **Broadcast** targets all enrolled displays in the tenant.
+- **Broadcast** targets the entire tenant. Restart, reboot and shutdown require
+  a single display or a group with reviewed membership.
 - Switching views preserves drafts. Save edits before switching targets.
   **Activity log** follows commands across targets in the current tenant.
   Search or filter by operation and result, and toggle automatic scrolling.
-- Select an online display in **Display fleet** for live viewing. Click the
-  image to expand it and use Close or Escape to return. Leaving the fleet view
-  releases the live stream.
+- With the `viewer` role, select an online display in **Display fleet** and
+  choose **Start live preview**. Click the image to expand it and use Close or
+  Escape to return. Choose **Stop live preview** or leave the fleet view to
+  release the stream.
 - Use **Log out** before changing accounts. This clears the selection, drafts,
   filters and activity log.
 
@@ -92,8 +95,9 @@ Live viewing is read-only, with one viewer per display. See
 
 ## API access
 
-Swagger UI is at `https://127.0.0.1:9000/docs/`. Forward the loopback API over
-SSH for remote access, or [configure LAN access](CONFIGURATION.md#lan-api-access):
+Use the [route map](ARCHITECTURE.md#api-routes) or download the specification
+from `https://127.0.0.1:9000/openapi.yaml`. For remote access, [configure a
+management LAN](CONFIGURATION.md#lan-api-access) or forward the API over SSH.
 
 ```bash
 ssh -L 9000:127.0.0.1:9000 administrator@server.example
@@ -121,26 +125,26 @@ Do not export the token or enable shell tracing. When finished, run
 
 ### Accounts and roles
 
-Accounts exist globally. `GET /api/v1/session` returns `global_roles` and
-a separate `roles` list for each visible tenant. One account can hold both
-administrative roles and any combination of functional roles.
+`GET /api/v1/session` returns `global_roles` and the `roles` and `capabilities`
+for each visible tenant. Combine roles to match each account’s work.
 
 | Administrative role | Scope | Permissions |
 | --- | --- | --- |
 | `controller_admin` | Controller | Manage accounts, credentials, tenants and tenant admin grants. Assign or revoke any of your own tenant roles. |
 | `tenant_admin` | Selected tenant | Manage display inventory, enrollment, groups, settings and sounds. Assign other accounts’ functional roles. |
 
-Neither administrative role grants operational access. Each functional role
-below includes read access to state, events, schedules and live preview.
+Administrative roles alone grant no operational access. Each functional role
+can read display and group lists, status and delivery outcomes in its tenant.
 
 | Functional role | Additional permissions within the selected tenant |
 | --- | --- |
-| `viewer` | Read only |
-| `content_manager` | Playlists, reload, synchronization and proxy revocation |
+| `viewer` | Start a read-only live preview |
+| `support` | Read display diagnostics |
+| `content_manager` | Read and publish playlists, reload, synchronize and revoke web access |
 | `alert_operator` | Banners, screen borders, sound and serial actions |
 | `cec_manager` | Display power and audio |
-| `system_operator` | Display diagnostics, restart, reboot and shutdown |
-| `schedule_manager` | Create, replace and delete power schedules |
+| `system_operator` | Restart the renderer, reboot or shut down the host |
+| `schedule_manager` | Read, replace and delete power schedules |
 
 **Single account.** Use **Controller administration → Tenants** to create a
 tenant. Select it, open **Permissions** and edit your own row. Grant yourself
@@ -154,11 +158,12 @@ directory. Only controller admins may change their own tenant roles.
 A controller admin needs `tenant_admin` to edit another account’s functional
 roles. Clearing the last role removes the membership.
 
-**API clients.** Use `global_roles` (an empty array or
-`["controller_admin"]`) on global accounts. Changing that list preserves
-explicit tenant assignments. Grant `schedule_manager` in each tenant where
-the account needs to edit schedules. See [upgrades](#upgrades) for the
-fresh database requirement.
+**API tokens.** New token accounts expire after 90 days by default. Check
+the date in **Accounts**. Rotating the token keeps that date. To change it,
+edit the account and set a future expiry or explicitly choose **No expiry**.
+For API updates, PUT requires either `expires_at` (for example
+`2030-01-01T00:00:00Z`) or `"no_expiry":true` for a token account. Changing
+`global_roles` preserves explicit tenant assignments.
 
 **Inventory.** Open **Display inventory** or use
 `GET /api/v1/tenants/{tenantId}/inventory` to inspect IDs, names, hostnames
@@ -189,12 +194,12 @@ neodse_api --request PUT -H 'Content-Type: application/json' \
   "https://127.0.0.1:9000/api/v1/tenants/$TENANT_ID/members/$MY_ID"
 ```
 
-For a separate automation client, create an account with no global roles.
+For an alert integration, create an account with no global roles.
 For a local user include `"local":true` and deliver the returned `temporary_password` securely.
 
 ```bash
 neodse_api --request POST -H 'Content-Type: application/json' \
-  --data '{"name":"Display operator"}' https://127.0.0.1:9000/api/v1/service-accounts
+  --data '{"name":"Monitoring alerts"}' https://127.0.0.1:9000/api/v1/service-accounts
 ```
 
 Store the returned token securely. Copy `service_account.id` from the
@@ -203,7 +208,7 @@ response to assign roles with the administrative service account.
 ```bash
 read -rp 'Account ID: ' ACCOUNT_ID
 neodse_api --request PUT -H 'Content-Type: application/json' \
-  --data '{"roles":["content_manager","alert_operator","cec_manager"]}' \
+  --data '{"roles":["alert_operator"]}' \
   "https://127.0.0.1:9000/api/v1/tenants/${TENANT_ID}/members/${ACCOUNT_ID}"
 ```
 
@@ -280,11 +285,11 @@ schedule under **Screen control** using the same header selector.
 | Group | The selected item replaces the current members’ settings and becomes the default for future members. |
 | Broadcast | All enrolled displays and all existing groups, even empty ones, receive the selected item. Future ungrouped displays start blank. |
 
-The latest publication of each item wins. A display joining a group inherits
-only items the group has saved, including an explicit removal. A single-display
-edit survives unrelated membership changes. If the dashboard reports different
-settings, review the target before replacing them. Live actions such as alerts
-and restarts apply only to the current targets.
+A display joining a group inherits only the items the group has saved, including
+explicit removals. A single-display edit survives unrelated membership changes.
+Review the displays, group defaults and allowed web origins before publishing.
+If another operator changes the selection or settings, reload and review the
+new values before saving. Alerts and restarts affect only current targets.
 
 ### Publish through the API
 
@@ -318,11 +323,21 @@ PUT the name and full member list to `/groups/{groupId}?revision=N` under the
 tenant. For transfers include `"from":{"agentId":"previousGroupId"}` with the
 actual IDs. Review membership again after a 409 response.
 
-Replace `agents/{agentId}` in the playlist and schedule examples with
-`groups/{groupId}` and append `?revision=N` to the full path, or use
-`agents/broadcast` without a revision. Read the corresponding `/state` for
-saved values and the `mixed_content` and `mixed_schedule` flags. Saving a
-playlist to an empty group returns 204 without a delivery event.
+For group requests, replace `agents/{agentId}` with `groups/{groupId}` and
+append `?revision=N` to the full path. For tenant-wide publication use
+`agents/broadcast`. Read `/state` to check `displays`, `defaults`, `mixed_content`
+and `mixed_schedule`. Each manager sees only the settings their roles grant.
+Publishing a playlist to an empty group returns 204 without a delivery event.
+
+To avoid overwriting another editor’s work, send the optional
+`X-NeoDSE-Version` header on playlist or schedule changes. A mismatch returns
+409. Read the target again before retrying. Omitting the header allows an
+unconditional edit within the selected membership.
+
+| Target | Playlist version | Schedule version |
+| --- | --- | --- |
+| Single display | Join `generation` and `revision` from GET `/state` with a hyphen | Use `version` from GET `/schedule` or the literal `none` if absent |
+| Group or broadcast | `content_version` from GET `/state` | `schedule_version` from GET `/state` |
 
 <details>
 <summary>Reload pages, restore the waiting screen or revoke web access</summary>
@@ -359,19 +374,24 @@ reconnection. Publishing a playlist authorizes its destinations again.
 ### Power schedules
 
 Power schedules and playlist synchronization times use the controller's local
-timezone. A delayed controller still runs power changes due in the previous two
-minutes, once each, including across midnight. At daylight-saving changes, a
+timezone. The controller checks for power changes due in the last two
+minutes, including across midnight. Each occurrence gets one delivery attempt.
+The display must be online at that time. Check the screen after a controller
+restart, even if the restart took less than two minutes. At daylight-saving changes, a
 power change at a skipped local time does not run, and a synchronization time
 that does not exist is rejected; a repeated local time is used once. Schedule
 critical power changes outside those hours.
 
-A display has at most one weekly power schedule. The `schedule_manager` role can
-create, replace or delete it. All functional roles can read it.
+With `schedule_manager`, GET the display’s `/schedule` to read one weekly schedule
+or `null`. DELETE clears it. PUT replaces it and requires both `enabled` and
+`reminder_enabled`, even when false. The schedule can also show the last power
+action’s `last_power_event`, `last_power_status` and `last_power_reason`. Use the
+event ID to [check delivery](#monitoring) while the event is retained.
 
 ```bash
-neodse_api --request POST -H 'Content-Type: application/json' \
+neodse_api --request PUT -H 'Content-Type: application/json' \
   --data '{"days":["monday","tuesday","wednesday","thursday","friday"],"power_on":"08:00","power_off":"18:00","enabled":true,"reminder_enabled":true}' \
-  "https://127.0.0.1:9000/api/v1/tenants/${TENANT_ID}/agents/${AGENT_ID}/schedules"
+  "https://127.0.0.1:9000/api/v1/tenants/${TENANT_ID}/agents/${AGENT_ID}/schedule"
 ```
 
 This switches a compatible screen through HDMI-CEC and shows warning banners
@@ -482,8 +502,9 @@ An agent is ready when its state is recent and `is_authenticated` is true.
 Controller readiness requires `/api/v1/tenants/{tenantId}/system/status` to report `status: ready` and
 `database: true`. Check each display’s authenticated heartbeat to verify connectivity.
 
-Content and hardware changes return an `event_id`. HTTP `202` confirms a command
-was accepted; execution may still fail. Closing or timing out the API request
+HTTP `202` returns an `event_id` and confirms that the controller recorded the
+operation. Execution may still fail. Saving content for a group without any
+current displays can return `204` with no delivery event. Closing or timing out the API request
 does not undo a committed operation, and broadcasts continue for their committed
 target set. Check outcomes and physical state before retrying a lost response.
 
@@ -494,10 +515,17 @@ occurrences):
 neodse_api "https://127.0.0.1:9000/api/v1/tenants/${TENANT_ID}/events/<event-id>"
 ```
 
-States include `queued`, `uncertain`, `received`, `accepted` and `completed`;
-some actions skip intermediate states. Other terminal outcomes are `rejected`,
-`expired`, `failed` and `unsupported`. An `uncertain` action may have executed;
-check physical state before retrying.
+Read `deliveries` for the current result on **each** display and `receipts` for
+the sequence of reports. **Mixed** lists results by display. **Tracking
+unavailable** means polling stopped. Look up the event before sending it again.
+
+| Result | What to do |
+| --- | --- |
+| `queued` or `received` | Wait for the next report. A saved playlist may be waiting for the display to reconnect. |
+| `uncertain` | The operation may have run. Check the device before sending another command. |
+| `accepted` | **Applied** means the renderer accepted the playlist. Verify the page loaded. For **Accepted · verify host**, check the host completed the reboot or shutdown. |
+| `completed` | The agent reported success. Check the equipment when the physical result matters. |
+| `rejected`, `expired`, `failed` or `unsupported` | Read the reason, check device connectivity and local policy, and correct the cause before retrying. |
 
 A display that reconnects receives only its latest content. When it applies that
 content, earlier unresolved publications for it become `expired` with reason
@@ -515,7 +543,7 @@ record a rejection for each offline target.
 
 ### Display diagnostics
 
-As a `system_operator` in the selected tenant, choose
+With the `support` role in the selected tenant, choose
 one online display, open **Display diagnostics** and select **View logs**.
 Only one person can stream a display at a time. The session ends after five
 minutes. Select **View logs** again to reconnect.
@@ -555,6 +583,15 @@ Inspect the service journals on the controller.
 sudo systemctl status neodse-server neodse-proxy
 sudo journalctl -b -u neodse-server -u neodse-proxy
 ```
+
+At the default `info` level, the proxy rate-limits `Proxy content unavailable`
+warnings and omits URLs. Check the `outcome` field to narrow down the cause.
+
+| Outcome | What to check |
+| --- | --- |
+| `authorization_denied` | Check the display's playlist origins and `proxy_allow` for required supporting origins. |
+| `network_denied` | Check whether the destination resolves to an eligible IPv4 address in [`proxy.authorized_networks`](CONFIGURATION.md#proxy). |
+| `upstream_failed` | Check connectivity from the proxy host to the destination service and port. |
 
 On the display, check the agent, compositor and renderer.
 
@@ -598,8 +635,9 @@ explicitly. Compare local overrides with the packaged units.
 
 ## Restrict host power actions
 
-On each display, the packaged agent accepts three authenticated system actions
-from a scoped `system_operator`. To disable an action locally,
+The packaged agent enables all three system actions by default. A
+`system_operator` can send them to a single display or a group at its
+reviewed membership revision. To disable an action locally,
 create the corresponding empty root-owned file. Changes take effect on the next
 request, without a service restart. Remove only the files for actions you want
 to re-enable.
@@ -638,8 +676,8 @@ Its maintenance commands skip the passphrase prompt, including when reading from
 
 With `--encrypt-database`, the controller database, its WAL and its rollback
 journal are encrypted with AES-256-XTS. The key exists unencrypted only in the controller's memory. After
-every start, including a reboot, a crash, `systemctl restart` and a package
-upgrade, the controller waits locked and logs `Controller database is locked`.
+every start, including a reboot, a crash or `systemctl restart`, the controller
+waits locked and logs `Controller database is locked`.
 Unlock it as root on the controller:
 
 ```bash
@@ -664,9 +702,8 @@ quickly: a locked controller refuses connections on its API port, including
 `/healthz`, and `sudo test -S /run/neodse-server/unlock.sock` succeeds only while
 it waits for the passphrase.
 
-The root commands that open the database, `approve-agent`, `remove-agent` and
-`recover-admin`, also ask for the passphrase. They work whether the service is
-running or not. When standard input is not a terminal, every command reads the
+The root command `recover-admin` also asks for the passphrase. It works even
+when the service is stopped. When standard input is not a terminal, every command reads the
 passphrase from its first line, for example piped from a secret manager. Never
 pass it as a command argument.
 
@@ -691,8 +728,9 @@ If the passphrase is lost, the database cannot be recovered. Stop the controller
 services and any manually launched database writers. Move the
 old database, its keyslot and any matching `-wal`, `-shm` and `-journal` files
 aside together, preserving their ownership and permissions. For the default
-paths, these are `/var/lib/neodse/controller.db` and its sidecars. Run
-`neodse-server bootstrap --encrypt-database` on a fresh controller, unlock
+paths, these are `/var/lib/neodse/controller.db` and its sidecars. Follow
+[bootstrap](DEPLOYMENT.md#bootstrap) on a fresh controller with the correct
+`--agent-url` and `--encrypt-database` options, unlock
 the new controller, and re-enroll every display. Bootstrap generates new secrets,
 an administrator setup code and both listener certificates. Redistribute trust to API
 clients and browsers and verify the new agent listener fingerprint during enrollment.
@@ -716,93 +754,54 @@ openssl x509 -in /etc/neodse/agent-listener.crt -noout -fingerprint -sha256
 
 For a CA-issued certificate, obtain the renewed chain and matching key from your PKI, install them at the selected listener's configured paths and restart as above. Clients trusting that CA reconnect automatically when the chain and hostname still validate.
 
-## Upgrades
+## Backup and recovery
 
-This build requires a [fresh bootstrap](DEPLOYMENT.md#bootstrap) to create
-the controller database with display groups and the TOTP encryption key.
-Use `server.api_listen` for management and `server.agent_listen` for displays.
-Remove `authentication.disable_token_login` from previous configurations. The controller rejects
-databases from earlier builds, including builds with local and LDAP sign-in.
-Back up the previous installation for rollback. Recreate tenants, accounts,
-role assignments and display settings, then re-enroll each display.
-
-For subsequent releases, rehearse a supported upgrade
-on an isolated copy, then use a maintenance window. Release notes must
-explicitly support upgrading from your installed release. Update all components
-to the same release; mixed versions and protocols are unsupported. Reload the
-dashboard afterward.
+Use the **same build** that wrote the backup. Keep verified packages, the
+database and the matching configuration together. A clean installation uses
+[bootstrap](DEPLOYMENT.md#bootstrap). Recovery uses the saved files.
 
 ### Back up
 
-1. Read release notes and [verify packages](DEPLOYMENT.md#packages). Keep the
-   previous verified packages and record versions, checksums and host details.
-2. Record configuration, systemd overrides, firewall/trust/SELinux settings,
-   local action restrictions, service-account UID/GID mappings and intentionally
-   stopped/disabled services.
-3. Stop `neodse-agent` on every display before changing the controller. Existing
-   pages may lose proxy access during the window.
-4. Stop controller services and any manually launched controller/provisioning
-   processes. Confirm every database writer is stopped:
+1. Record the build, package checksums, host details, service account IDs,
+   firewall and trust settings, systemd overrides, local action restrictions
+   and disabled services. Plan for an interruption to content and schedules.
+2. Stop the agents with `sudo systemctl stop neodse-agent` on the displays.
+   On the controller, stop services and any manual database writers.
 
    ```bash
    sudo systemctl stop neodse-proxy neodse-server
    systemctl is-active neodse-proxy neodse-server
    ```
 
-   A nonzero exit from `is-active` is expected for stopped units. Investigate any
-   service still active.
-5. Copy `/var/lib/neodse` and `/etc/neodse` to encrypted,
-   access-controlled storage. Include the database keyslot if present, SQLite
-   WAL/SHM files, external certificates and custom paths. Restoring an encrypted
-   database requires the passphrase of the copied keyslot. A plaintext database
-   copy exposes fleet and content data. Preserve
-   numeric ownership, modes, ACLs and extended attributes. Back up each display's
-   device identity and enrollment configuration too; browser runtime state is not
-   configuration.
-
-### Install and resume
-
-1. Install the verified server package on the controller with `apt install ./PACKAGE.deb`
-   or `dnf install ./PACKAGE.rpm` as root. Configured server packages enable/restart
-   controller and proxy. For an encrypted database, run
-   `sudo neodse-server unlock`. SQLite schema migrations run when the controller
-   opens the database.
-   Unconfigured installations remain stopped. RPM hooks refresh policy/labels.
-   Review package-manager output and stop after a failed hook.
-2. Check health and authenticated controller readiness using the API helper above.
-3. Install the verified client package on one canary display. The hook restarts
-   Weston/UI, clearing volatile state, and uses `try-restart` for the agent:
-   a running agent adopts the new binary; one stopped for maintenance stays stopped.
-   Packages enable services, so reapply intentional disabled states afterward.
-   Review [local action restrictions](#restrict-host-power-actions) before testing.
-4. Start the canary with `sudo systemctl start neodse-agent`. Check its version,
-   authenticated heartbeat, content, proxy access and configured hardware. Restart
-   the renderer to verify content recovery and ephemeral browser state.
-5. Update remaining displays and start their agents. Review journals, schedules,
-   readiness and proxy denials, restore intended disablement, and save validation
-   results with the backup.
-
-Do not bootstrap or re-enroll as a routine update. Re-enrollment is needed when
-controller credentials are recreated or release instructions require it.
+   Both units should be inactive. The status command returns a nonzero exit
+   code when they are stopped.
+3. On the controller, save `/var/lib/neodse` and `/etc/neodse`, including any
+   SQLite sidecars and the keyslot for an encrypted database. Include custom
+   paths, external certificates and keys. Keep the matching passphrase
+   separately. On each display, save its enrollment configuration and device
+   identity separately so keys stay associated with the right device.
+4. Encrypt and restrict access to the backup. Preserve numeric ownership,
+   modes, ACLs and extended attributes. Test restoration on an isolated host.
+5. To resume, start `neodse-server` and `neodse-proxy`, [unlock if encrypted](#unlocking-the-controller)
+   and check [readiness](#monitoring). Start the previously running agents
+   with `sudo systemctl start neodse-agent`. Check the screen and any power
+   changes that fell in the maintenance window.
 
 ### Restore after failure
 
-Stop the rollout and affected agents. Isolate the replacement controller and
-install the previous package on a clean matching host, keeping it unconfigured
-and its services stopped. Restore the matching database, keyslot (if encrypted) and
-configuration, including ownership, modes, trust, overrides and SELinux
-contexts. Check the restored ownership and ACLs against the replacement host's
-service accounts: package-created UID/GID numbers may differ from the backup.
-Remap restored files to the same named accounts before starting services; follow
-the [configuration ownership table](CONFIGURATION.md), and keep the database,
-keyslot and sidecars owned by `neodse-server:neodse-server`. Keep failed state for
-diagnosis; do not overlay old state onto a new database's WAL/SHM files. Start `neodse-server` and `neodse-proxy`. For an encrypted
-database, unlock with the passphrase of the restored keyslot. Check authenticated controller readiness
-before reconnecting displays.
-
-Never run an old binary against a newer migrated database: restore both binaries
-and matching state. Restore display packages/configuration to that same release,
-validate a canary, then reconnect the fleet. Verify tenant membership, credentials,
-desired content, schedules and proxy policy. Backups can restore revoked authority
-and old action history; review schedules, rotate credentials when needed and check
-physical state before retrying uncertain actions.
+1. Isolate the replacement controller. Keep the failed installation intact
+   for diagnosis. Install the matching package on a clean host and leave the
+   services stopped. **Skip bootstrap.**
+2. Restore the database, matching keyslot if present, sidecars and configuration
+   as one set. Never mix in files from another database. Restore the recorded
+   systemd, firewall, trust and SELinux settings.
+3. Check [ownership and modes](CONFIGURATION.md). Numeric IDs can change
+   between hosts. Match files to the intended service accounts, including
+   `neodse-server:neodse-server` for the database, keyslot and sidecars.
+4. Start the controller services, unlock if encrypted and check [readiness](#monitoring).
+   A backup can restore revoked permissions and credentials. Review accounts,
+   tenant membership, display keys, proxy policy and schedules before exposing
+   the listeners. Rotate credentials if custody is uncertain.
+5. Reconnect one display and verify its identity, playlist and physical state.
+   Reconnect the rest only after those checks pass. Confirm the outcome of
+   outstanding actions before sending any again.

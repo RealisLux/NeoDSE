@@ -325,8 +325,24 @@ func TestCacheControlRejection(t *testing.T) {
 			a.client = server.Client()
 			a.config.Transport.URL = "wss" + server.URL[5:]
 			a.config.Agent.FriendlyName = "private"
-			if err := a.runSession(t.Context()); err == nil || errors.Is(err, errEnrollmentChanged) != test.changed {
-				t.Fatalf("unexpected authorization result: %v", err)
+			for _, cached := range []bool{true, false} {
+				if !cached {
+					a.cache = nil
+				}
+				before := a.live.Load()
+				err := a.runSession(t.Context())
+				if err == nil || errors.Is(err, errEnrollmentChanged) != test.changed {
+					t.Fatalf("cached=%v unexpected authorization result: %v", cached, err)
+				}
+				if a.live.Load() != before {
+					t.Fatal("authorization check changed settings before confirmation")
+				}
+			}
+			if test.changed {
+				a.discardSettings()
+				if a.live.Load() != nil || a.sounds.Load() != nil {
+					t.Fatal("lost enrollment retained settings in memory")
+				}
 			}
 		})
 	}

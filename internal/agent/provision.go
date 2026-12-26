@@ -70,25 +70,27 @@ func removeEnrollmentFiles(configPath, stateDir string, settings config.AgentSet
 	return nil
 }
 
-// Only generate an identity at managed paths. External certificates and keys
-// are supplied by the administrator and must already exist.
-func prepareAgentIdentity(path string, settings config.AgentSettings, create func(string, []byte, os.FileMode, string, string) error) error {
+const renewIdentityBefore = 30 * 24 * time.Hour
+
+func managedIdentity(path string, settings config.AgentSettings) bool {
 	cert, key := config.AgentIdentityPaths(path)
-	if settings.TLSCert != cert || settings.TLSKey != key {
-		return nil
-	}
-	return ensureAgentIdentity(settings, create)
+	return settings.TLSCert == cert && settings.TLSKey == key
 }
 
-// ensureAgentIdentity runs under the enrollment directory lock. Publish the private key first
-// so a retry after interruption can finish issuing its certificate with the same key.
-func ensureAgentIdentity(settings config.AgentSettings, create func(string, []byte, os.FileMode, string, string) error) error {
-	if _, err := os.Lstat(settings.TLSCert); !errors.Is(err, os.ErrNotExist) {
+// Called under the enrollment lock. Publish the private key first so a retry
+// after interruption can finish issuing its certificate with the same key.
+func prepareAgentIdentity(path string, settings config.AgentSettings, create func(string, []byte, os.FileMode, string, string) error) error {
+	if !managedIdentity(path, settings) {
+		return nil
+	}
+	_, err := os.Lstat(settings.TLSCert)
+	missingCert := errors.Is(err, os.ErrNotExist)
+	if err != nil && !missingCert {
 		return err
 	}
 
 	key, err := config.ReadPrivateFile(settings.TLSKey)
-	newKey := errors.Is(err, os.ErrNotExist)
+	newKey := missingCert && errors.Is(err, os.ErrNotExist)
 	if newKey {
 		key, err = device.NewPrivateKey()
 	}
@@ -101,11 +103,20 @@ func ensureAgentIdentity(settings config.AgentSettings, create func(string, []by
 			return err
 		}
 	}
+	if !missingCert {
+		current, err := device.LoadKeyPair(settings.TLSCert, key)
+		if err != nil || time.Until(current.Leaf.NotAfter) > renewIdentityBefore {
+			return err
+		}
+	}
 	cert, err := device.NewCertificate("NeoDSE display", key)
 	if err != nil {
 		return err
 	}
-	return create(settings.TLSCert, cert, 0o644, "root", "root")
+	if missingCert {
+		return create(settings.TLSCert, cert, 0o644, "root", "root")
+	}
+	return provisioning.AtomicWrite(settings.TLSCert, cert, 0o644)
 }
 
 var provisionCommands = []struct{ name, summary string }{
@@ -133,7 +144,7 @@ func runProvisionCommand(ctx context.Context, args []string, version string) err
 	}
 	name := args[0]
 	flags := flag.NewFlagSet(name, flag.ContinueOnError)
-	path := flags.String("config", config.DefaultAgentPath, "agent configuration file")
+	absolute := config.DefaultAgentPath
 	var origin, ca, friendly string
 	if name == "enroll" {
 		flags.StringVar(&origin, "server", "", "controller wss://hostname:port")
@@ -147,10 +158,6 @@ func runProvisionCommand(ctx context.Context, args []string, version string) err
 	}
 	if flags.NArg() != 0 {
 		return errors.New("unexpected positional arguments")
-	}
-	absolute, err := filepath.Abs(*path)
-	if err != nil {
-		return err
 	}
 	lock, err := provisioning.LockDirectory(filepath.Dir(absolute))
 	if err != nil {
@@ -213,7 +220,7 @@ func runProvisionCommand(ctx context.Context, args []string, version string) err
 	if err := prepareAgentIdentity(absolute, cfg.Agent, provisioning.CreateServiceFile); err != nil {
 		return err
 	}
-	client, err := device.Client(cfg.Agent)
+	client, _, err := device.Client(cfg.Agent)
 	if err != nil {
 		return fmt.Errorf("load agent certificate and key: %w", err)
 	}

@@ -38,18 +38,14 @@ func lanAddress() string {
 	return ""
 }
 
-// sendUIStatus publishes bounded volatile connectivity details to the UI.
-func (a *Agent) sendUIStatus(stage, severity, message string) error {
-	return a.sendUICommand(uiStatusRequest{
-		Command: "status", AgentName: a.config.Agent.ID, FriendlyName: a.operational().Agent.FriendlyName,
-		AgentIP: lanAddress(),
-		Stage:   stage, Severity: severity, Message: message,
-	})
-}
-
-// updateControlConnectionStatus refreshes the UI indicator without persisting it.
+// updateControlConnectionStatus acknowledges the complete connection state per
+// renderer socket. An ambiguous failure must be retried even if the state reverts.
 func (a *Agent) updateControlConnectionStatus() {
-	if _, err := os.Stat(a.config.Agent.UISocket); err != nil {
+	a.statusMu.Lock()
+	defer a.statusMu.Unlock()
+	socket, err := os.Stat(a.config.Agent.UISocket)
+	if err != nil {
+		a.statusSocket = nil
 		return
 	}
 	stage, severity, message := "connecting_control", "info", "Connecting to the control server"
@@ -58,7 +54,18 @@ func (a *Agent) updateControlConnectionStatus() {
 	} else if a.transportConnectedOnce.Load() {
 		stage, severity, message = "connection_lost", "critical", "Control server connection lost — reconnecting in the background"
 	}
-	if err := a.sendUIStatus(stage, severity, message); err != nil {
-		a.verbosef("! Could not update UI connection status: %v", err)
+	status := uiStatusRequest{
+		Command: "status", AgentName: a.config.Agent.ID, FriendlyName: a.operational().Agent.FriendlyName,
+		AgentIP: lanAddress(), ProxyFailed: a.proxyRelayFailed.Load(),
+		Stage: stage, Severity: severity, Message: message,
 	}
+	if status == a.statusAck && sameRendererSocket(a.statusSocket, socket) {
+		return
+	}
+	if err := a.sendUICommand(status); err != nil {
+		a.statusSocket = nil
+		a.verbosef("! Could not update UI connection status: %v", err)
+		return
+	}
+	a.statusSocket, a.statusAck = socket, status
 }

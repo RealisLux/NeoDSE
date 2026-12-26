@@ -10,10 +10,12 @@ import {
   eventOutcomes,
   terminalOutcome,
   canOperate,
+  summarizeEvent,
+  trackEvent,
   operationLabel,
 } from "./events.js";
 
-test("changing target aborts pending reads and polling, preserving session reads", async () => {
+test("changing target cancels selection reads and preserves submitted operations", async () => {
   const requests = [];
   const api = createAPI(async (path, options) => {
     requests.push({ path, ...options });
@@ -22,16 +24,21 @@ test("changing target aborts pending reads and polling, preserving session reads
     });
   });
   api.setSession("session-secret");
-  const selected = await api.request("/api/v1/tenants/demo/agents/display/state");
+  const selected = await api.selected("/api/v1/tenants/demo/agents/display/state");
   const session = await api.request("/api/v1/session");
-  const delay = api.delay(60000);
+  const submitted = await api.request("/api/v1/tenants/demo/agents/display/reboot", { method: "POST" });
+  const delay = api.delay(60000, api.selection);
   const cancelled = assert.rejects(delay, { name: "AbortError" });
   api.resetTarget();
   await cancelled;
+  assert.equal(requests[2].signal.aborted, false);
+
   assert.equal(requests[0].signal.aborted, true);
   assert.equal(requests[1].signal.aborted, false);
   await assert.rejects(selected.json(), { name: "AbortError" });
   assert.deepEqual(await session.json(), { ok: true });
+  api.resetTenant();
+  await assert.rejects(submitted.json(), { name: "AbortError" });
 });
 
 test("logout and credential replacement invalidate response bodies already in flight", async () => {
@@ -100,7 +107,7 @@ test("delivery uncertainty remains visible alongside historical receipts", () =>
 });
 
 test("role controls follow controller capabilities", () => {
-  const roles = new Set(["content_manager"]);
+  const roles = new Set(["content"]);
   assert.equal(canOperate(roles, "playlist"), true);
   for (const operation of [
     "reboot",
@@ -116,8 +123,8 @@ test("role controls follow controller capabilities", () => {
   ])
     assert.equal(canOperate(roles, operation), false);
   assert.equal(canOperate(new Set(["controller_admin", "tenant_admin"]), "reboot"), false);
-  assert.equal(canOperate(new Set(["system_operator"]), "restart"), true);
-  const alerts = new Set(["alert_operator"]);
+  assert.equal(canOperate(new Set(["system"]), "restart"), true);
+  const alerts = new Set(["alert"]);
   for (const operation of ["banner", "border", "sound/info", "sound/warning", "sound/critical", "serial"])
     assert.equal(canOperate(alerts, operation), true);
   for (const operation of ["playlist", "playlist/reload", "playlist/sync", "display/off", "reboot"])
@@ -136,7 +143,7 @@ test("audio controls use the current display API routes", () => {
   for (const operation of ["mute", "volup", "voldown"]) {
     const path = `display/${operation}`;
     assert.ok(operationLabel(path));
-    assert.equal(canOperate(new Set(["cec_manager"]), path), true);
+    assert.equal(canOperate(new Set(["cec"]), path), true);
     assert.equal(canOperate(new Set(["viewer"]), path), false);
   }
 });
@@ -184,7 +191,7 @@ test("refresh cancellation does not cancel independent target requests", async (
   const previous = await api.request("/api/v1/session", {
     signal: refresh.signal,
   });
-  const selected = await api.request("/api/v1/tenants/demo/agents/display/state");
+  const selected = await api.selected("/api/v1/tenants/demo/agents/display/state");
   refresh.abort();
   assert.equal(requests[0].aborted, true);
   assert.equal(requests[1].aborted, false);
@@ -198,10 +205,41 @@ test("a late display stream response is cancelled after target selection changes
   let cancelled = false;
   const api = createAPI(() => new Promise(resolve => { complete = resolve; }));
   api.setSession("viewer");
-  const pending = api.request("/api/v1/tenants/demo/agents/alpha/display/stream");
+  const pending = api.selected("/api/v1/tenants/demo/agents/alpha/display/stream");
   const rejected = assert.rejects(pending, { name: "AbortError" });
   api.resetTarget();
   complete(new Response(new ReadableStream({ cancel() { cancelled = true; } })));
   await rejected;
   assert.equal(cancelled, true);
+});
+
+test("mixed results distinguish host acceptance from completion", () => {
+  const labels = new Map([["a", "Lobby"]]);
+  const event = { deliveries: [{ agent_id: "a", status: "accepted" }] };
+  assert.equal(summarizeEvent(event, "playlist", labels).status, "Applied");
+  assert.equal(summarizeEvent(event, "reboot", labels).status, "Accepted · verify host");
+  event.deliveries.push({ agent_id: "b", status: "rejected", reason: "offline" });
+  const { status, lines, done } = summarizeEvent(event, "shutdown", labels);
+  assert.equal(status, "Mixed");
+  assert.equal(done, true);
+  assert.deepEqual(lines, [
+    "1 Accepted · verify host · 1 Rejected", "Lobby: Accepted · verify host", "b: Rejected — offline",
+  ]);
+});
+
+test("lost tracking preserves the last observation and event handle", async () => {
+  const tenant = new AbortController(), entry = new AbortController(), results = [];
+  let reads = 0;
+  const api = {
+    delay() {},
+    request(url) {
+      assert.equal(url, "/lab/events/evt-1");
+      if (reads++) throw new Error("unavailable");
+      return { json: () => ({ deliveries: [{ agent_id: "a", status: "uncertain" }] }) };
+    },
+  };
+  await trackEvent(api, { update: (...args) => results.push(args), signal: entry.signal },
+    { path: "reboot", base: "/lab", tenant: tenant.signal, labels: new Map() }, "evt-1");
+  assert.equal(results.at(-1)[0], "Tracking unavailable");
+  assert.deepEqual(results.at(-1)[1], ["Last result: Uncertain", "Event evt-1", "a: Uncertain", "unavailable"]);
 });

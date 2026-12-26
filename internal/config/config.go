@@ -240,6 +240,35 @@ func ValidateAgent(cfg Agent) (Agent, error) {
 	return cfg, nil
 }
 
+// SetDefaults applies optional settings shared by bootstrap, the loader and test servers.
+func (cfg *Server) SetDefaults() {
+	if cfg.Authentication.IdleMinutes == 0 {
+		cfg.Authentication.IdleMinutes = 30
+	}
+	if cfg.Authentication.MaxMinutes == 0 {
+		cfg.Authentication.MaxMinutes = 480
+	}
+	if cfg.Server.EventRetentionDays == 0 {
+		cfg.Server.EventRetentionDays = 30
+	}
+	if cfg.Server.ContentProxy == "" {
+		cfg.Server.ContentProxy = "127.0.0.1:3128"
+	}
+}
+
+// AgentNetwork binds the WebSocket listener to exactly one configured family.
+// In particular an IPv4 wildcard must not open a second route over IPv6.
+func AgentNetwork(address string) (string, error) {
+	endpoint, err := netip.ParseAddrPort(address)
+	if err != nil || endpoint.Port() == 0 || endpoint.Addr().Is4In6() {
+		return "", errors.New("agent_listen requires a numeric IPv4 or IPv6 address and port")
+	}
+	if endpoint.Addr().Is4() {
+		return "tcp4", nil
+	}
+	return "tcp6", nil
+}
+
 // LoadServer strictly decodes and validates a server configuration file.
 func LoadServer(path string) (Server, error) {
 	var cfg Server
@@ -247,16 +276,12 @@ func LoadServer(path string) (Server, error) {
 	if err := load(path, &cfg); err != nil {
 		return cfg, err
 	}
+	cfg.SetDefaults()
 	a := &cfg.Authentication
 	if _, err := keyderivation.ParsePSK(a.TOTPKey); err != nil || a.TOTPKey == strings.Repeat("0", 64) || strings.EqualFold(a.TOTPKey, cfg.Server.ProxyInternalPSK) {
 		return Server{}, errors.New("authentication.totp_key must be an independent 32-byte random key encoded as 64 hex characters")
 	}
-	if a.IdleMinutes == 0 {
-		a.IdleMinutes = 30
-	}
-	if a.MaxMinutes == 0 {
-		a.MaxMinutes = 480
-	}
+
 	if a.IdleMinutes < 1 || a.MaxMinutes < a.IdleMinutes || a.MaxMinutes > 1440 {
 		return cfg, errors.New("authentication requires 1 <= idle_minutes <= max_minutes <= 1440")
 	}
@@ -266,9 +291,7 @@ func LoadServer(path string) (Server, error) {
 	if cfg.Server.Database == "" {
 		cfg.Server.Database = pathpkg.Join(DefaultStateDir, "controller.db")
 	}
-	if cfg.Server.EventRetentionDays == 0 {
-		cfg.Server.EventRetentionDays = 30
-	}
+
 	if cfg.Server.EventRetentionDays < 1 || cfg.Server.EventRetentionDays > 3650 {
 		return cfg, errors.New("event retention is outside supported bounds")
 	}
@@ -286,9 +309,7 @@ func LoadServer(path string) (Server, error) {
 	if !isAbsoluteLinuxPath(cfg.Server.Database) {
 		return cfg, errors.New("server database path must be absolute")
 	}
-	if cfg.Server.ContentProxy == "" {
-		cfg.Server.ContentProxy = "127.0.0.1:3128"
-	}
+
 	if host, err := privateAddrPort(cfg.Server.ContentProxy); err != nil || !host.IsLoopback() {
 		return cfg, errors.New("server.content_proxy requires a loopback IP and port")
 	}
@@ -298,8 +319,8 @@ func LoadServer(path string) (Server, error) {
 	if _, err := WSSOrigin(cfg.Server.AgentURL); err != nil {
 		return cfg, err
 	}
-	if addr, err := netip.ParseAddrPort(cfg.Server.AgentListen); err != nil || addr.Port() == 0 {
-		return cfg, errors.New("agent_listen requires a numeric address and port")
+	if _, err := AgentNetwork(cfg.Server.AgentListen); err != nil {
+		return cfg, err
 	}
 	if _, err := keyderivation.ParsePSK(cfg.Server.ProxyInternalPSK); err != nil {
 		return cfg, fmt.Errorf("server.proxy_internal_psk: %w", err)

@@ -110,6 +110,21 @@ func TestLocalBrowserSession(t *testing.T) {
 	b.call("GET", testBase+"/agents", "", 401, "X-NeoDSE-CSRF", "")
 	b.call("GET", testBase+"/agents", "", 401, "Authorization", "Bearer invalid")
 	b.call("GET", testBase+"/agents", "", 200)
+	// The session sees membership changes on the next request. Capture and
+	// diagnostics require their own grant, even for a host operator.
+	for _, role := range []string{"alert_operator", "system_operator", "content_manager", "support", "viewer", "schedule_manager"} {
+		request(admin, "PUT", testBase+"/members/"+created.Account.ID, `{"roles":["`+role+`"]}`, 204, nil)
+		for _, gate := range []struct{ path, grant string }{
+			{"/display/stream", "viewer"}, {"/diagnostics", "support"}, {"/state", "content_manager"}, {"/schedule", "schedule_manager"},
+		} {
+			if role != gate.grant {
+				b.call("GET", testBase+"/agents/screen"+gate.path, "", 403)
+			}
+		}
+		if role != "system_operator" {
+			b.call("POST", testBase+"/agents/screen/reboot", "", 403)
+		}
+	}
 	b.call("GET", "/api/v1/service-accounts", "", 403)
 	b.call("DELETE", authPath, "", 401, "X-NeoDSE-CSRF", "wrong")
 	b.call("DELETE", authPath, "", 204)
@@ -231,14 +246,14 @@ func TestProviderDiscoveryAndRevocation(t *testing.T) {
 	b.call("GET", testBase+"/inventory", "", 403)
 	r := httptest.NewRequest("GET", "/", nil)
 	r.AddCookie(b.cookie)
-	relay := &displayRelay{authority: s.browserAuthority(cookieKey(r)), session: s.sessions["screen"], agentID: "screen"}
-	if !s.displayAuthorized(t.Context(), relay) {
+	authority := s.browserAuthority(cookieKey(r))
+	if !s.streamAuthorized(t.Context(), authority, "screen", s.sessions["screen"], capView) {
 		t.Fatal("viewer rejected")
 	}
 	user.Grants = map[string][]string{testTenant: {"tenant_admin"}}
 	b.call("GET", testBase+"/agents", "", 403)
 	b.call("GET", testBase+"/inventory", "", 200)
-	if s.displayAuthorized(t.Context(), relay) {
+	if s.streamAuthorized(t.Context(), authority, "screen", s.sessions["screen"], capView) {
 		t.Fatal("stream survived removal")
 	}
 	user.ControllerAdmin = true

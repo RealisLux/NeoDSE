@@ -631,7 +631,7 @@ func fleetSchedule(t *testing.T, client *http.Client, base, token string, now ti
 	if err != nil {
 		t.Fatal(err)
 	}
-	request, err := http.NewRequest(http.MethodPost, base+testBase+"/agents/display-098/schedules", bytes.NewReader(body))
+	request, err := http.NewRequest(http.MethodPut, base+testBase+"/agents/display-098/schedule", bytes.NewReader(body))
 	if err != nil {
 		t.Fatal(err)
 	}

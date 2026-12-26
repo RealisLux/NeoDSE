@@ -146,7 +146,7 @@ func TestRotatedCredentialRejectsEstablishedSession(t *testing.T) {
 					t.Fatal("old receipt accepted after rotation")
 				}
 			case "hardware":
-				s.deliverCommand(records[0])
+				s.deliverToSession(records[0], s.sessionFor(records[0].AgentID))
 				event, err := s.store.Event(ctx, testTenant, "event")
 				if err != nil || event.Deliveries[0].Status != "rejected" {
 					t.Fatal("revoked session accepted hardware action")

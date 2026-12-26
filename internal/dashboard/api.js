@@ -1,4 +1,4 @@
-// File purpose: Sends authenticated API requests whose session and target lifetimes own every request and polling delay.
+// File purpose: Sends authenticated API requests scoped to a session, tenant, or selected target.
 // Copyright (c) 2026 RealisLux
 // SPDX-License-Identifier: MIT
 // Project: https://github.com/RealisLux/NeoDSE
@@ -7,6 +7,7 @@
 export function createAPI(fetcher = fetch, onUnauthorized = () => {}) {
   let csrf = "";
   let session = new AbortController();
+  let tenant = new AbortController();
   let target = new AbortController();
 
   // resetTarget cancels work associated with the previously selected display.
@@ -15,25 +16,25 @@ export function createAPI(fetcher = fetch, onUnauthorized = () => {}) {
     target = new AbortController();
   }
 
-  // setSession replaces the authenticated session and invalidates all prior work.
+  function resetTenant() {
+    tenant.abort();
+    tenant = new AbortController();
+    resetTarget();
+  }
+
   function setSession(nonce) {
     csrf = nonce;
     session.abort();
     session = new AbortController();
-    resetTarget();
+    resetTenant();
   }
 
-  // signalFor selects the cancellation lifetime that owns an API path.
-  function signalFor(path) {
-    const targetScoped = /^\/api\/v1\/tenants\/[^/]+\/(agents\/|groups\/)/.test(path);
-    return targetScoped ? target.signal : session.signal;
-  }
+  // Only reads bound to the selected display or group use this shorter lifetime.
+  const selected = (path, options) => request(path, options, target.signal);
 
-  // request sends one authenticated request and rejects stale response bodies.
-  async function request(path, options = {}) {
-    const signal = options.signal
-      ? AbortSignal.any([signalFor(path), options.signal])
-      : signalFor(path);
+  // Submitted operations and event polling belong to the current tenant.
+  async function request(path, options = {}, owner = tenant.signal) {
+    const signal = options.signal ? AbortSignal.any([owner, options.signal]) : owner;
     signal.throwIfAborted();
     const response = await fetcher(path, {
       ...options,
@@ -80,8 +81,8 @@ export function createAPI(fetcher = fetch, onUnauthorized = () => {}) {
     };
   }
 
-  // delay waits within the current target and session cancellation scopes.
-  function delay(milliseconds, signal = target.signal) {
+  // Wait until the next poll or until the activity entry is discarded.
+  function delay(milliseconds, signal) {
     return new Promise((resolve, reject) => {
       signal.throwIfAborted();
       const timer = setTimeout(() => {
@@ -119,7 +120,11 @@ export function createAPI(fetcher = fetch, onUnauthorized = () => {}) {
     return result;
   }
 
-  return { request, setSession, resetTarget, delay, browserSession };
+  return {
+    request, selected, setSession, resetTenant, resetTarget, delay, browserSession,
+    get selection() { return target.signal; },
+    get tenant() { return tenant.signal; },
+  };
 }
 
 // isCancelled identifies expected AbortController cancellation failures.

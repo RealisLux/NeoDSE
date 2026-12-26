@@ -95,7 +95,7 @@ func TestBootstrapRejectsAliasedTargets(t *testing.T) {
 }
 
 // TestBootstrapNormalizesInput rejects invalid administrator names before any
-// secret generation, and makes relative configuration paths safe to embed.
+// secret generation, and pins configuration paths to the packaged services.
 func TestBootstrapNormalizesInput(t *testing.T) {
 	for _, name := range []string{"", " \t ", strings.Repeat("a", 129), "invalid UTF-8 \xff", "admin\x00name"} {
 		options := bootstrapTestPaths(t)
@@ -111,14 +111,10 @@ func TestBootstrapNormalizesInput(t *testing.T) {
 	if options.adminName != "initial-admin" {
 		t.Fatalf("administrator name = %q", options.adminName)
 	}
-	for _, path := range []string{options.configPath, options.proxyPath} {
-		if !filepath.IsAbs(path) {
-			t.Fatalf("generated configuration references a relative path: %q", path)
+	for _, flag := range []string{"--config", "--proxy-config"} {
+		if _, err := parseBootstrapOptions([]string{"--agent-url", "wss://devices.example:8443", flag, "/tmp/other.yaml"}); err == nil {
+			t.Fatalf("bootstrap accepted %s", flag)
 		}
-	}
-	options.proxyPath = ""
-	if err := normalizeBootstrapOptions(&options); err == nil {
-		t.Fatal("empty configuration path accepted")
 	}
 }
 

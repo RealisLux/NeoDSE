@@ -165,18 +165,14 @@ func (a *Agent) readDiagnostics(ctx context.Context, id, path string, since int6
 }
 
 func (a *Agent) sendDiagnostics(id, action string, entries []protocol.LogEntry) error {
-	a.sessionMu.Lock()
-	defer a.sessionMu.Unlock()
-	if a.sessionID == "" {
-		return net.ErrClosed
-	}
-	a.nextOutboundSequence++
-	m := protocol.Diagnostics{Protocol: protocol.Version, SessionID: a.sessionID, AgentID: a.config.Agent.ID, Sequence: a.nextOutboundSequence,
-		StreamID: id, Action: action, Entries: entries, Timestamp: time.Now().UTC().Format(time.RFC3339Nano)}
-	sig, err := protocol.SignDiagnostics(m, a.sessionKeys[keyderivation.TransportDiagnostics])
-	if err != nil {
-		return err
-	}
-	m.Signature = sig
-	return a.send("diagnostics", m)
+	return a.submit(keyderivation.TransportDiagnostics, "", func(msg outbound) error {
+		m := protocol.Diagnostics{Protocol: protocol.Version, SessionID: msg.session, AgentID: a.config.Agent.ID, Sequence: msg.sequence,
+			StreamID: id, Action: action, Entries: entries, Timestamp: time.Now().UTC().Format(time.RFC3339Nano)}
+		sig, err := protocol.SignDiagnostics(m, msg.key)
+		if err != nil {
+			return err
+		}
+		m.Signature = sig
+		return msg.send("diagnostics", m, msg.timeout)
+	})
 }

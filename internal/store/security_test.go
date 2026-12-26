@@ -27,7 +27,7 @@ func TestRetentionCommitsBatchesAndResumes(t *testing.T) {
 		if _, err := s.CreateStateEvent(ctx, testTenant, event, "test", "display-01", now.Add(-2*time.Hour)); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := s.SaveReceipt(ctx, testTenant, event, Receipt{AgentID: "display-01", Status: "completed", Operation: "desired_state", Timestamp: now.Add(-2 * time.Hour)}); err != nil {
+		if _, err := s.SaveReceipt(ctx, testTenant, event, Receipt{AgentID: "display-01", Status: "accepted", Operation: "desired_state", Timestamp: now.Add(-2 * time.Hour)}); err != nil {
 			t.Fatal(err)
 		}
 	}
