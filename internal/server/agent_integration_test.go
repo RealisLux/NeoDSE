@@ -151,6 +151,12 @@ func newAgentUIFixtureAt(t *testing.T, path string) *agentUIFixture {
 					ui.mu.Lock()
 					ui.updates++
 					ui.mu.Unlock()
+				case "banner", "border":
+					ui.mu.Lock()
+					if ui.mode != "playlist" {
+						response["status"] = "hidden"
+					}
+					ui.mu.Unlock()
 				}
 				// Agent shutdown can close the socket while a reply is pending.
 				if err := json.NewEncoder(conn).Encode(response); err != nil &&
@@ -411,6 +417,18 @@ func TestRealAgentIntegration(t *testing.T) {
 		}
 	}
 	route := testBase + "/agents/" + cfg.Agent.ID
+	for path, body := range map[string]string{
+		"banner": `{"message":"integration","severity":"info","duration_seconds":1}`,
+		"border": `{"severity":"warning","duration_seconds":1}`,
+	} {
+		id := fleetRequest(t, client, api.URL, token, "POST", route+"/"+path, body)
+		fleetWaitEvent(t, controller, failures, id, 1, "accepted")
+		state, err := controller.store.Event(ctx, testTenant, id)
+		if err != nil || len(state.Deliveries) != 1 || state.Deliveries[0].Reason == "" ||
+			len(state.Receipts) == 0 || state.Receipts[len(state.Receipts)-1].Value != "hidden" {
+			t.Fatalf("hidden %s result: %+v error=%v", path, state, err)
+		}
+	}
 	event := fleetRequest(t, client, api.URL, token, "PUT", route+"/playlist", `{"urls":["https://display.example/b","https://display.example/a"],"interval":15,"durations":[42,0]}`)
 	fleetWaitEvent(t, controller, failures, event, 1, "accepted")
 	ui.mu.Lock()

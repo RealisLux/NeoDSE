@@ -25,6 +25,8 @@ const durableContent = (path) => path === "playlist" || path === "playlist/sync"
 function outcomeLabel(status, path) {
   if (status === "accepted") {
     if (durableContent(path)) return "Applied";
+    // Visible alerts complete. Only a hidden alert settles at acceptance.
+    if (path === "banner" || path === "border") return "Hidden";
     return ["reboot", "shutdown"].includes(path) ? "Accepted · verify host" : "Accepted";
   }
   if (status === "queued" && durableContent(path)) return "Pending connection";
@@ -68,7 +70,7 @@ export async function trackEvent(api, entry, submission, id) {
       const { status, lines, done } = summarizeEvent(event, submission.path, submission.labels);
       last = status;
       details = [reference, ...lines];
-      update(status, details, event.updated_at);
+      update(status, details, event.updated_at, status === "Hidden" ? event.deliveries[0].reason : "");
       if (done) return;
     }
     update("Tracking unavailable", ["Polling limit reached. Last result: " + last, ...details]);
@@ -116,7 +118,7 @@ export function createActivity() {
   const list = get(), operation = get("operation"), status = get("status");
   const dialog = get("dialog"), notices = get("notices");
   const entries = [];
-  for (const label of ["Saved", "Pending", "Pending connection", "Uncertain", "Received", "Accepted", "Accepted · verify host", "Applied", "Completed", "Failed", "Rejected", "Unsupported", "Expired", "Mixed", "Tracking unavailable"])
+  for (const label of ["Saved", "Pending", "Pending connection", "Uncertain", "Received", "Accepted", "Accepted · verify host", "Applied", "Completed", "Hidden", "Failed", "Rejected", "Unsupported", "Expired", "Mixed", "Tracking unavailable"])
     status.add(new Option(label, label));
 
   function render() {

@@ -2076,6 +2076,7 @@ components:
           items: { $ref: '#/components/schemas/DeliveryOutcome' }
     DeliveryOutcome:
       type: object
+      description: For banners and borders, accepted means the waiting screen hid the alert when its timer started. The reason identifies the setting. Visible alerts report completed.
       additionalProperties: false
       required: [agent_id, status]
       properties:
@@ -2092,7 +2093,7 @@ components:
         operation: { type: string, enum: [desired_state, display, display_volume, sound, serial, banner, border, reload, restart, reboot, shutdown] }
         error: { type: string, maxLength: 1024 }
         details: { type: string, maxLength: 768, description: 'Bounded command diagnostics, including Linux CEC adapter details for CEC commands' }
-        value: { type: string, maxLength: 32, description: Normalized command result; display power commands return the resulting power state }
+        value: { type: string, maxLength: 32, description: 'Normalized command result. Display power commands return the resulting power state. Accepted banners and borders return hidden.' }
         timestamp: { $ref: '#/components/schemas/CanonicalTimestamp' }
     CECStatus:
       type: object

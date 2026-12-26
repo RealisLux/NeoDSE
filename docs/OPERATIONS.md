@@ -443,6 +443,11 @@ ellipsis when too wide, and last 1–300 seconds at `info`, `warning` or
 below the display name and clock. The waiting screen hides banners unless
 **Overlays on waiting screen** is enabled.
 
+If the waiting screen hides a banner or border when it arrives, the activity log
+shows **Hidden** for that display. The timer still runs. If playback starts or
+you enable **Overlays on waiting screen** in **Display settings → Appearance**
+before the timer expires, the alert appears for the remaining time.
+
 The bottom-right N shows connection health during playlist playback. Its
 visibility and size, and waiting-screen status messages, are controlled by the
 [UI appearance settings](CONFIGURATION.md#ui-appearance-settings). Sounds use the
@@ -542,7 +547,7 @@ unavailable** means polling stopped. Look up the event before sending it again.
 | --- | --- |
 | `queued` or `received` | Wait for the next report. A saved playlist may be waiting for the display to reconnect. |
 | `uncertain` | The operation may have run. Check the device before sending another command. |
-| `accepted` | **Applied** means the renderer accepted the playlist. Verify the page loaded. For **Accepted · verify host**, check the host completed the reboot or shutdown. |
+| `accepted` | **Applied** means the renderer accepted the playlist. Verify the page loaded. **Hidden** means the waiting screen hid a banner or border when it arrived. For **Accepted · verify host**, check the host completed the reboot or shutdown. |
 | `completed` | The agent reported success. Check the equipment when the physical result matters. |
 | `rejected`, `expired`, `failed` or `unsupported` | Read the reason, check device connectivity and local policy, and correct the cause before retrying. |
 

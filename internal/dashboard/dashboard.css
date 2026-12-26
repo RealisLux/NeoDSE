@@ -584,6 +584,7 @@ body.display-expanded { overflow: hidden; }
 }
 .tool-grid button { padding: 10px 6px; }
 .tool-grid.pair { grid-template-columns: repeat(2, 1fr); }
+.cec-controls { margin-top: 18px; }
 .schedule-config h2 { margin-top: 18px; font-size: 15px; }
 .schedule-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); margin: 18px 0; }
 .form-row { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 12px; }
@@ -642,6 +643,7 @@ input[type="checkbox"] { accent-color: var(--accent); width: 16px; height: 16px;
 .notice-body time { text-align: right; font-variant-numeric: tabular-nums; }
 .notice-body b { text-align: right; font-size: 12px; }
 .notice-body small { grid-column: 1 / -1; }
+[data-status="Hidden"] .notice-body small { white-space: normal; }
 .notice-body small:empty { display: none; }
 .command-notice { --green: #7ceac2; --amber: #ffd08a; --danger: #ffadbb; --accent: #bacaff; }
 @media (max-width: 480px) {
@@ -831,6 +833,6 @@ input[type="checkbox"] { accent-color: var(--accent); width: 16px; height: 16px;
 .activity-item p {padding:6px 12px 10px; overflow-wrap:anywhere;}
 :is(.activity-item, .command-notice) b { color: var(--accent); }
 :is([data-status="Failed"], [data-status="Rejected"], [data-status="Unsupported"]) b { color: var(--danger); }
-:is([data-status^="Pending"], [data-status="Expired"], [data-status="Uncertain"], [data-status="Tracking unavailable"], [data-status="Mixed"]) b { color: var(--amber); }
+:is([data-status^="Pending"], [data-status="Expired"], [data-status="Uncertain"], [data-status="Tracking unavailable"], [data-status="Mixed"], [data-status="Hidden"]) b { color: var(--amber); }
 :is([data-status="Applied"], [data-status="Completed"], [data-status="Saved"]) b { color: var(--green); }
 @media (max-width:600px) { .activity-item summary {grid-template-columns:1fr 1fr;} }

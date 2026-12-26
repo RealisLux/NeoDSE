@@ -55,6 +55,7 @@ static void send_response(int client, IpcResult result)
     static const char* const responses[] = {
         [IPC_RESTART] = "{\"status\":\"accepted\"}\n",
         [IPC_ACCEPTED] = "{\"status\":\"accepted\"}\n",
+        [IPC_OVERLAY_HIDDEN] = "{\"status\":\"hidden\"}\n",
         [IPC_INVALID_COMMAND] = REJECTED("invalid command"),
         [IPC_NOT_APPLIED] = REJECTED("UI application timed out or was cancelled"),
         [IPC_PROXY_NOT_READY]

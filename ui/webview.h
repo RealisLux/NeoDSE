@@ -49,9 +49,9 @@ void webview_set_default_status(const char* agent_name, const char* friendly_nam
     const char* agent_ip, const char* stage, const char* severity, const char* message,
     gboolean proxy_failed);
 
-/* Both transient alerts follow banner visibility settings. */
-void webview_show_banner(const char* message, const char* severity, guint duration_seconds);
-void webview_show_border(const char* severity, guint duration_seconds);
+/* Timers run even when the alert is initially hidden. Return its initial visibility. */
+gboolean webview_show_banner(const char* message, const char* severity, guint duration_seconds);
+gboolean webview_show_border(const char* severity, guint duration_seconds);
 
 /* Clears remote content and restores the built-in waiting page. */
 void webview_restore_default(void);

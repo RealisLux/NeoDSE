@@ -24,6 +24,7 @@ static int proxy_auth_calls;
 static gboolean last_proxy_failed;
 static int status_calls;
 static int banner_calls;
+static gboolean overlays_hidden;
 static guint banner_duration;
 static int border_calls;
 static guint border_duration;
@@ -96,20 +97,22 @@ void webview_set_default_status(const char* agent_name, const char* friendly_nam
 }
 
 /* webview_show_banner records validated transient overlay dispatches. */
-void webview_show_banner(const char* message, const char* severity, guint duration_seconds)
+gboolean webview_show_banner(const char* message, const char* severity, guint duration_seconds)
 {
     banner_calls++;
     banner_duration = duration_seconds;
     g_free(last_value);
     last_value = g_strdup_printf("%s:%s", severity, message);
+    return !overlays_hidden;
 }
 
 /* webview_show_border records validated screen-border dispatches. */
-void webview_show_border(const char* severity, guint duration_seconds)
+gboolean webview_show_border(const char* severity, guint duration_seconds)
 {
     border_calls++;
     border_duration = duration_seconds;
     g_set_str(&last_value, severity);
+    return !overlays_hidden;
 }
 
 /* webview_restore_default counts default-page dispatches. */
@@ -492,6 +495,21 @@ static void test_updates_wait_for_application(void)
     }
 }
 
+static void test_hidden_overlays(void)
+{
+    overlays_hidden = TRUE;
+    for (guint i = 3; i < G_N_ELEMENTS(update_messages); i++)
+    {
+        WaitingMessageResult result = { .message = update_messages[i] };
+        GThread* thread = g_thread_new("ipc-hidden", process_waiting_playlist, &result);
+        wait_for_queued_update(&result);
+        drain_main_context();
+        g_thread_join(thread);
+        g_assert_cmpint(result.outcome, ==, IPC_OVERLAY_HIDDEN);
+    }
+    overlays_hidden = FALSE;
+}
+
 /* Expired updates must never affect the display. */
 static void test_update_timeout(void)
 {
@@ -659,6 +677,7 @@ int main(int argc, char** argv)
     g_test_add_func(
         "/ipc/waits-for-main-thread-application", test_waits_for_main_thread_application);
     g_test_add_func("/ipc/updates-wait-for-application", test_updates_wait_for_application);
+    g_test_add_func("/ipc/hidden-overlays", test_hidden_overlays);
     g_test_add_func("/ipc/update-timeout", test_update_timeout);
     g_test_add_func("/ipc/update-shutdown", test_update_shutdown);
     int result = g_test_run();

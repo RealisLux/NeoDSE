@@ -129,7 +129,7 @@ func (w *enrollmentWait) show(ctx context.Context, a *Agent) error {
 	}
 	switch {
 	case a.cache != nil && a.cache.agentID != "":
-		return a.sendUICommandContext(ctx, uiStatusRequest{Command: "status", AgentName: a.cache.agentID, FriendlyName: a.operational().Agent.FriendlyName, Stage: "connecting_control", Severity: "info", Message: "Connecting to the control server"})
+		return a.sendUICommandContext(ctx, a.connectionStatus("connecting_control", "info", "Connecting to the control server"))
 	case w.pending.Disabled:
 		return status("pairing_disabled", "Display enrollment disabled")
 	case w.pending.Code != "" && w.pending.ExpiresAt > time.Now().Unix():

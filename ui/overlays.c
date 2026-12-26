@@ -170,7 +170,7 @@ static gboolean expire_custom_banner(gpointer user_data)
     return G_SOURCE_REMOVE;
 }
 
-void webview_show_banner(const char* message, const char* severity, guint duration_seconds)
+gboolean webview_show_banner(const char* message, const char* severity, guint duration_seconds)
 {
     RendererState* state = renderer_state();
     g_clear_handle_id(&state->custom_banner_timer, g_source_remove);
@@ -184,6 +184,7 @@ void webview_show_banner(const char* message, const char* severity, guint durati
             = g_timeout_add_seconds(duration_seconds, expire_custom_banner, NULL);
     }
     update_overlays();
+    return gtk_widget_get_visible(state->notification_banner);
 }
 
 static GtkWidget* create_corner_label(GtkOverlay* corners, const char* style, GtkAlign side)

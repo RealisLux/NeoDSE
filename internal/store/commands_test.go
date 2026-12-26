@@ -254,10 +254,13 @@ func TestReceiptRequiresExistingEventTarget(t *testing.T) {
 func TestReceiptValidationRejectsInvalidDurableData(t *testing.T) {
 	store := openTestStore(t)
 	for name, receipt := range map[string]Receipt{
-		"missing timestamp": {AgentID: "display-01", Status: "failed", Operation: "restart"},
-		"unknown status":    {AgentID: "display-01", Status: "unknown", Operation: "restart", Timestamp: time.Now().UTC()},
-		"unknown operation": {AgentID: "display-01", Status: "failed", Operation: "execute", Timestamp: time.Now().UTC()},
-		"nul error":         {AgentID: "display-01", Status: "failed", Operation: "restart", Error: "bad\x00value", Timestamp: time.Now().UTC()},
+		"missing timestamp":            {AgentID: "display-01", Status: "failed", Operation: "restart"},
+		"unknown status":               {AgentID: "display-01", Status: "unknown", Operation: "restart", Timestamp: time.Now().UTC()},
+		"unknown operation":            {AgentID: "display-01", Status: "failed", Operation: "execute", Timestamp: time.Now().UTC()},
+		"unqualified alert acceptance": {AgentID: "display-01", Status: "accepted", Operation: "banner", Timestamp: time.Now().UTC()},
+		"hidden alert completion":      {AgentID: "display-01", Status: "completed", Operation: "border", Value: "hidden", Timestamp: time.Now().UTC()},
+		"hidden non-alert":             {AgentID: "display-01", Status: "accepted", Operation: "reload", Value: "hidden", Timestamp: time.Now().UTC()},
+		"nul error":                    {AgentID: "display-01", Status: "failed", Operation: "restart", Error: "bad\x00value", Timestamp: time.Now().UTC()},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, err := store.SaveReceipt(context.Background(), testTenant, "event", receipt); !errors.Is(err, ErrInvalidState) {

@@ -227,6 +227,20 @@ test("mixed results distinguish host acceptance from completion", () => {
   ]);
 });
 
+test("hidden alerts settle per display even when other displays show them", () => {
+  for (const path of ["banner", "border"]) {
+    const event = { deliveries: [{ agent_id: "a", status: "accepted", reason: "Overlays disabled" }] };
+    const labels = new Map([["a", "Lobby"]]);
+    assert.deepEqual(summarizeEvent(event, path, labels), {
+      status: "Hidden", done: true, lines: ["Lobby: Hidden — Overlays disabled"],
+    });
+    event.deliveries.push({ agent_id: "b", status: "completed" });
+    assert.deepEqual(summarizeEvent(event, path, labels), {
+      status: "Mixed", done: true, lines: ["1 Hidden · 1 Completed", "Lobby: Hidden — Overlays disabled", "b: Completed"],
+    });
+  }
+});
+
 test("lost tracking preserves the last observation and event handle", async () => {
   const tenant = new AbortController(), entry = new AbortController(), results = [];
   let reads = 0;

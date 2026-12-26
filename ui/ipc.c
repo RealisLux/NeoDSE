@@ -159,11 +159,11 @@ static IpcResult apply_message(Message* m)
             m->severity, m->text, m->proxy_failed);
         break;
     case UPDATE_BANNER:
-        webview_show_banner(m->text, m->severity, m->duration_seconds);
-        break;
+        return webview_show_banner(m->text, m->severity, m->duration_seconds) ? IPC_ACCEPTED
+                                                                              : IPC_OVERLAY_HIDDEN;
     case UPDATE_BORDER:
-        webview_show_border(m->severity, m->duration_seconds);
-        break;
+        return webview_show_border(m->severity, m->duration_seconds) ? IPC_ACCEPTED
+                                                                     : IPC_OVERLAY_HIDDEN;
     case UPDATE_RESTART:
         /* The listener handles this synchronously before queuing GTK work. */
         g_assert_not_reached();

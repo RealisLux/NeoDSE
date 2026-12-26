@@ -336,7 +336,8 @@ The following names also apply to the management API.
 | `fullscreen_clock_duration` | 15 | Show the clock for 1 through 300 seconds |
 | `fullscreen_clock_seconds` | true | Include seconds in the 24-hour time |
 | `fullscreen_clock_date` | false | Show the local date (YYYY-MM-DD) below the time |
-| `device_info`, `status_message` | false | Optional identity, LAN and status diagnostics |
+| `device_info` | false | Friendly name (or hostname if unnamed) and LAN address on the waiting screen |
+| `status_message` | false | Detailed status diagnostics on the waiting screen |
 | `status_overlays` | false | Allow banners, border, center symbol, name and corner clock on status screens |
 
 For an [hourly full-screen clock](OPERATIONS.md#show-the-clock-every-hour), enable
@@ -350,7 +351,7 @@ Native GTK status screens cover display startup, connecting to the controller,
 waiting for a playlist assignment or scheduled start, and loss of controller
 or content-proxy connectivity. The heading and illustration identify the current
 state, and the corner N matches the illustration's status color. Device
-identifiers and detailed agent messages are optional.
+information and detailed agent messages are optional.
 These options also apply after a GTK restart.
 
 When the agent loses its controller connection or the relay encounters an

@@ -199,6 +199,9 @@ func TestInitializeUIConnectionStates(t *testing.T) {
 				case request := <-requests:
 					actual := request["cmd"].(string)
 					if actual == "status" {
+						if request["agent_name"] != hostname() {
+							t.Fatalf("device name=%q, want hostname", request["agent_name"])
+						}
 						actual += ":" + request["stage"].(string)
 					}
 					if actual != expected {

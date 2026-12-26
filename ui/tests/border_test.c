@@ -70,6 +70,11 @@ void gtk_widget_set_visible(GtkWidget* target, gboolean value)
         banner_visible = value;
     }
 }
+gboolean gtk_widget_get_visible(GtkWidget* target)
+{
+    g_assert_true(target == state.border || target == state.notification_banner);
+    return target == state.border ? visible : banner_visible;
+}
 void update_status_logo(void) { }
 void gtk_widget_set_margin_top(GtkWidget* target, int margin)
 {
@@ -179,7 +184,7 @@ static void test_waiting_visibility(void)
 {
     create_border(NULL);
     visible_screen = state.waiting_view;
-    webview_show_border("warning", 30);
+    g_assert_false(webview_show_border("warning", 30));
     guint original_timer = state.border_timer;
     g_assert_false(visible);
     visible_screen = (GtkWidget*)&playlist_marker;
@@ -316,11 +321,12 @@ static void test_alert_symbol(void)
     state.banner_icon = (GtkWidget*)&icon_marker;
 
     /* A higher-severity banner cannot start or recolor the center symbol. */
-    webview_show_banner("Outage", "critical", 30);
+    g_assert_true(webview_show_banner("Outage", "critical", 30));
     GSourceFunc expire_banner = expiry;
     g_assert_true(banner_visible);
     assert_border_and_symbol(FALSE);
-    webview_show_border("info", 30);
+    g_assert_true(webview_show_border("info", 30));
+    GSourceFunc expire_border = expiry;
     guint original_timer = state.border_timer;
     g_assert_cmpint(state.border_severity, ==, ALERT_INFO);
     g_assert_cmpint(state.banner_severity, ==, ALERT_CRITICAL);
@@ -331,12 +337,15 @@ static void test_alert_symbol(void)
     assert_border_and_symbol(TRUE);
 
     visible_screen = state.waiting_view;
-    update_overlays();
+    g_assert_false(webview_show_banner("Hidden", "info", 30));
+    g_assert_false(banner_visible);
     assert_border_and_symbol(FALSE);
     state.show_overlays_on_waiting = TRUE;
     update_overlays();
+    g_assert_true(banner_visible);
+    webview_show_banner(NULL, NULL, 0);
     assert_border_and_symbol(TRUE);
-    g_assert_cmpint(expiry(NULL), ==, G_SOURCE_REMOVE);
+    g_assert_cmpint(expire_border(NULL), ==, G_SOURCE_REMOVE);
     assert_border_and_symbol(FALSE);
     state.show_overlays_on_waiting = FALSE;
     visible_screen = (GtkWidget*)&playlist_marker;

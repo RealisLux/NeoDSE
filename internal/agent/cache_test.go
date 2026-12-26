@@ -128,7 +128,7 @@ func TestCacheOfflineStartup(t *testing.T) {
 		if want == "settings" && (fields["clock"] != false || fields["output_factor"] != 1.25) {
 			t.Fatal(fields)
 		}
-		if want == "status" && (fields["friendly_name"] != "Lobby" || fields["stage"] != "connecting_control") {
+		if want == "status" && (fields["agent_name"] != "Lobby" || fields["friendly_name"] != "Lobby" || fields["stage"] != "connecting_control") {
 			t.Fatal(fields)
 		}
 	}

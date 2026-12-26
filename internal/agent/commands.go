@@ -232,6 +232,10 @@ func (a *Agent) handleCommand(message protocol.Command) error {
 		}()
 	}
 	result, err := a.executeCommand(message.Command)
+	if errors.Is(err, errOverlayHidden) {
+		a.publishCommandReceiptWithResult(message.EventID, "accepted", operation, "", err.Error(), protocol.OverlayHidden)
+		return nil
+	}
 	if err != nil {
 		a.infof("! Command failed event_id=%s command=%s error=%s", message.EventID, operation, err)
 		a.publishCommandReceiptWithResult(message.EventID, "failed", operation, err.Error(), result.details, result.value)

@@ -23,6 +23,10 @@ import (
 // Version is the protocol version carried and checked in every message.
 const Version = wire.ProtocolVersion
 
+// OverlayHidden is the receipt value when the renderer started the alert timer
+// but the waiting screen hid the banner or border at application time.
+const OverlayHidden = "hidden"
+
 // Receipt diagnostic limits apply to UTF-8 bytes before JSON encoding.
 const (
 	ReceiptErrorMaxBytes   = 1024

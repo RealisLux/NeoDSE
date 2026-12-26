@@ -81,7 +81,7 @@ static gboolean flash_border(gpointer user_data)
 void destroy_border(void) { g_clear_handle_id(&renderer_state()->border_timer, g_source_remove); }
 
 /* webview_show_border replaces both the color and expiry on the GTK owner thread. */
-void webview_show_border(const char* severity, guint duration_seconds)
+gboolean webview_show_border(const char* severity, guint duration_seconds)
 {
     RendererState* state = renderer_state();
     destroy_border();
@@ -109,6 +109,7 @@ void webview_show_border(const char* severity, guint duration_seconds)
         state->border_timer = g_timeout_add_seconds(duration_seconds, expire_border, NULL);
     }
     update_border();
+    return gtk_widget_get_visible(state->border);
 }
 
 void apply_border_settings(const DisplayAppearance* v)

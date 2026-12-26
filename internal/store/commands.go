@@ -135,8 +135,12 @@ func (store *Store) SaveReceipt(ctx context.Context, tenant, eventID string, rec
 		return false, err
 	}
 	defer tx.Rollback()
+	reason := receipt.Error
+	if receipt.Status == "accepted" && receipt.hiddenOverlay() {
+		reason = receipt.Details
+	}
 	result, err := tx.StmtContext(ctx, store.statements.receiptOutcome).ExecContext(ctx,
-		receipt.Status, receipt.Error, tenant, eventID, receipt.AgentID, receipt.Operation, receipt.Status)
+		receipt.Status, reason, tenant, eventID, receipt.AgentID, receipt.Operation, receipt.Status)
 	if err != nil {
 		return false, err
 	}
@@ -197,6 +201,10 @@ func resolveEarlierDesiredTargets(ctx context.Context, tx *sql.Tx, eventID strin
 	return err
 }
 
+func (r Receipt) hiddenOverlay() bool {
+	return (r.Operation == "banner" || r.Operation == "border") && r.Value == protocol.OverlayHidden
+}
+
 // validateReceipt protects the durable boundary from malformed or unbounded agent data.
 func validateReceipt(eventID string, receipt Receipt) error {
 	if eventID == "" || len(eventID) > 128 || receipt.AgentID == "" || len(receipt.AgentID) > 128 || receipt.Timestamp.IsZero() {
@@ -205,7 +213,7 @@ func validateReceipt(eventID string, receipt Receipt) error {
 	if len(receipt.Error) > protocol.ReceiptErrorMaxBytes || len(receipt.Details) > protocol.ReceiptDetailsMaxBytes || len(receipt.Value) > protocol.ReceiptValueMaxBytes || strings.ContainsRune(receipt.Error, '\x00') || strings.ContainsRune(receipt.Details, '\x00') || strings.ContainsRune(receipt.Value, '\x00') {
 		return errorsInvalid("receipt error is outside supported bounds")
 	}
-	acceptOnly := receipt.Operation == "desired_state" || receipt.Operation == "reboot" || receipt.Operation == "shutdown"
+	acceptOnly := receipt.Operation == "desired_state" || receipt.Operation == "reboot" || receipt.Operation == "shutdown" || receipt.hiddenOverlay()
 	switch receipt.Status {
 	case "received", "failed", "unsupported":
 	case "accepted", "completed":

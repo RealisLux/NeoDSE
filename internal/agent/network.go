@@ -8,6 +8,7 @@ package agent
 import (
 	"net"
 	"os"
+	"strings"
 )
 
 // firstIPv4Address returns the first usable IPv4 address assigned to an interface.
@@ -38,6 +39,20 @@ func lanAddress() string {
 	return ""
 }
 
+// connectionStatus keeps the optional corner label separate from the device
+// name shown on the waiting screen, including during cached startup.
+func (a *Agent) connectionStatus(stage, severity, message string) uiStatusRequest {
+	friendly := strings.TrimSpace(a.operational().Agent.FriendlyName)
+	name := friendly
+	if name == "" {
+		name = hostname()
+	}
+	return uiStatusRequest{
+		Command: "status", AgentName: name, FriendlyName: friendly, AgentIP: lanAddress(),
+		ProxyFailed: a.proxyRelayFailed.Load(), Stage: stage, Severity: severity, Message: message,
+	}
+}
+
 // updateControlConnectionStatus acknowledges the complete connection state per
 // renderer socket. An ambiguous failure must be retried even if the state reverts.
 func (a *Agent) updateControlConnectionStatus() {
@@ -54,11 +69,7 @@ func (a *Agent) updateControlConnectionStatus() {
 	} else if a.transportConnectedOnce.Load() {
 		stage, severity, message = "connection_lost", "critical", "Control server connection lost — reconnecting in the background"
 	}
-	status := uiStatusRequest{
-		Command: "status", AgentName: a.config.Agent.ID, FriendlyName: a.operational().Agent.FriendlyName,
-		AgentIP: lanAddress(), ProxyFailed: a.proxyRelayFailed.Load(),
-		Stage: stage, Severity: severity, Message: message,
-	}
+	status := a.connectionStatus(stage, severity, message)
 	if status == a.statusAck && sameRendererSocket(a.statusSocket, socket) {
 		return
 	}

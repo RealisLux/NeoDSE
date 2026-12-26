@@ -20,6 +20,8 @@ import (
 
 const uiCommandResponseTimeout = 20 * time.Second
 
+var errOverlayHidden = errors.New("“Overlays on waiting screen” is off in Display settings → Appearance")
+
 // restartRendererService waits for the replacement before the controller
 // sends content again. The UI unit waits 15 seconds before starting a new UI.
 func (a *Agent) restartRendererService() error {
@@ -67,6 +69,12 @@ func (a *Agent) sendUICommandContext(ctx context.Context, payload any) error {
 	response, err := a.sendUIRequest(ctx, payload)
 	if err != nil {
 		return err
+	}
+	if response.Status == "hidden" {
+		switch payload.(type) {
+		case uiBannerRequest, uiBorderRequest:
+			return errOverlayHidden
+		}
 	}
 	if response.Status != "accepted" {
 		if response.Error == "" {

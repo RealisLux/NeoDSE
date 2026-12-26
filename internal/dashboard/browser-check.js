@@ -220,7 +220,8 @@
       return json({ enabled: true, power_status: "on", checked_at: new Date().toISOString() });
     const event_id = `event-${++nextEvent}`;
     events.set(event_id, {
-      deliveries: [{ agent_id: target, status: outcome }],
+      deliveries: [{ agent_id: target, status: outcome,
+        reason: outcome === "accepted" ? "Waiting screen overlays are disabled" : "" }],
       updated_at: new Date().toISOString(),
     });
     return json({ event_id }, 202);
@@ -1434,16 +1435,19 @@
         ]) {
           await select("beta");
           outcome = state;
+          const label = state === "accepted" ? "hidden" : state;
           $("banner-message").value = "test";
           $("send-banner").click();
           await until(
             () =>
               $("activity")
                 .lastElementChild?.textContent.toLowerCase()
-                .includes(`beta: ${state}`),
+                .includes(`beta: ${label}`),
             state,
           );
-          assert(latestNotice().dataset.status.toLowerCase() === state, "live outcome " + state);
+          assert(latestNotice().dataset.status.toLowerCase() === label, "live outcome " + label);
+          if (label === "hidden")
+            assert(latestNotice().textContent.includes("Waiting screen overlays are disabled"), "missing visibility reason");
         }
       });
       await test("activity filters and clear work across results", async () => {
@@ -1484,6 +1488,9 @@
         assert($("content-detail").getClientRects().length, "playlist missing its current content summary");
         $("urls").value = "https://draft.example/";
         open("power");
+        const controls = $("schedule-panel").querySelector(".cec-controls");
+        assert(controls.getBoundingClientRect().top - controls.previousElementSibling.getBoundingClientRect().bottom >= 16,
+          "screen controls too close to HDMI-CEC guidance");
         $("power-on").value = "09:00";
         $("power-on").dispatchEvent(new Event("input"));
         open("notifications");
