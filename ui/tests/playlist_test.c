@@ -21,7 +21,7 @@ typedef struct
 
 typedef struct
 {
-    const char* url;
+    char* url;
     int index;
     int reloads;
     int cache_bypassing_reloads;
@@ -138,6 +138,7 @@ void gtk_stack_remove(GtkStack* stack, GtkWidget* child)
     {
         visible_view = NULL;
     }
+    g_free(((TestView*)child)->url);
     g_free(child);
     removed_views++;
 }
@@ -156,10 +157,10 @@ gboolean gtk_widget_grab_focus(GtkWidget* widget)
     return TRUE;
 }
 
-/* webkit_web_view_load_uri records initial loads so synchronization can preserve them. */
+/* WebKit keeps its own copy after the IPC message is released. */
 void webkit_web_view_load_uri(WebKitWebView* web_view, const gchar* uri)
 {
-    ((TestView*)web_view)->url = uri;
+    g_set_str(&((TestView*)web_view)->url, uri);
     loaded_views++;
 }
 
@@ -215,6 +216,7 @@ static void apply_playlist(int count, int interval, time_t start)
     for (int i = 0; i < count; i++)
     {
         g_assert_cmpstr(((TestView*)state.views[i])->url, ==, urls[i]);
+        playlist_view_committed(state.views[i], i);
     }
 }
 
@@ -559,6 +561,42 @@ static void test_replacement_and_cancellation(void)
     finish_fixture();
 }
 
+/* A process that dies before committing has no document for WebKit to reload. */
+static void test_retry_before_first_commit(void)
+{
+    reset_fixture();
+    char url[] = "https://example.test/start?screen=2";
+    const char* urls[] = { "https://example.test/one", url };
+    playlist_apply(urls, 2, 10, NULL, wall_clock);
+    url[0] = '\0'; /* The IPC message is gone by the time the retry runs. */
+    WebKitWebView* view = state.views[1];
+    playlist_view_committed(state.views[0], 0);
+    playlist_view_committed(state.views[0], 1); /* Stale signal for this slot. */
+    playlist_record_view_failure(view, 1, TRUE);
+    advance_timers(9);
+    g_assert_cmpint(loaded_views, ==, 2);
+    advance_timers(1);
+    g_assert_cmpint(loaded_views, ==, 3);
+    g_assert_cmpstr(((TestView*)view)->url, ==, "https://example.test/start?screen=2");
+    g_assert_cmpint(reloaded_views, ==, 0);
+    g_assert_cmpuint(state.proxy_content_failures, ==, 2);
+
+    /* An explicit refresh during another retry must also load the missing page. */
+    playlist_record_view_failure(view, 1, TRUE);
+    playlist_reload();
+    g_assert_cmpint(loaded_views, ==, 4);
+    g_assert_cmpint(((TestView*)state.views[0])->cache_bypassing_reloads, ==, 1);
+    g_assert_cmpuint(state.retry_timers[1], ==, 0);
+
+    playlist_record_view_failure(view, 1, FALSE);
+    playlist_view_committed(view, 1);
+    playlist_record_view_failure(view, 1, TRUE);
+    advance_timers(10);
+    g_assert_cmpint(((TestView*)view)->reloads, ==, 1);
+    g_assert_cmpint(loaded_views, ==, 4);
+    finish_fixture();
+}
+
 /* Healthy background pages cannot hide failures, and recovery owns only its timer. */
 static void test_independent_page_recovery(void)
 {
@@ -637,6 +675,7 @@ int main(int argc, char** argv)
     g_test_add_func("/playlist/sync-preserves-views-retry", test_sync_preserves_views_and_retry);
     g_test_add_func("/playlist/reload-all-views", test_reload_all_views);
     g_test_add_func("/playlist/replacement-cancellation", test_replacement_and_cancellation);
+    g_test_add_func("/playlist/retry-before-first-commit", test_retry_before_first_commit);
     g_test_add_func("/playlist/independent-page-recovery", test_independent_page_recovery);
     return g_test_run();
 }

@@ -394,10 +394,10 @@ def check_playlist_reload(ipc_path):
 
 
 def check_browser_process_recovery(ipc_path, process):
-    """Verify a crashed WebKit child recovers without restarting its GTK parent."""
+    """Exercise crashes before the first response and after the document runs."""
+    requested = threading.Event()
+    release_request = threading.Event()
     loaded = threading.Event()
-    recovered = threading.Event()
-    crashed = threading.Event()
 
     class ProxyFixture(BaseHTTPRequestHandler):
         """Confirm that the document's JavaScript runs before and after a crash."""
@@ -405,6 +405,11 @@ def check_browser_process_recovery(ipc_path, process):
         def do_GET(self):
             """Serve one document and record its post-load JavaScript request."""
             target = urlsplit(self.path)
+            if target.path == "/" and not requested.is_set():
+                # Leave the first navigation without a document to reload.
+                requested.set()
+                release_request.wait(30)
+                return
             body = (b"<!doctype html><html><body>Process recovery"
                     b"<script>fetch('/loaded');</script></body></html>"
                     if target.path == "/" else b"ok")
@@ -415,7 +420,7 @@ def check_browser_process_recovery(ipc_path, process):
             self.end_headers()
             self.wfile.write(body)
             if target.path == "/loaded":
-                (recovered if crashed.is_set() else loaded).set()
+                loaded.set()
 
         def log_message(self, _format, *args):
             """Keep fixture requests out of release diagnostics."""
@@ -430,17 +435,19 @@ def check_browser_process_recovery(ipc_path, process):
             ):
                 response = request(ipc_path, json.dumps(command).encode() + b"\n")
                 assert response["status"] == "accepted", response
-            assert loaded.wait(15), "initial document JavaScript did not load"
-            handles = wait_and_pause_web_processes(process)
-            crashed.set()
-            for handle in handles:
-                try:
-                    signal.pidfd_send_signal(handle, signal.SIGKILL)
-                finally:
-                    os.close(handle)
-            assert recovered.wait(20), "crashed WebKit child did not restore the document"
-            assert process.poll() is None, "WebKit recovery restarted the GTK parent"
+            assert requested.wait(15), "initial document request did not arrive"
+            for phase in ("before first response", "after load"):
+                handles = wait_and_pause_web_processes(process)
+                loaded.clear()
+                for handle in handles:
+                    try:
+                        signal.pidfd_send_signal(handle, signal.SIGKILL)
+                    finally:
+                        os.close(handle)
+                assert loaded.wait(20), f"WebKit failed to restore the document after crash {phase}"
+                assert process.poll() is None, "WebKit recovery restarted the GTK parent"
         finally:
+            release_request.set()
             proxy.shutdown()
             worker.join(timeout=5)
 

@@ -58,6 +58,8 @@ typedef struct
     WaitingScreen* waiting_screen;
 
     WebKitWebView* views[MAX_VIEWS];
+    /* Own the IPC URL until WebKit commits a document that it can reload. */
+    char* initial_urls[MAX_VIEWS];
     Playlist playlist;
     guint rotation_timer;
     guint retry_timers[MAX_VIEWS];
@@ -118,6 +120,7 @@ static inline gboolean overlays_visible(const RendererState* state)
 RendererState* renderer_state(void);
 void playlist_clear(void);
 void playlist_connection_changed(void);
+void playlist_view_committed(WebKitWebView* view, int index);
 void playlist_record_view_failure(WebKitWebView* view, int index, gboolean failed);
 void create_overlays(GtkOverlay* overlay);
 void create_fullscreen_clock(GtkOverlay* overlay);

@@ -10,20 +10,53 @@
 
 #define PROXY_RETRY_SECONDS 10
 
+static gboolean is_current_view(RendererState* state, WebKitWebView* view, int index)
+{
+    return index >= 0 && index < state->playlist.count && view != NULL
+        && state->views[index] == view;
+}
+
+void playlist_view_committed(WebKitWebView* view, int index)
+{
+    RendererState* state = renderer_state();
+    if (is_current_view(state, view, index))
+    {
+        g_clear_pointer(&state->initial_urls[index], g_free);
+    }
+}
+
+static void reload_playlist_view(RendererState* state, int index, gboolean bypass_cache)
+{
+    WebKitWebView* view = state->views[index];
+    /* A crash before the first commit leaves WebKit without a reload target. */
+    if (state->initial_urls[index] != NULL && (state->proxy_content_failures & (1U << index)))
+    {
+        webkit_web_view_load_uri(view, state->initial_urls[index]);
+    }
+    else if (bypass_cache)
+    {
+        webkit_web_view_reload_bypass_cache(view);
+    }
+    else
+    {
+        webkit_web_view_reload(view);
+    }
+}
+
 static gboolean retry_playlist_view(gpointer data)
 {
     RendererState* state = renderer_state();
     int index = GPOINTER_TO_INT(data);
     state->retry_timers[index] = 0;
     g_print("[UI] Retrying playlist view index=%d\n", index);
-    webkit_web_view_reload(state->views[index]);
+    reload_playlist_view(state, index, FALSE);
     return G_SOURCE_REMOVE;
 }
 
 void playlist_record_view_failure(WebKitWebView* view, int index, gboolean failed)
 {
     RendererState* state = renderer_state();
-    if (index < 0 || index >= state->playlist.count || view == NULL || state->views[index] != view)
+    if (!is_current_view(state, view, index))
     {
         return;
     }
@@ -52,7 +85,7 @@ void playlist_reload(void)
     for (int i = 0; i < state->playlist.count; i++)
     {
         g_clear_handle_id(&state->retry_timers[i], g_source_remove);
-        webkit_web_view_reload_bypass_cache(state->views[i]);
+        reload_playlist_view(state, i, TRUE);
     }
 }
 
@@ -67,6 +100,7 @@ void playlist_clear(void)
     for (int i = 0; i < count; i++)
     {
         g_clear_handle_id(&state->retry_timers[i], g_source_remove);
+        g_clear_pointer(&state->initial_urls[i], g_free);
         WebKitWebView* view = g_steal_pointer(&state->views[i]);
         webkit_web_view_stop_loading(view);
         gtk_stack_remove(GTK_STACK(state->stack), GTK_WIDGET(view));
@@ -186,6 +220,7 @@ void playlist_apply(
         state->playlist.durations[i] = durations ? durations[i] : 0;
         WebKitWebView* view = create_web_view(i);
         state->views[i] = view;
+        state->initial_urls[i] = g_strdup(urls[i]);
         webkit_web_view_load_uri(view, urls[i]);
         gtk_stack_add_child(GTK_STACK(state->stack), GTK_WIDGET(view));
     }

@@ -113,8 +113,11 @@ static void enforce_webview_cursor_disabled(GObject* object, GParamSpec* propert
 
 static void playlist_view_load_changed(WebKitWebView* view, WebKitLoadEvent event, gpointer data)
 {
-    (void)view;
-    if (event == WEBKIT_LOAD_FINISHED)
+    if (event == WEBKIT_LOAD_COMMITTED)
+    {
+        playlist_view_committed(view, GPOINTER_TO_INT(data));
+    }
+    else if (event == WEBKIT_LOAD_FINISHED)
     {
         g_print("[UI] Playlist view loaded index=%d\n", GPOINTER_TO_INT(data));
     }

@@ -24,7 +24,7 @@ OOMPolicy=stop
 # Together with Weston's 15% cap, leave 15% for the OS and control agent.
 MemoryHigh=60%
 MemoryMax=70%
-TasksMax=384
+TasksMax=512
 
 # Compatibility: JavaScriptCore and graphics drivers require executable
 # mappings, and the WebKitGTK subprocess sandbox requires namespaces.

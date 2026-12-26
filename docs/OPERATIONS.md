@@ -630,6 +630,22 @@ sudo journalctl -b -u neodse-agent -u neodse-weston -u neodse-ui
 
 If a WebKit child process crashes, the renderer logs `Playlist web process terminated`
 and retries the affected page after about ten seconds while GTK stays running.
+If the first document never committed, the renderer requests the original playlist
+URL again. Otherwise it reloads the current document.
+
+For repeated crashes with `Resource temporarily unavailable`, check the display's
+task limit. The packaged UI service allows 512 tasks shared by GTK, WebKit and
+all playlist views. Software rendering can use many threads per view. On cgroup
+v2, compare these counters before and after a crash in the same service run.
+
+```bash
+systemctl show neodse-ui.service -p TasksCurrent -p TasksMax
+cg=$(systemctl show neodse-ui.service -p ControlGroup --value)
+cat "/sys/fs/cgroup$cg/pids.events" "/sys/fs/cgroup$cg/memory.events"
+```
+
+An increase in `max` in `pids.events` indicates that the task limit blocked new
+tasks. Check `oom_kill` in `memory.events` separately for out-of-memory kills.
 
 ### Display session checks
 

@@ -461,7 +461,7 @@ func TestRendererServicesHaveFiniteResourceLimits(t *testing.T) {
 	root := repositoryRoot(t)
 	for relative, markers := range map[string][]string{
 		"systemd/neodse-ui.service": {
-			"MemoryHigh=60%", "MemoryMax=70%", "TasksMax=384", "OOMPolicy=stop",
+			"MemoryHigh=60%", "MemoryMax=70%", "TasksMax=512", "OOMPolicy=stop",
 			"RuntimeDirectoryPreserve=yes",
 			"MemoryDenyWriteExecute= and RestrictNamespaces= must remain unset",
 			"and RestrictSUIDSGID= must remain unset",
