@@ -7,6 +7,7 @@ package agent
 
 import (
 	"bytes"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -14,6 +15,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -21,6 +23,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/RealisLux/NeoDSE/internal/keyderivation"
+	"github.com/RealisLux/NeoDSE/internal/protocol"
 	"github.com/coder/websocket"
 )
 
@@ -45,6 +49,8 @@ func TestProxyRelayForwardsOnlyToConfiguredProxy(t *testing.T) {
 	ctx := t.Context()
 	agent := &Agent{client: upstream.Client(), sessionID: "session"}
 	agent.config.Agent.ID = "display"
+	// A preconfigured local list alone must never change the WSS route.
+	agent.config.LocalEgress.AuthorizedNetworks = []netip.Prefix{netip.MustParsePrefix("0.0.0.0/0")}
 	agent.config.Transport.URL = "wss" + strings.TrimPrefix(upstream.URL, "https")
 	if err := agent.startProxyRelay(ctx); err != nil {
 		t.Fatal(err)
@@ -164,4 +170,37 @@ func TestConnectionSnapshot(t *testing.T) {
 	}
 	ln = listen()
 	update(false, true)
+}
+
+// TestLocalEgressSession requires a local opt-in and a live session for the
+// exact display, including when the UI outlives an agent reconnection.
+func TestLocalEgressSession(t *testing.T) {
+	var update protocol.Settings
+	if protocol.Decode([]byte(`{"snapshot":{"values":{"local_egress":{"enabled":true}}}}`), &update) == nil {
+		t.Fatal("managed settings accepted local routing policy")
+	}
+	a, _ := newSessionAgent(t)
+	id := a.config.Agent.ID
+	token := hex.EncodeToString(a.sessionKeys[keyderivation.ProxyClient])
+	if a.localEgressSession(id, token) != nil {
+		t.Fatal("local egress active by default")
+	}
+	a.clearSession()
+	a.ctx = t.Context()
+	a.config.LocalEgress.Enabled = true
+	if err := a.installSession("session-2", strings.Repeat("33", 32), strings.Repeat("44", 32)); err != nil {
+		t.Fatal(err)
+	}
+	fresh := hex.EncodeToString(a.sessionKeys[keyderivation.ProxyClient])
+	if a.localEgressSession(id, token) != nil || a.localEgressSession("other", fresh) != nil {
+		t.Fatal("accepted stale or foreign credentials")
+	}
+	session := a.localEgressSession(id, fresh)
+	if session == nil || session.Err() != nil {
+		t.Fatal("rejected current session")
+	}
+	a.clearSession()
+	if session.Err() == nil || a.localEgressSession(id, fresh) != nil {
+		t.Fatal("local egress survived disconnect")
+	}
 }

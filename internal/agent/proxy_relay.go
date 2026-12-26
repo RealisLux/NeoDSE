@@ -1,4 +1,4 @@
-// File purpose: Relays UI proxy connections through a volatile loopback endpoint to the configured peer.
+// File purpose: Routes UI proxy connections through the display's volatile loopback endpoint.
 // Copyright (c) 2026 RealisLux
 // SPDX-License-Identifier: MIT
 // Project: https://github.com/RealisLux/NeoDSE
@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/RealisLux/NeoDSE/internal/proxy"
 	"github.com/RealisLux/NeoDSE/internal/relay"
 	"github.com/coder/websocket"
 )
@@ -26,9 +27,8 @@ const (
 	proxyRelayFailureLogInterval = 30 * time.Second
 )
 
-// startProxyRelay creates the only TCP endpoint available to WebKit. The relay
-// forwards bytes to the configured explicit proxy; authorization and destination
-// policy remain enforced by the server-side proxy.
+// startProxyRelay selects one route at startup from trusted local configuration.
+// A failed controller connection can never switch the relay to local egress.
 func (a *Agent) startProxyRelay(ctx context.Context) error {
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
@@ -36,11 +36,21 @@ func (a *Agent) startProxyRelay(ctx context.Context) error {
 	}
 	a.proxyRelayURL = "http://" + listener.Addr().String()
 	a.proxyRelayStatus = make(chan struct{}, 1)
+	a.workers.Go(func() { a.publishProxyRelayStatus(ctx) })
+	if a.config.LocalEgress.Enabled {
+		a.infof("| Local egress enabled for browser content")
+		a.workers.Go(func() {
+			if err := proxy.ServeLocal(ctx, listener, a.config, a.client, proxyRelayConnections, a.localEgressSession); err != nil && ctx.Err() == nil {
+				a.infof("! Local egress stopped: %v", err)
+				a.setProxyRelayAvailability(false)
+			}
+		})
+		return nil
+	}
 	a.workers.Go(func() {
 		<-ctx.Done()
 		_ = listener.Close()
 	})
-	a.workers.Go(func() { a.publishProxyRelayStatus(ctx) })
 	a.workers.Go(func() { a.serveProxyRelay(ctx, listener, a.config.Transport.URL) })
 	return nil
 }
@@ -113,7 +123,7 @@ func (a *Agent) dialProxyRelay(ctx context.Context, upstreamAddress, sessionID s
 // probeProxyRelayRecovery runs only after a reported proxy failure. It lets
 // the renderer recover even if a hidden page sends no further requests.
 func (a *Agent) probeProxyRelayRecovery(ctx context.Context) {
-	if !a.proxyRelayFailed.Load() {
+	if a.config.LocalEgress.Enabled || !a.proxyRelayFailed.Load() {
 		return
 	}
 

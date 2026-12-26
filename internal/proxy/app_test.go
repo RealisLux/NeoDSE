@@ -882,3 +882,74 @@ func TestReadTrustAnchorRejectsFIFOWithoutWriter(t *testing.T) {
 		t.Fatal("trust anchor load blocked opening a FIFO")
 	}
 }
+
+// TestLocalEgressForwarding exercises both browser protocols against an isolated
+// origin. Only the dial is redirected to the loopback fixture.
+func TestLocalEgressForwarding(t *testing.T) {
+	session, disconnect := context.WithCancel(t.Context())
+	defer disconnect()
+	backend := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var grant wire.AuthorizeRequest
+		if r.Method != "POST" || r.URL.Path != "/v2/content/display/authorize" || r.Header.Get("X-NeoDSE-Proxy-Token") != "" ||
+			json.NewDecoder(r.Body).Decode(&grant) != nil || grant.AgentID != "display" || grant.Host != "site.test" {
+			t.Error("incorrect local authorization request")
+			http.Error(w, "invalid request", http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"authenticated":true,"allowed":true}`)
+	}))
+	defer backend.Close()
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Proxy-Authorization") != "" || r.Host != "site.test:80" {
+			t.Error("forwarded credentials or incorrect host")
+		}
+		_, _ = io.WriteString(w, "direct")
+	}))
+	defer origin.Close()
+	upstream, peer := net.Pipe()
+	defer peer.Close()
+	defer upstream.Close()
+	p := &Proxy{
+		localSession:      func(string, string) context.Context { return session },
+		localAuthorizeURL: backend.URL + "/v2/content/display/authorize", backendClient: backend.Client(),
+		proxyClient: testOriginClient(t, origin),
+		dialOverride: func(_ context.Context, _, address string) (net.Conn, error) {
+			if address != "site.test:443" {
+				t.Errorf("unexpected CONNECT address %q", address)
+			}
+			return upstream, nil
+		},
+	}
+	server := httptest.NewServer(http.HandlerFunc(p.handleProxy))
+	defer server.Close()
+	defer p.stopLeases()
+	credentials := "Basic " + base64.StdEncoding.EncodeToString([]byte("display:"+strings.Repeat("a", 64)))
+	request := httptest.NewRequest("GET", "http://site.test/page", nil)
+	request.Header.Set("Proxy-Authorization", credentials)
+	response := httptest.NewRecorder()
+	p.handleProxy(response, request)
+	if response.Code != http.StatusOK || response.Body.String() != "direct" {
+		t.Fatalf("direct HTTP response %d %q", response.Code, response.Body)
+	}
+
+	conn, err := net.DialTimeout("tcp", server.Listener.Addr().String(), time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+	if _, err := io.WriteString(conn, "CONNECT site.test:443 HTTP/1.1\r\nHost: site.test:443\r\nProxy-Authorization: "+credentials+"\r\n\r\n"); err != nil {
+		t.Fatal(err)
+	}
+	reader := bufio.NewReader(conn)
+	resp, err := http.ReadResponse(reader, &http.Request{Method: http.MethodConnect})
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("CONNECT rejected: %v %v", resp, err)
+	}
+	defer resp.Body.Close()
+	disconnect()
+	if _, err := reader.ReadByte(); !errors.Is(err, io.EOF) {
+		t.Fatalf("tunnel did not close with session: %v", err)
+	}
+}

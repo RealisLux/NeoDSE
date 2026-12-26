@@ -34,6 +34,8 @@ type Proxy struct {
 	proxyClient        *http.Client
 	requestID          atomic.Uint64
 	internalToken      string
+	localAuthorizeURL  string
+	localSession       func(agentID, token string) context.Context
 	authorizedNetworks []netip.Prefix
 	connections        chan struct{}
 	agentMu            sync.Mutex

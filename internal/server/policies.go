@@ -30,6 +30,23 @@ func (s *Server) proxyAuthorizeHandler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
+	s.authorizeOrigin(w, r, "")
+}
+
+// deviceAuthorizeHandler can only check the calling display's own grants.
+// It neither selects the display's route nor opens a content connection.
+func (s *Server) deviceAuthorizeHandler(w http.ResponseWriter, r *http.Request) {
+	key, ok := s.allowedDevice(r)
+	if !ok {
+		http.Error(w, "device unauthorized", http.StatusForbidden)
+		return
+	}
+	s.authorizeOrigin(w, r, key)
+}
+
+// authorizeOrigin checks the live session token and current playlist policy
+// for both the trusted proxy and an individually authenticated display.
+func (s *Server) authorizeOrigin(w http.ResponseWriter, r *http.Request, deviceCredential string) {
 	mediaType, _, mediaTypeErr := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if mediaTypeErr != nil || mediaType != "application/json" {
 		http.Error(w, "content type must be application/json", http.StatusUnsupportedMediaType)
@@ -52,8 +69,13 @@ func (s *Server) proxyAuthorizeHandler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid scheme", http.StatusBadRequest)
 		return
 	}
+	if deviceCredential != "" && req.AgentID != r.PathValue("id") {
+		http.Error(w, "device unauthorized", http.StatusForbidden)
+		return
+	}
 	session := s.authenticatedSession(r.Context(), req.AgentID)
-	if session == nil || len(session.keys[keyderivation.ProxyClient]) != keyderivation.KeyBytes ||
+	if session == nil || (deviceCredential != "" && session.credential != deviceCredential) ||
+		len(session.keys[keyderivation.ProxyClient]) != keyderivation.KeyBytes ||
 		!hmac.Equal([]byte(req.Token), []byte(hex.EncodeToString(session.keys[keyderivation.ProxyClient]))) {
 		writeJSON(w, http.StatusOK, wire.AuthorizeResponse{Authenticated: false})
 		return

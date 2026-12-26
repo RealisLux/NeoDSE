@@ -85,22 +85,29 @@ func (p *Proxy) authorize(ctx context.Context, requestID uint64, grant wire.Auth
 	return authorizationAllowed
 }
 
-// newAuthorizationRequest creates one bounded controller request with the internal credential.
+// newAuthorizationRequest keeps the proxy's internal credential on the private
+// backend route. Local egress uses the enrolled device's TLS identity instead.
 func (p *Proxy) newAuthorizationRequest(ctx context.Context, grant wire.AuthorizeRequest) (*http.Request, error) {
-	base := strings.TrimRight(p.config.Proxy.BackendURL, "/")
-	if base == "" || p.internalToken == "" {
-		return nil, errors.New("authorization backend is not configured")
+	endpoint := p.localAuthorizeURL
+	if endpoint == "" {
+		base := strings.TrimRight(p.config.Proxy.BackendURL, "/")
+		if base == "" || p.internalToken == "" {
+			return nil, errors.New("authorization backend is not configured")
+		}
+		endpoint = base + "/internal/v1/proxy/authorize"
 	}
 	body, err := json.Marshal(grant)
 	if err != nil {
 		return nil, err
 	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/internal/v1/proxy/authorize", bytes.NewReader(body))
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}
 	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("X-NeoDSE-Proxy-Token", p.internalToken)
+	if p.localAuthorizeURL == "" {
+		request.Header.Set("X-NeoDSE-Proxy-Token", p.internalToken)
+	}
 	return request, nil
 }
 

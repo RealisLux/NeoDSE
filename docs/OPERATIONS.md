@@ -617,6 +617,10 @@ warnings and omits URLs. Check the `outcome` field to narrow down the cause.
 | `network_denied` | Check whether the destination resolves to an eligible IPv4 address in [`proxy.authorized_networks`](CONFIGURATION.md#proxy). |
 | `upstream_failed` | Check connectivity from the proxy host to the destination service and port. |
 
+With [local egress](CONFIGURATION.md#local-egress-advanced), look for these
+outcomes in the agent journal. Check `local_egress.authorized_networks` in
+`agent.yaml` and test DNS and connectivity from the display.
+
 On the display, check the agent, compositor and renderer.
 
 ```bash

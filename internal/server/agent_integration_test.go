@@ -17,6 +17,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"os"
 	"os/exec"
@@ -34,6 +35,7 @@ import (
 	"github.com/RealisLux/NeoDSE/internal/cli"
 	"github.com/RealisLux/NeoDSE/internal/config"
 	"github.com/RealisLux/NeoDSE/internal/device"
+	"github.com/RealisLux/NeoDSE/internal/instruction"
 	"github.com/RealisLux/NeoDSE/internal/keyderivation"
 	"github.com/RealisLux/NeoDSE/internal/protocol"
 	"github.com/RealisLux/NeoDSE/internal/store"
@@ -704,4 +706,85 @@ func requestTestPairing(t *testing.T, client *http.Client, url string) protocol.
 		t.Fatal("pairing reply", err)
 	}
 	return reply
+}
+
+// TestLocalEgressPolicy exercises the actual agent and device listener without
+// a controller content proxy. The authorized origin is deliberately outside
+// the display's CIDR so no traffic can leave the test host.
+func TestLocalEgressPolicy(t *testing.T) {
+	const id = "local-display"
+	const page = "http://192.0.2.1/page"
+	controller := testServerWithAgents(t, Config{})
+	edge := testDeviceListener(t, controller)
+	cfg, deviceClient := enrollFixture(t, controller, edge, id, false)
+	ui := newAgentUIFixture(t)
+	cfg.Agent.UISocket = ui.path
+	cfg.LocalEgress = config.LocalEgressSettings{Enabled: true, AuthorizedNetworks: []netip.Prefix{netip.MustParsePrefix("198.51.100.0/24")}}
+	data, err := yaml.Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "agent.yaml")
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- agent.Run(ctx, []string{"--config", path}, "test") }()
+	defer func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	}()
+	var relay, token string
+	fleetWait(t, nil, 10*time.Second, func() bool {
+		ui.mu.Lock()
+		defer ui.mu.Unlock()
+		relay, token = ui.proxyURL, ui.proxyToken
+		return relay != "" && token != ""
+	})
+	endpoint, err := url.Parse(relay)
+	if err != nil || endpoint.Hostname() != "127.0.0.1" {
+		t.Fatalf("invalid loopback endpoint: %v", err)
+	}
+	check := func(password string, want int) {
+		t.Helper()
+		endpoint.User = url.UserPassword(id, password)
+		browser := &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(endpoint)}, Timeout: 5 * time.Second}
+		defer browser.CloseIdleConnections()
+		resp, err := browser.Get(page)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != want {
+			t.Fatalf("local egress returned %d, want %d", resp.StatusCode, want)
+		}
+	}
+	check(strings.Repeat("0", 64), http.StatusProxyAuthRequired)
+	check(token, http.StatusForbidden)
+	content := instruction.ContentState{Mode: instruction.ContentPlaylist, URLs: []string{page}}
+	if _, err := controller.store.UpdateDesiredStates(ctx, testTenant, "local", "test", []string{id}, store.DesiredChange{Content: &content}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	check(token, http.StatusBadGateway) // Origin approved, address denied locally.
+	if _, err := controller.store.RevokeProxyPolicy(ctx, testTenant, id); err != nil {
+		t.Fatal(err)
+	}
+	check(token, http.StatusForbidden)
+
+	// Neither a foreign TLS key nor a mismatched identity can use this route.
+	_, other := unpairedFixture(t, edge, "other")
+	for client, claim := range map[*http.Client]string{other: id, deviceClient: "other"} {
+		body := `{"agent_id":"` + claim + `","token":"` + token + `","host":"192.0.2.1","port":"80","scheme":"http"}`
+		resp, err := client.Post(edge.URL+"/v2/content/"+id+"/authorize", "application/json", strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("foreign identity returned HTTP %d", resp.StatusCode)
+		}
+	}
 }

@@ -7,7 +7,7 @@ matches the current source version; update all components together when configur
 changes. YAML loaders reject unknown fields, multiple documents, symlinks, non-regular
 files, unexpected ownership and excessive permissions.
 
-[Agent](#agent) · [Display settings](#controller-managed-settings) ·
+[Agent](#agent) · [Local egress](#local-egress-advanced) · [Display settings](#controller-managed-settings) ·
 [Dashboard authentication](#dashboard-authentication) · [Server and transport](#server-and-transport) · [LAN API access](#lan-api-access) ·
 [Proxy](#proxy) · [Content compatibility](#content-compatibility) ·
 [Logging](#logging-and-applying-changes)
@@ -74,6 +74,43 @@ can set `agent.ui_socket` to match the renderer's `NEODSE_UI_SOCKET`.
 [Enroll the display](DEPLOYMENT.md#provision-displays) in its tenant.
 Configure logging, hardware and sound in the dashboard. The agent rejects
 these settings in `agent.yaml`.
+
+### Local egress (advanced)
+
+By default, browser content goes through the controller's proxy. If the proxy
+is unavailable, the display retries through that proxy. It never switches to a
+direct connection automatically.
+
+Use local egress when a page or its resources are reachable only from the
+display network. This changes the route for **all browser content on that
+display**. Only a local administrator can enable it. Add this top-level
+section alongside `transport` in `/etc/neodse/agent.yaml`, replacing the example
+networks with the smallest ranges needed by the page and its resources.
+
+```yaml
+local_egress:
+  enabled: true
+  authorized_networks:
+    - 10.20.30.40/32
+    - 192.168.50.0/24
+```
+
+Restart with `sudo systemctl restart neodse-agent`. Check the agent journal for
+`Local egress enabled for browser content`. To restore the controller proxy,
+remove the section or set `enabled: false` and restart the agent again.
+
+- The agent resolves DNS and opens HTTP connections and HTTPS tunnels from
+  the display. WebKit remains confined to the loopback relay. Allow the agent
+  to reach DNS and the required destinations in the [site firewall](FIREWALL.md).
+- The local list replaces `proxy.authorized_networks` for this display.
+  Enabling requires at least one IPv4 CIDR with no host bits set. Use `/32`
+  for a single address. The same [forbidden addresses](#proxy) apply.
+- The controller still authorizes playlist and `proxy_allow` origins. Use a
+  matching controller build. A missing session, denied origin or unavailable
+  authorization service blocks the request. Local egress provides no offline
+  access and has no fallback to the controller proxy.
+- The dashboard, API and cached settings cannot change this option. Enrollment,
+  control, sound downloads and live viewing keep their existing routes.
 
 ### Controller-managed settings
 

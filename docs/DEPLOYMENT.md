@@ -160,6 +160,10 @@ The IPv4 management API defaults to `127.0.0.1:9000`. Leave the proxy on loopbac
 
 ## Authorize content networks
 
+These steps cover the default route through the controller. For a display
+that must fetch pages directly, configure [local egress](CONFIGURATION.md#local-egress-advanced)
+on that display after enrollment. Both routes require playlist origin grants.
+
 The proxy initially denies every destination. On the controller, run
 `sudoedit /etc/neodse/proxy.yaml`. Under the existing `proxy:` key, **replace**
 `authorized_networks: []` with the following lines. Use your content server’s

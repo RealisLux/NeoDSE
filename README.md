@@ -65,9 +65,10 @@ The [API reference](docs/README.md#api-reference) includes the route map and Ope
 - **Access control.** Sign in with a local password or [OpenLDAP and Active Directory group memberships](docs/CONFIGURATION.md#dashboard-authentication).
   Enable [TOTP verification](docs/CONFIGURATION.md#two-step-verification-totp) for either method. Use scoped API tokens for automation. Grant
   [tenant roles](docs/OPERATIONS.md#accounts-and-roles) separately for live preview,
-  diagnostics, content and control. The browser uses the agent's loopback relay and an authenticated proxy
+  diagnostics, content and control. By default, the browser uses the agent's loopback relay and an authenticated proxy
   that checks per-display permissions and permitted content networks.
-  [HTTPS tunnel limits](SECURITY.md#residual-risks) apply.
+  [Local egress](docs/CONFIGURATION.md#local-egress-advanced) lets an administrator
+  route content through the display's network. [HTTPS tunnel limits](SECURITY.md#residual-risks) apply.
 
 ## Limitations
 

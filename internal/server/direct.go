@@ -81,6 +81,7 @@ func (s *Server) agentHandler() http.Handler {
 	mux.HandleFunc("GET /v2/enroll", s.enrollDevice)
 	mux.HandleFunc("GET /v2/control/{id}", s.controlDevice)
 	mux.HandleFunc("GET /v2/content/{id}", s.contentStream)
+	mux.HandleFunc("POST /v2/content/{id}/authorize", s.deviceAuthorizeHandler)
 	return mux
 }
 

@@ -6,6 +6,8 @@
 package agent
 
 import (
+	"context"
+	"crypto/hmac"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -13,6 +15,18 @@ import (
 
 	"github.com/RealisLux/NeoDSE/internal/keyderivation"
 )
+
+// localEgressSession rejects stale or foreign credentials before any network lookup.
+func (a *Agent) localEgressSession(agentID, token string) context.Context {
+	a.sessionMu.Lock()
+	defer a.sessionMu.Unlock()
+	key := a.sessionKeys[keyderivation.ProxyClient]
+	if a.sessionID == "" || agentID != a.config.Agent.ID || len(key) != keyderivation.KeyBytes ||
+		!hmac.Equal([]byte(token), []byte(hex.EncodeToString(key))) {
+		return nil
+	}
+	return a.egressSession
+}
 
 // sendProxyAuthToUI replaces volatile WebKit proxy authentication data.
 func (a *Agent) sendProxyAuthToUI() error {

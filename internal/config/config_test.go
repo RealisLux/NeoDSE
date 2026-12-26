@@ -575,3 +575,36 @@ func TestListenerFamilies(t *testing.T) {
 		t.Error("management must remain IPv4-only")
 	}
 }
+
+// TestLocalEgressConfiguration requires an explicit, usable display-side policy.
+func TestLocalEgressConfiguration(t *testing.T) {
+	const base = "transport:\n  url: wss://controller.test:8443\n"
+	for _, extra := range []string{"", "local_egress: {enabled: false}", "local_egress: {authorized_networks: [10.0.0.0/8]}"} {
+		cfg, err := LoadAgent(writeConfig(t, base+extra))
+		if err != nil || cfg.LocalEgress.Enabled {
+			t.Fatalf("unexpected local egress for %q: %v", extra, err)
+		}
+	}
+	for _, extra := range []string{
+		"enabled: true", "enabled: true, authorized_networks: []",
+		"enabled: invalid", "authorized_networks: [10.0.0.1/24]",
+		"authorized_networks: [::/0]", "authorized_networks: [oops]", "fallback: true",
+	} {
+		if _, err := LoadAgent(writeConfig(t, base+"local_egress: {"+extra+"}")); err == nil {
+			t.Errorf("accepted %q", extra)
+		}
+	}
+	cfg, err := LoadAgent(writeConfig(t, base+"local_egress: {enabled: true, authorized_networks: [10.0.0.0/24]}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Local trust renewal rewrites the bootstrap file using YAML.
+	data, err := yaml.Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved, err := LoadAgent(writeConfig(t, string(data)))
+	if err != nil || !saved.LocalEgress.Enabled || len(saved.LocalEgress.AuthorizedNetworks) != 1 || saved.LocalEgress.AuthorizedNetworks[0].String() != "10.0.0.0/24" {
+		t.Fatalf("local policy lost on rewrite: %v", err)
+	}
+}

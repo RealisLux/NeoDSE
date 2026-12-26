@@ -43,11 +43,18 @@ var (
 
 // Agent is the complete display-agent configuration.
 type Agent struct {
-	Agent     AgentSettings `yaml:"agent"`
-	Transport Endpoint      `yaml:"transport"`
+	Agent       AgentSettings       `yaml:"agent"`
+	Transport   Endpoint            `yaml:"transport"`
+	LocalEgress LocalEgressSettings `yaml:"local_egress,omitempty"`
 
 	Serial SerialSettings `yaml:"-"`
 	CEC    CECSettings    `yaml:"-"`
+}
+
+// LocalEgressSettings belongs only to the display's trusted bootstrap file.
+type LocalEgressSettings struct {
+	Enabled            bool           `yaml:"enabled"`
+	AuthorizedNetworks []netip.Prefix `yaml:"authorized_networks"`
 }
 
 // AgentSettings identifies an agent and its local security-sensitive endpoints.
@@ -218,6 +225,14 @@ func ValidateAgent(cfg Agent) (Agent, error) {
 
 	if _, err := WSSOrigin(cfg.Transport.URL); err != nil {
 		return cfg, err
+	}
+	if cfg.LocalEgress.Enabled && len(cfg.LocalEgress.AuthorizedNetworks) == 0 {
+		return cfg, errors.New("local_egress.enabled requires local_egress.authorized_networks")
+	}
+	for _, prefix := range cfg.LocalEgress.AuthorizedNetworks {
+		if !prefix.Addr().Is4() || prefix != prefix.Masked() {
+			return cfg, errors.New("local_egress.authorized_networks requires IPv4 CIDRs with no host bits set")
+		}
 	}
 	if !isAbsoluteLinuxPath(cfg.Agent.TLSCert) || !isAbsoluteLinuxPath(cfg.Agent.TLSKey) || cfg.Agent.TLSCert == cfg.Agent.TLSKey {
 		return cfg, errors.New("agent.tls_cert and agent.tls_key require distinct absolute paths")

@@ -181,19 +181,49 @@ func (p *Proxy) serve(ctx context.Context, version string) error {
 	if err != nil {
 		return fmt.Errorf("proxy connection limits: %w", err)
 	}
-	server := &http.Server{
-		Addr: p.config.Proxy.Listen, Handler: http.HandlerFunc(p.handleProxy), ReadHeaderTimeout: 10 * time.Second,
-		ReadTimeout: 30 * time.Second, WriteTimeout: 5 * time.Minute, IdleTimeout: 120 * time.Second,
-		MaxHeaderBytes: 32 << 10, ErrorLog: log.Default(),
-	}
 	listenerConfig := net.ListenConfig{}
 	listener, err := listenerConfig.Listen(ctx, "tcp4", p.config.Proxy.Listen)
 	if err != nil {
 		return fmt.Errorf("proxy listen: %w", err)
 	}
 	defer listener.Close()
+	return p.serveListener(ctx, admission.Wrap(listener))
+}
+
+// ServeLocal uses the enrolled device transport only for policy lookups. Content
+// gets a separate client with no device credentials or environment proxy.
+func ServeLocal(ctx context.Context, listener net.Listener, cfg config.Agent, client *http.Client, limit int, session func(string, string) context.Context) error {
+	defer listener.Close()
+	if !cfg.LocalEgress.Enabled || session == nil || len(cfg.LocalEgress.AuthorizedNetworks) == 0 {
+		return errors.New("local egress is not configured")
+	}
+	origin, err := config.WSSOrigin(cfg.Transport.URL)
+	if err != nil {
+		return err
+	}
+	admission, err := netlimit.New(limit, limit)
+	if err != nil {
+		return err
+	}
+	p := &Proxy{
+		localSession:       session,
+		localAuthorizeURL:  "https://" + origin.Host + "/v2/content/" + cfg.Agent.ID + "/authorize",
+		backendClient:      &http.Client{Transport: client.Transport, Timeout: 5 * time.Second, CheckRedirect: returnRedirectResponse},
+		authorizedNetworks: cfg.LocalEgress.AuthorizedNetworks,
+		connections:        make(chan struct{}, limit), agentLimit: limit,
+	}
+	p.proxyClient = newForwardingClient(p)
+	return p.serveListener(ctx, admission.Wrap(listener))
+}
+
+func (p *Proxy) serveListener(ctx context.Context, listener net.Listener) error {
+	server := &http.Server{
+		Handler: http.HandlerFunc(p.handleProxy), ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout: 30 * time.Second, WriteTimeout: 5 * time.Minute, IdleTimeout: 120 * time.Second,
+		MaxHeaderBytes: 32 << 10, ErrorLog: log.Default(),
+	}
 	serveErrors := make(chan error, 1)
-	go func() { serveErrors <- server.Serve(admission.Wrap(listener)) }()
+	go func() { serveErrors <- server.Serve(listener) }()
 	var runErr error
 	select {
 	case <-ctx.Done():

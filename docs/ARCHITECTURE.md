@@ -68,7 +68,9 @@ flowchart LR
   Agent -->|Unix IPC requests| UI
   UI -->|Wayland connection| Weston
   UI -->|HTTP proxy connection| Relay
-  Relay -->|Authenticated content WebSocket| Server
+  Relay -->|Default content WebSocket| Server
+  Relay -.->|Local egress authorization over HTTPS| Server
+  Relay -.->|Local egress HTTP or CONNECT| Content
   Server -->|Loopback HTTP proxy stream| Proxy
   Proxy -->|HTTPS authorization requests| Server
   Proxy -->|HTTP requests or HTTPS CONNECT| Content
@@ -79,20 +81,25 @@ flowchart LR
   Server -.->|Framed JPEG response stream| Operator
 ```
 
-The agent opens one control WebSocket directly to the controller. Commands travel toward displays. Status, receipts and live images return on the same connection. The controller's agent listener exposes four routes under `/v2`. Management endpoints use their own HTTP mux and listener.
+The agent opens one control WebSocket directly to the controller. Commands travel toward displays. Status, receipts and live images return on the same connection. The controller's agent listener exposes device routes under `/v2`. Management endpoints use their own HTTP mux and listener.
 
 Each listener has its own server certificate, private key, routes and TCP connection limits. The management API accepts a dashboard session with a CSRF header or an API bearer token. The agent listener requests a client certificate during the TLS handshake and uses the public key to identify pending displays and authorize enrolled devices.
 
 Both listeners run in `neodse-server`. Enrollment, revocation and command delivery use the same controller state, and the control session derives key material from the agent's TLS connection. A separate TLS-terminating gateway would need an authenticated interface for device identity, session ownership and revocation. A TCP load balancer can pass TLS through to the controller.
 
-A separate service becomes worthwhile if an agent-facing DMZ must have no access to the API private key, or if connection handling needs independent scaling or restarts. In the current process, both keys are accessible to the same service account. Planned local breakout changes where a display opens content connections. Enrollment and control can continue over the existing WSS listener.
+A separate service becomes worthwhile if an agent-facing DMZ must have no access to the API private key, or if connection handling needs independent scaling or restarts. In the current process, both keys are accessible to the same service account.
 
 The agent sends content and UI commands through the renderer's Unix socket.
-WebKit reaches web content through the agent's loopback relay and the controller's
+By default, WebKit reaches web content through the agent's loopback relay and the controller's
 proxy. The proxy asks the controller for authorization before opening an upstream
 connection, through `/internal/v1/proxy/authorize` on the API listener, which
 requires the token derived from `proxy.internal_psk`. Responses follow the same
 path, including secure WebSocket traffic inside HTTPS CONNECT tunnels.
+
+With [local egress](CONFIGURATION.md#local-egress-advanced), the agent runs
+the same HTTP and CONNECT handlers on its loopback relay. Only origin checks
+travel to the controller. The agent resolves and dials permitted IPv4 addresses
+using its local network list. The forwarding client has no device credentials.
 
 For live viewing, the operator opens an HTTPS stream. The agent reads Weston's
 loopback VNC output, encodes it as JPEG frames and sends them directly to the controller. It sends VNC protocol requests, but no keyboard or mouse
@@ -291,6 +298,7 @@ credentials, pairing codes, content, commands and transient alerts.
 | `/v2/sounds/{id}/{soundId}` | HTTPS download using the enrolled key and current session header. Only currently assigned clips in the authenticated tenant are available. |
 | `/v2/control/{id}` | Exchange JSON in WebSocket text messages. Match the TLS peer's public key against the enrolled identity before claiming a display slot. Hello and welcome establish a fresh session ID. |
 | `/v2/content/{id}` | Present the enrolled key and current control session ID. Each binary WebSocket bridges one browser connection to the configured loopback proxy. |
+| `POST /v2/content/{id}/authorize` | HTTPS origin check for local egress. The enrolled TLS identity, display ID and current session proxy token must match. The response reports authentication and permission for one origin. |
 
 TLS 1.3 exporter material from the control connection seeds the existing purpose-specific HKDF keys. The control protocol checks timestamps, session IDs, ordered sequences and command expiry. Its proxy credential exists only in memory. The controller checks durable identity before accepting authenticated operations. Removing or replacing a key ends its authority. Content streams close with their owning control session.
 
@@ -374,9 +382,9 @@ checks policy, resolves IPv4, rejects forbidden addresses and connects to the
 validated IP. Redirects need a new check. Authorization leases last at most
 60 seconds and renew after successful policy checks every 30 seconds. HTTPS
 CONNECT also carries secure WebSocket content; see
-[content compatibility](CONFIGURATION.md#content-compatibility). Concurrent
-requests and tunnels are limited per display and for the fleet; see
-[proxy](CONFIGURATION.md#proxy).
+[content compatibility](CONFIGURATION.md#content-compatibility). The [controller proxy](CONFIGURATION.md#proxy)
+limits requests and tunnels per display and across the fleet. Local egress
+keeps the display's 64-socket limit and bypasses controller stream quotas.
 
 Revoking a display's proxy policy leaves its saved playlist intact. Synchronizing
 playback, reloading pages or reconnecting does not restore access; explicitly

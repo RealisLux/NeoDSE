@@ -105,6 +105,18 @@ func (p *Proxy) handleProxy(w http.ResponseWriter, r *http.Request) {
 		writeProxyAuthenticationRequired(w)
 		return
 	}
+	if p.localSession != nil {
+		session := p.localSession(request.agentID, request.token)
+		if session == nil || session.Err() != nil {
+			request.outcome = "authentication_required"
+			writeProxyAuthenticationRequired(w)
+			return
+		}
+		// End HTTP transfers and hijacked CONNECT tunnels on disconnect,
+		// even if the controller has just renewed their authorization.
+		stop := context.AfterFunc(session, cancel)
+		defer stop()
+	}
 	target, err := parseProxyTarget(r)
 	if err != nil {
 		request.outcome = "invalid_target"

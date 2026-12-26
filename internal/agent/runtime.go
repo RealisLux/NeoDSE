@@ -80,6 +80,8 @@ type Agent struct {
 	sessionMu              sync.Mutex
 	sessionID              string
 	sessionKeys            map[keyderivation.Purpose][]byte
+	egressSession          context.Context
+	stopEgress             context.CancelFunc
 	lastInboundSequence    uint64
 	nextOutboundSequence   uint64
 	transportConnected     atomic.Bool
@@ -116,6 +118,9 @@ func (a *Agent) installSession(sessionID, clientNonce, serverNonce string) error
 	a.sessionMu.Lock()
 	a.sessionID = sessionID
 	a.sessionKeys = keys
+	if a.config.LocalEgress.Enabled {
+		a.egressSession, a.stopEgress = context.WithCancel(a.ctx)
+	}
 	a.lastInboundSequence = 0
 	a.nextOutboundSequence = 0
 	a.sessionMu.Unlock()
@@ -124,6 +129,12 @@ func (a *Agent) installSession(sessionID, clientNonce, serverNonce string) error
 
 // clearSession erases session identifiers, keys, and sequence counters after disconnect.
 func (a *Agent) clearSession() {
+	a.sessionMu.Lock()
+	if a.stopEgress != nil {
+		a.stopEgress()
+		a.egressSession, a.stopEgress = nil, nil
+	}
+	a.sessionMu.Unlock()
 	a.stopDiagnostics("")
 	a.closeDisplayStreams()
 	// Finish capture before a reconnect can install a new sending authority.

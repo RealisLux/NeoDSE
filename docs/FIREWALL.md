@@ -16,6 +16,11 @@ Displays need outbound TCP to the controller agent listener plus deployment infr
 
 Permit the controller proxy to reach approved content networks and DNS. Restrict display browser egress to the agent loopback relay. Site routing and firewall policy control unrelated host traffic.
 
+For displays with [local egress](CONFIGURATION.md#local-egress-advanced),
+also permit `neodse-agent` to reach the site's DNS resolver and approved IPv4
+content addresses and ports. Keep `neodse-ui` restricted to loopback in both
+modes. Authorization uses the existing controller agent listener.
+
 ## LAN API access
 
 Operators can optionally use the API and dashboard over a management
