@@ -11,7 +11,6 @@ import (
 	"context"
 	"crypto/rand"
 	"database/sql"
-	_ "embed"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -43,14 +42,19 @@ var (
 // KeySize is the length of the AES-256-XTS key that encrypts every database page.
 const KeySize = 64
 
-// Only databases created with this exact controller schema can be opened.
+// Stable identity of the refactored format. Schema changes use schema_migrations.
 const (
 	databaseApplicationID = 0x4e445345 // NDSE
-	databaseSchemaVersion = 2
+	databaseFormatVersion = 2
 )
 
-//go:embed schema.sql
-var schemaSQL string
+type openMode uint8
+
+const (
+	requireCurrent openMode = iota
+	upgrade
+	createNew
+)
 
 // Store is the concrete owner of one SQLite connection pool.
 type Store struct {
@@ -59,28 +63,36 @@ type Store struct {
 	statements preparedStatements
 }
 
-// Open decrypts and verifies an existing authoritative database.
+// Open decrypts an existing database and applies pending migrations.
 func Open(ctx context.Context, path string, key []byte) (*Store, error) {
-	return open(ctx, path, databaseVFS, key, false)
+	return open(ctx, path, databaseVFS, key, upgrade)
 }
 
 // Create initializes a new encrypted database and refuses to replace any file.
 func Create(ctx context.Context, path string, key []byte) (*Store, error) {
-	return open(ctx, path, databaseVFS, key, true)
+	return open(ctx, path, databaseVFS, key, createNew)
 }
 
-// OpenPlaintext opens an existing plaintext database.
+// OpenPlaintext opens a plaintext database and applies pending migrations.
 func OpenPlaintext(ctx context.Context, path string) (*Store, error) {
-	return open(ctx, path, plaintextVFS, nil, false)
+	return open(ctx, path, plaintextVFS, nil, upgrade)
 }
 
 // CreatePlaintext initializes a new plaintext database at an unused path.
 func CreatePlaintext(ctx context.Context, path string) (*Store, error) {
-	return open(ctx, path, plaintextVFS, nil, true)
+	return open(ctx, path, plaintextVFS, nil, createNew)
 }
 
-// open initializes only newly reserved files and prepares statements for the store.
-func open(ctx context.Context, path, filesystem string, key []byte, create bool) (store *Store, err error) {
+// OpenForMaintenance never upgrades a database under a running controller.
+func OpenForMaintenance(ctx context.Context, path string, key []byte, plaintext bool) (*Store, error) {
+	if plaintext {
+		return open(ctx, path, plaintextVFS, nil, requireCurrent)
+	}
+	return open(ctx, path, databaseVFS, key, requireCurrent)
+}
+
+// open prepares statements only after checking or upgrading the schema.
+func open(ctx context.Context, path, filesystem string, key []byte, mode openMode) (store *Store, err error) {
 	if filesystem == databaseVFS && len(key) != KeySize {
 		return nil, fmt.Errorf("database key must be %d bytes", KeySize)
 	}
@@ -88,7 +100,7 @@ func open(ctx context.Context, path, filesystem string, key []byte, create bool)
 	if err != nil {
 		return nil, err
 	}
-	if create {
+	if mode == createNew {
 		if err = createEmptyFile(absolute); err != nil {
 			return nil, fmt.Errorf("create database: %w", err)
 		}
@@ -102,7 +114,7 @@ func open(ctx context.Context, path, filesystem string, key []byte, create bool)
 			return nil, fmt.Errorf("synchronize new database directory: %w", err)
 		}
 	}
-	db, err := openDatabase(ctx, absolute, filesystem, key, create)
+	db, err := openDatabase(ctx, absolute, filesystem, key, mode)
 	if err != nil {
 		return nil, err
 	}
@@ -159,7 +171,7 @@ func removeDatabaseFiles(path string) {
 
 // openDatabase sets up each connection before schema creation or application queries.
 // Encrypted connections receive their key before reading pages, outside the URI.
-func openDatabase(ctx context.Context, absolute, filesystem string, key []byte, create bool) (*sql.DB, error) {
+func openDatabase(ctx context.Context, absolute, filesystem string, key []byte, mode openMode) (*sql.DB, error) {
 	params := url.Values{"vfs": {filesystem}, "mode": {"rw"}, "_txlock": {"immediate"}}
 	uri := url.URL{Scheme: "file", Path: absolute, RawQuery: params.Encode()}
 	var keyPragma string
@@ -172,16 +184,16 @@ func openDatabase(ctx context.Context, absolute, filesystem string, key []byte, 
 				return err
 			}
 		}
-		if !create {
+		if mode != createNew {
 			if err := verifyDatabaseHeader(connection); err != nil {
 				return err
 			}
 		}
 		err := connection.Exec(`PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON; PRAGMA trusted_schema=OFF; PRAGMA synchronous=FULL; PRAGMA temp_store=MEMORY`)
-		if err != nil || create {
+		if err != nil || mode == createNew {
 			return err
 		}
-		return verifySchema(connection)
+		return verifyDatabaseFormat(connection)
 	})
 	if err != nil {
 		return nil, err
@@ -189,11 +201,14 @@ func openDatabase(ctx context.Context, absolute, filesystem string, key []byte, 
 	db.SetMaxOpenConns(1)
 	// Put the immutable format markers in the main file before enabling WAL.
 	// Even the first reopen after a crash can then identify it without recovery.
-	if create {
-		err = createSchema(ctx, db)
-	}
+	err = migrate(ctx, db, mode, migrationFiles)
 	if err == nil {
 		_, err = db.ExecContext(ctx, "PRAGMA journal_mode=WAL")
+	}
+	// A root maintenance command can create sidecars while checking a
+	// supported database, even when the service must upgrade it first.
+	if err == nil || errors.Is(err, errUpgradeRequired) {
+		shareOwnership(absolute)
 	}
 	if err != nil {
 		_ = db.Close()
@@ -205,13 +220,12 @@ func openDatabase(ctx context.Context, absolute, filesystem string, key []byte, 
 		}
 		return nil, err
 	}
-	shareOwnership(absolute)
 	return db, nil
 }
 
-// verifySchema checks SQLite's committed view, including uncheckpointed WAL
+// verifyDatabaseFormat checks SQLite's committed view, including uncheckpointed WAL
 // pages. A rejected open must not checkpoint those pages into the main file.
-func verifySchema(connection *sqlite3.Conn) error {
+func verifyDatabaseFormat(connection *sqlite3.Conn) error {
 	if _, err := connection.Config(sqlite3.DBCONFIG_NO_CKPT_ON_CLOSE, true); err != nil {
 		return err
 	}
@@ -220,7 +234,7 @@ func verifySchema(connection *sqlite3.Conn) error {
 		return err
 	}
 	defer stmt.Close()
-	if !stmt.Step() || stmt.ColumnInt(0) != databaseApplicationID || stmt.ColumnInt(1) != databaseSchemaVersion {
+	if !stmt.Step() || stmt.ColumnInt(0) != databaseApplicationID || stmt.ColumnInt(1) != databaseFormatVersion {
 		if err := stmt.Err(); err != nil {
 			return err
 		}
@@ -263,19 +277,6 @@ func (store *Store) Ping(ctx context.Context) error {
 		return fmt.Errorf("%w: database is not open", ErrUnavailable)
 	}
 	return mapSQLError(store.db.PingContext(ctx))
-}
-
-// createSchema installs the schema and its format markers atomically.
-func createSchema(ctx context.Context, db *sql.DB) error {
-	tx, err := db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if _, err = tx.ExecContext(ctx, schemaSQL); err != nil {
-		return fmt.Errorf("create controller schema: %w", err)
-	}
-	return tx.Commit()
 }
 
 // storeTimestamp produces bytewise chronological order across all four-digit UTC years.

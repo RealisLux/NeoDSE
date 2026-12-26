@@ -34,7 +34,7 @@ func scheduledWarningCommand(minutes int) instruction.Command {
 }
 
 // openDatabase opens the sole durable authority configured for the controller.
-func (s *Server) openDatabase(key []byte) error {
+func (s *Server) openDatabase(ctx context.Context, key []byte, maintenance bool) error {
 	settings := s.config.Server
 	var database *store.Store
 	var err error
@@ -44,9 +44,13 @@ func (s *Server) openDatabase(key []byte) error {
 		} else if !errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("inspect database keyslot: %w", err)
 		}
-		database, err = store.OpenPlaintext(context.Background(), settings.Database)
+	}
+	if maintenance {
+		database, err = store.OpenForMaintenance(ctx, settings.Database, key, settings.PlaintextDatabase)
+	} else if settings.PlaintextDatabase {
+		database, err = store.OpenPlaintext(ctx, settings.Database)
 	} else {
-		database, err = store.Open(context.Background(), settings.Database, key)
+		database, err = store.Open(ctx, settings.Database, key)
 	}
 	if err != nil {
 		return err

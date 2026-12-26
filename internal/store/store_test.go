@@ -149,11 +149,11 @@ func TestOpenRefusesUnrecognizedDatabase(t *testing.T) {
 		id, version int
 	}{
 		{"unmarked", 0, 0},
-		{"unrelated", 1234, databaseSchemaVersion},
+		{"unrelated", 1234, databaseFormatVersion},
 		{"previous", 0x4e445347, 0},
 		{"unversioned", databaseApplicationID, 0},
-		{"prior-version", databaseApplicationID, databaseSchemaVersion - 1},
-		{"unknown-version", databaseApplicationID, databaseSchemaVersion + 1},
+		{"prior-version", databaseApplicationID, databaseFormatVersion - 1},
+		{"unknown-version", databaseApplicationID, databaseFormatVersion + 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "unrelated.db")
@@ -193,6 +193,7 @@ func TestOpenWithPendingWAL(t *testing.T) {
 		{"current", ""},
 		{"foreign-header", "PRAGMA application_id=1234; PRAGMA wal_checkpoint(TRUNCATE)"},
 		{"foreign-wal", "PRAGMA user_version=0"},
+		{"newer-wal", "INSERT INTO schema_migrations SELECT max(version)+1,'future' FROM schema_migrations"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			source := filepath.Join(t.TempDir(), "source.db")
@@ -230,14 +231,18 @@ func TestOpenWithPendingWAL(t *testing.T) {
 				}
 				return
 			}
-			if !errors.Is(err, errUnsupportedFormat) {
+			rejected := errors.Is(err, errUnsupportedFormat)
+			if tc.name == "newer-wal" {
+				rejected = err != nil && strings.Contains(err.Error(), "newer than this binary")
+			}
+			if !rejected {
 				_ = opened.Close()
 				t.Fatalf("unexpected open result: %v", err)
 			}
 			// SQLite rebuilds the disposable SHM index to read an existing WAL.
 			// A foreign main header must be rejected before even this step.
 			for _, suffix := range []string{"", "-wal", "-shm"} {
-				if suffix == "-shm" && tc.name == "foreign-wal" {
+				if suffix == "-shm" && tc.name != "foreign-header" {
 					continue
 				}
 				if fileDigest(t, path+suffix) != fileDigest(t, source+suffix) {

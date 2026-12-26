@@ -89,14 +89,14 @@ func unsealDatabaseKey(ctx context.Context, databasePath string, input *os.File,
 // the administrator enters its passphrase.
 func (s *Server) openMaintenanceDatabase(ctx context.Context, input *os.File, output io.Writer) error {
 	if s.config.Server.PlaintextDatabase {
-		return s.openDatabase(nil)
+		return s.openDatabase(ctx, nil, true)
 	}
 	key, err := unsealDatabaseKey(ctx, s.config.Server.Database, input, output)
 	if err != nil {
 		return err
 	}
 	defer clear(key)
-	return s.openDatabase(key)
+	return s.openDatabase(ctx, key, true)
 }
 
 // openStartupDatabase recovers the store before serving. Encrypted controllers
@@ -104,7 +104,7 @@ func (s *Server) openMaintenanceDatabase(ctx context.Context, input *os.File, ou
 // It returns the context error when the service stops while still locked.
 func (s *Server) openStartupDatabase(ctx context.Context, socketPath string, allowedUID uint32) error {
 	if s.config.Server.PlaintextDatabase {
-		return s.openUnlockedDatabase(nil)
+		return s.openUnlockedDatabase(ctx, nil)
 	}
 	if _, err := readKeyslot(s.config.Server.Database); err != nil {
 		return err
@@ -128,7 +128,7 @@ func (s *Server) openStartupDatabase(ctx context.Context, socketPath string, all
 			}
 			return fmt.Errorf("unlock socket: %w", err)
 		}
-		unlocked, err := s.handleUnlock(connection, allowedUID)
+		unlocked, err := s.handleUnlock(ctx, connection, allowedUID)
 		if err != nil || unlocked {
 			return err
 		}
@@ -162,7 +162,7 @@ func listenUnlockSocket(path string) (*net.UnixListener, error) {
 // handleUnlock serves one request. A wrong passphrase leaves the controller
 // locked; once the key is correct, any failure to start is returned so the
 // service exits and systemd starts it again in the locked state.
-func (s *Server) handleUnlock(connection net.Conn, allowedUID uint32) (bool, error) {
+func (s *Server) handleUnlock(ctx context.Context, connection net.Conn, allowedUID uint32) (bool, error) {
 	defer connection.Close()
 	if !peercred.Matches(connection, allowedUID) {
 		log.Printf("! Database unlock rejected: the caller is not root")
@@ -192,7 +192,7 @@ func (s *Server) handleUnlock(connection net.Conn, allowedUID uint32) (bool, err
 		return false, err
 	}
 	defer clear(key)
-	if err := s.openUnlockedDatabase(key); err != nil {
+	if err := s.openUnlockedDatabase(ctx, key); err != nil {
 		writeUnlockResponse(connection, "error controller startup failed: "+err.Error())
 		return false, err
 	}
@@ -202,8 +202,8 @@ func (s *Server) handleUnlock(connection net.Conn, allowedUID uint32) (bool, err
 }
 
 // openUnlockedDatabase opens the store and recovers interrupted deliveries before serving.
-func (s *Server) openUnlockedDatabase(key []byte) error {
-	if err := s.openDatabase(key); err != nil {
+func (s *Server) openUnlockedDatabase(ctx context.Context, key []byte) error {
+	if err := s.openDatabase(ctx, key, false); err != nil {
 		return fmt.Errorf("open controller database: %w", err)
 	}
 	recoveryContext, stopRecovery := boundedStoreContext()

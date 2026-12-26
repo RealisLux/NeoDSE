@@ -37,9 +37,8 @@ and the [security model](SECURITY.md#security-model) before deployment,
 especially for an Internet-facing controller.
 
 **[Install NeoDSE and show your first page](docs/DEPLOYMENT.md)**. Use the
-same build on both hosts and start with a fresh controller database. This
-pre-production build cannot open databases from earlier builds. Keep any
-existing test data separate.
+same build on both hosts. For an existing controller, [back up before upgrading](docs/OPERATIONS.md#upgrade-neodse).
+Only databases from before the refactor (`NDSG`) require a fresh installation.
 
 For an enrolled display, go straight to [publishing content](docs/OPERATIONS.md#content-and-schedules)
 or [troubleshooting](docs/DEPLOYMENT.md#troubleshooting).

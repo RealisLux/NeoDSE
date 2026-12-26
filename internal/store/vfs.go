@@ -64,7 +64,7 @@ func verifyDatabaseHeader(connection *sqlite3.Conn) error {
 	} else if err != nil || string(header[:16]) != "SQLite format 3\x00" {
 		return sqlite3.NOTADB
 	}
-	if binary.BigEndian.Uint32(header[68:]) != databaseApplicationID || binary.BigEndian.Uint32(header[60:]) != databaseSchemaVersion {
+	if binary.BigEndian.Uint32(header[68:]) != databaseApplicationID || binary.BigEndian.Uint32(header[60:]) != databaseFormatVersion {
 		return errUnsupportedFormat
 	}
 	return nil

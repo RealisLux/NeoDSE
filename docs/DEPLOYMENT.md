@@ -7,10 +7,10 @@ screen. The example uses two clean Debian 13 amd64 hosts, a local administrator
 and a page that opens without signing in. You can manage both hosts over SSH.
 No API token, LDAP server or HDMI-CEC hardware is needed.
 
-**Use the same build on both hosts.** This build requires a fresh controller
-database. It refuses the earlier database format. Keep existing data and
-credentials separate. [Recovery](OPERATIONS.md#backup-and-recovery) requires
-the matching build and saved configuration.
+**Use the same build on both hosts.** For an existing controller, follow
+[Upgrade NeoDSE](OPERATIONS.md#upgrade-neodse) or [restore a backup](OPERATIONS.md#restore-after-failure).
+Pre-refactor databases (`NDSG`) cannot be upgraded. Keep their data and
+credentials separate and follow the fresh installation steps below.
 
 | Step | Where | What you should see |
 | --- | --- | --- |

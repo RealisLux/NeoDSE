@@ -12,7 +12,7 @@ lists file ownership, fields and restart requirements.
 | Run displays | [Settings and sounds](#display-settings-and-sounds) · [Playlists](#content-and-schedules) · [Group targeting](#groups-and-publication) · [Power schedules](#power-schedules) |
 | Send and confirm alerts | [Examples](#automated-alerts-and-peripherals) · [Delivery status](#monitoring) |
 | Investigate a problem | [Diagnostics](#display-diagnostics) · [Local logs](#local-service-logs) · [Display session](#display-session-checks) |
-| Maintain the installation | [Restrict host power](#restrict-host-power-actions) · [Unlock](#unlocking-the-controller) · [Renew certificates](#certificate-renewal) · [Back up and restore](#backup-and-recovery) |
+| Maintain the installation | [Restrict host power](#restrict-host-power-actions) · [Unlock](#unlocking-the-controller) · [Renew certificates](#certificate-renewal) · [Upgrade](#upgrade-neodse) · [Back up and restore](#backup-and-recovery) |
 
 ## Dashboard
 
@@ -221,7 +221,8 @@ another administrator makes those changes.
 <details>
 <summary>Recover administrator access</summary>
 
-Run this on the controller host.
+Run this on the controller host. `recover-admin` requires the current database
+schema. Complete any [pending upgrade](#upgrade-neodse) first.
 
 ```bash
 sudo neodse-server recover-admin --name recovery-admin
@@ -687,11 +688,11 @@ sudo neodse-server unlock
 The command asks for the database passphrase without echo and passes it to the
 waiting controller over a socket that only root can use. After a wrong
 passphrase the controller stays locked, so you can try again. With the correct
-passphrase it opens the database and starts serving. If startup fails after
-that, the controller exits, systemd starts it locked again and the journal
-records the error. The socket appears a moment after systemd reports the service
-as started; if `unlock` says the controller is not waiting, retry after a second.
-Scripts should do the same.
+passphrase it opens the database and applies any [pending migrations](#upgrade-neodse)
+before serving requests. If startup fails, the journal records the error and
+systemd restarts the controller in the locked state. The socket appears shortly
+after the service starts. If `unlock` says the controller is not waiting,
+retry after a second. Scripts should do the same.
 
 While locked, the API, dashboard and proxy authorization are unavailable and
 displays cannot authenticate. They keep their current content, but web pages
@@ -753,6 +754,30 @@ openssl x509 -in /etc/neodse/agent-listener.crt -noout -fingerprint -sha256
 ```
 
 For a CA-issued certificate, obtain the renewed chain and matching key from your PKI, install them at the selected listener's configured paths and restart as above. Clients trusting that CA reconnect automatically when the chain and hostname still validate.
+
+## Upgrade NeoDSE
+
+The refactored database format (`NDSE`, SQLite `user_version=2`) keeps its
+file markers across migrations. Pre-refactor databases (`NDSG`) require a
+[fresh installation](DEPLOYMENT.md). Never edit the markers manually.
+
+1. [Back up](#back-up) through step 4. Leave services and other database
+   writers stopped. Keep the original packages for rollback.
+2. Install the [verified packages](DEPLOYMENT.md#packages) for the new build
+   on the controller and displays. Skip bootstrap. Never let different builds
+   write to the same database.
+3. Run `sudo systemctl start neodse-server neodse-proxy` on the controller.
+   [Unlock](#unlocking-the-controller) if encrypted. At startup or unlock,
+   the controller applies all pending migrations in one transaction before
+   serving requests. There is no separate migration command.
+4. Check [readiness](#monitoring). On each previously active display, run
+   `sudo systemctl start neodse-agent` and `sudo systemctl try-restart neodse-weston`.
+   Verify the screens and schedules.
+
+If a migration fails, the transaction rolls back. Check the [controller logs](#local-service-logs)
+before retrying. To roll back a release, stop all writers and [restore the full
+pre-upgrade backup](#restore-after-failure) with the matching original binaries.
+Never open an upgraded database with an older build.
 
 ## Backup and recovery
 

@@ -106,7 +106,7 @@ func TestProvisioningDatabaseOpenPreservesLiveDeliveries(t *testing.T) {
 		t.Fatal(err)
 	}
 	maintenance := newServer(controller.config, "provisioning")
-	if err := maintenance.openDatabase(testDatabaseKey); err != nil {
+	if err := maintenance.openDatabase(ctx, testDatabaseKey, true); err != nil {
 		t.Fatal(err)
 	}
 	defer maintenance.store.Close()

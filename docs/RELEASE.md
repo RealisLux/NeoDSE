@@ -89,6 +89,14 @@ record commit, checksums, host/architecture, commands, results and reviewer:
 | Debian 13 / Ubuntu 26.04, amd64/arm64 | Client/server install, fresh initialization, same-build restore and removal, sandbox, journald, Weston/WebKit/proxy and hardware smoke tests |
 | EL9 / EL10, amd64 | Server install, fresh initialization, same-build restore and removal, native policy build, enforcing SELinux operation, denial review and package verification |
 
+Test the [upgrade and rollback procedure](OPERATIONS.md#upgrade-neodse) on
+plaintext and encrypted controllers. Verify that fresh databases run
+[`0001_initial.sql`](../internal/store/migrations/0001_initial.sql) and existing
+`NDSE` databases record that baseline without recreating tables. Check that
+startup or unlock applies pending migrations atomically before serving and
+that a second start preserves data.
+Check rejection of pre-refactor `NDSG` databases and recovery from a failed migration.
+
 On installed clients, check that renderer state stays in the documented volatile
 `/run` directories and browser cookies and cache disappear after restart.
 Managed settings and sound files should persist under `/var/lib/neodse-agent`. Test

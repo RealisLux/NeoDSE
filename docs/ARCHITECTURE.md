@@ -102,9 +102,19 @@ input.
 
 SQLite stores public-key fingerprints, local password hashes, digests for temporary passwords, pairing codes and API tokens, desired content, schedules, receipts and proxy policy. Database encryption is opt-in at bootstrap. Encrypted databases require a local root unlock after startup. Device private keys stay on displays.
 
-Bootstrap creates an empty database and installs the [schema](../internal/store/schema.sql)
-in one transaction. On startup the controller checks the database format before
-using it. An incompatible file stops startup. There is no conversion step.
+Bootstrap installs [0001_initial.sql](../internal/store/migrations/0001_initial.sql),
+the complete refactored schema, followed by any later migrations. The file
+markers `NDSE` and `user_version=2` identify this database format.
+`schema_migrations` tracks the separate sequence of applied changes, starting
+at 1. A refactored database created before tracking began already has the
+initial tables, so the controller records version 1 without recreating them.
+
+At startup, after unlock if encrypted, the [migration runner](../internal/store/migrations.go)
+checks the history and applies pending SQL files in one transaction before
+delivery recovery and API startup. A failed migration rolls back the whole
+batch. An incompatible format, a gap in the history or a newer schema stops
+startup. Maintenance commands cannot run migrations. See the
+[upgrade procedure](OPERATIONS.md#upgrade-neodse).
 
 Agents manage sessions, hardware and the UI relay. The renderer keeps temporary
 GTK/WebKit state under private `/run/neodse-ui`. Weston and the renderer share
@@ -455,7 +465,7 @@ For individual files, including nested assets, run
 | `internal/server`, `internal/proxy`, `internal/agent` | Controller, content proxy and display services |
 | `internal/config`, `internal/identity`, `internal/instruction` | Configuration, agent identity and command validation |
 | `internal/protocol`, `internal/keyderivation`, `internal/replay` | Authenticated sessions, key separation and replay protection |
-| `internal/store` | SQLite storage, database encryption, schema initialization, transactions and retention |
+| `internal/store` | SQLite storage, database encryption, schema migrations, transactions and retention |
 | `internal/storekey` | Database key generation and passphrase-sealed keyslots |
 | `internal/provisioning` | Atomic configuration and enrollment |
 | `internal/destination`, `internal/proxyauth` | Destination policy and the proxy's controller credential |

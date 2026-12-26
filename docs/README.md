@@ -32,7 +32,8 @@ For more symptoms and journal commands, see [troubleshooting](DEPLOYMENT.md#trou
 
 - [Configuration files and ownership](CONFIGURATION.md) cover [sign-in](CONFIGURATION.md#dashboard-authentication), [display settings](CONFIGURATION.md#controller-managed-settings), [sound and peripherals](CONFIGURATION.md#sound-and-peripherals) and [proxy settings](CONFIGURATION.md#proxy).
 - [Security model](../SECURITY.md#security-model) and [network isolation](FIREWALL.md) explain trust boundaries, firewall rules and residual risks.
-- [Back up and restore](OPERATIONS.md#backup-and-recovery), [renew certificates](OPERATIONS.md#certificate-renewal) or [rotate secrets](../SECURITY.md#secrets-and-rotation).
+- [Upgrade NeoDSE](OPERATIONS.md#upgrade-neodse) or [back up and restore](OPERATIONS.md#backup-and-recovery).
+- [Renew certificates](OPERATIONS.md#certificate-renewal) or [rotate secrets](../SECURITY.md#secrets-and-rotation).
 
 ## API reference
 

@@ -1,4 +1,4 @@
--- NeoDSE controller database (NDSE). Keep the markers in sync with store.go.
+-- Initial NeoDSE schema. These identify the file format, not the migration number.
 PRAGMA application_id = 0x4e445345;
 PRAGMA user_version = 2;
 

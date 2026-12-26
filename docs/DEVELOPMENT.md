@@ -440,13 +440,15 @@ Read the failing test and verify that the underlying security behavior still
 holds, including its behavioral regression tests, before updating the expected
 string. Do not remove or weaken a guard just to make the check pass.
 
-- **Edit the [database schema](../internal/store/schema.sql) directly.**
-  Bootstrap installs it once. For an incompatible change, increment
-  `PRAGMA user_version` in `schema.sql` and `databaseSchemaVersion` in `store.go` together
-  and test that the previous format is refused. Keep queries in `internal/store`,
-  use STRICT tables, constraints and bound parameters. Test creation, reopen,
-  transaction rollback and retention in both storage modes. Commit state before
-  delivery.
+- **Append database changes** to [the migrations directory](../internal/store/migrations/).
+  Keep `0001_initial.sql` and every released migration unchanged. Give the
+  next SQL file a consecutive four-digit prefix, for example
+  `0002_add_display_label.sql`. The build embeds these files automatically.
+  The [runner](../internal/store/migrations.go) owns the transaction and
+  `schema_migrations`. Leave transaction control, `application_id` and
+  `user_version` out of new files. Preserve foreign keys and STRICT tables.
+  Test fresh creation, an upgrade with existing rows, a second open and
+  rollback in both storage modes. See [migration tests](../internal/store/migrations_test.go).
 - **Protocol:** a breaking change increments the version and replaces the contract
   across controller, agent, tests and architecture documentation. Authenticate
   session/sequence fields; never persist session data or signatures as desired state.
