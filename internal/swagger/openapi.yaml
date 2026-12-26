@@ -1644,7 +1644,13 @@ components:
         zoom: { type: number, minimum: 0.5, maximum: 3 }
         serial_enabled: { type: boolean }
         cec_enabled: { type: boolean }
-        clock: { type: boolean }
+        clock: { type: boolean, default: true, description: "Show the corner clock." }
+        fullscreen_clock: { type: boolean, default: false, description: "Cover the playing playlist with the display's local time at scheduled intervals." }
+        fullscreen_clock_interval: { type: integer, enum: [15, 30, 60, 120, 180, 360], default: 60, description: "Minutes between appearances, measured from local midnight plus the offset." }
+        fullscreen_clock_offset: { type: integer, minimum: 0, maximum: 59, default: 0, description: "Shift the schedule forward by this many minutes." }
+        fullscreen_clock_duration: { type: integer, minimum: 1, maximum: 300, default: 15, description: "Seconds to show the full-screen clock." }
+        fullscreen_clock_seconds: { type: boolean, default: true, description: "Include seconds in the full-screen time." }
+        fullscreen_clock_date: { type: boolean, default: false, description: "Include the local date in YYYY-MM-DD format." }
         show_name: { type: boolean }
         animation: { type: boolean }
         alert_symbol: { type: boolean }

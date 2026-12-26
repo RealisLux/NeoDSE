@@ -475,6 +475,9 @@ def check_renderer(binary, env, ipc_path, output):
                         "name_scale": 1, "clock_scale": 1, "banner_scale": 1.25, "zoom": 1,
                         "border_flash": False, "animation": True, "logo": True,
                         "alert_symbol": True, "show_name": True, "clock": True,
+                        "fullscreen_clock": True, "fullscreen_clock_interval": 60,
+                        "fullscreen_clock_offset": 0, "fullscreen_clock_duration": 15,
+                        "fullscreen_clock_seconds": True, "fullscreen_clock_date": False,
                         "device_info": False, "status_message": False, "status_overlays": True}
             for command in (
                 settings,

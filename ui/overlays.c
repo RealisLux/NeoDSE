@@ -8,18 +8,6 @@
 #include "renderer_state.h"
 #include "validation.h"
 
-/* update_clock reads wall-clock time so timezone and system-time changes are reflected. */
-static gboolean update_clock(gpointer user_data)
-{
-    g_autoptr(GDateTime) now = g_date_time_new_now_local();
-    if (now != NULL)
-    {
-        g_autofree char* time = g_date_time_format(now, "%H:%M:%S");
-        gtk_label_set_text(GTK_LABEL(user_data), time);
-    }
-    return G_SOURCE_CONTINUE;
-}
-
 /* visible_screen_changed re-evaluates overlay visibility when the stack changes screen. */
 static void visible_screen_changed(GObject* stack, GParamSpec* property, gpointer user_data)
 {
@@ -31,21 +19,43 @@ static void visible_screen_changed(GObject* stack, GParamSpec* property, gpointe
 
 static int scaled(int pixels, double scale) { return MAX(1, (int)(pixels * scale + 0.5)); }
 
+static void update_clocks(RendererState* state)
+{
+    g_autoptr(GDateTime) now = g_date_time_new_now_local();
+    gboolean fullscreen = update_fullscreen_clock(state, now);
+    gboolean show = overlays_visible(state);
+    gboolean clock = show && state->show_clock && !fullscreen;
+    if (clock && now != NULL)
+    {
+        g_autofree char* time = g_date_time_format(now, "%H:%M:%S");
+        gtk_label_set_text(GTK_LABEL(state->clock), time);
+    }
+    gboolean name = show && state->show_friendly_name
+        && *gtk_label_get_text(GTK_LABEL(state->friendly_name)) != '\0';
+    gtk_widget_set_visible(state->clock, clock);
+    gtk_widget_set_visible(state->friendly_name, name);
+    gtk_widget_set_margin_top(
+        state->notification_banner, scaled(clock || name ? 12 : 24, state->banner_scale));
+}
+
+/* Align both clocks to the next wall-clock second, even after a delayed tick. */
+static gboolean clock_tick(gpointer data)
+{
+    RendererState* state = data;
+    guint delay = 1000 - (g_get_real_time() % G_TIME_SPAN_SECOND) / 1000;
+    state->clock_timer = g_timeout_add(delay, clock_tick, state);
+    update_clocks(state);
+    return G_SOURCE_REMOVE;
+}
+
 void update_overlays(void)
 {
     RendererState* state = renderer_state();
     update_border();
     update_status_logo();
-
-    gboolean show = overlays_visible(state);
-    gboolean clock = show && state->show_clock;
-    gboolean name = show && state->show_friendly_name
-        && *gtk_label_get_text(GTK_LABEL(state->friendly_name)) != '\0';
-    gtk_widget_set_visible(state->clock, clock);
-    gtk_widget_set_visible(state->friendly_name, name);
-    gtk_widget_set_visible(state->notification_banner, show && state->custom_banner_timer != 0);
-    gtk_widget_set_margin_top(
-        state->notification_banner, scaled(clock || name ? 12 : 24, state->banner_scale));
+    update_clocks(state);
+    gtk_widget_set_visible(
+        state->notification_banner, overlays_visible(state) && state->custom_banner_timer != 0);
 }
 
 void install_overlay_css(const char* css)
@@ -103,10 +113,9 @@ static void style_corners(RendererState* state, double name_scale, double clock_
     gtk_widget_set_margin_start(state->friendly_name, scaled(24, name_scale));
     gtk_widget_set_margin_end(state->clock, scaled(24, clock_scale));
     g_clear_handle_id(&state->clock_timer, g_source_remove);
-    if (state->show_clock)
+    if (state->show_clock || state->fullscreen_clock.enabled)
     {
-        update_clock(state->clock);
-        state->clock_timer = g_timeout_add_seconds(1, update_clock, state->clock);
+        clock_tick(state);
     }
     g_autofree char* styles = g_strdup_printf(
         ".friendly-name, .clock { color: white; background: #000;"
@@ -122,6 +131,7 @@ void apply_overlay_settings(const DisplayAppearance* v)
 {
     RendererState* state = renderer_state();
     state->show_clock = v->clock;
+    state->fullscreen_clock = v->fullscreen_clock;
     state->show_friendly_name = v->show_name;
     state->show_overlays_on_waiting = v->status_overlays;
     state->banner_scale = v->banner_scale;
@@ -195,6 +205,7 @@ void create_overlays(GtkOverlay* overlay)
     state->show_clock = TRUE;
     state->show_friendly_name = TRUE;
 
+    create_fullscreen_clock(overlay);
     create_alert_symbol(overlay);
 
     /* GTK measures the corner row at the taller visible label's actual height,
@@ -226,5 +237,6 @@ void destroy_overlays(void)
     release_css(&renderer_state()->corner_style);
     RendererState* state = renderer_state();
     g_clear_handle_id(&state->clock_timer, g_source_remove);
+    g_clear_pointer(&state->clock_time, g_date_time_unref);
     g_clear_handle_id(&state->custom_banner_timer, g_source_remove);
 }

@@ -53,10 +53,13 @@ func TestManagedDisplaySettings(t *testing.T) {
 	for _, invalid := range []string{`{"weston_scale":0}`, `{"weston_scale":0.9}`, `{"weston_scale":1.35}`, `{"weston_scale":3.1}`, `{"weston_scale":-1}`, `{"weston_transform":"flipped"}`, `{"clock":null}`, `{"clock":"false"}`, `{"border_width":65}`, `{"zoom":0.4}`, `{"serial_port":"/dev/ttyUSB0"}`, `{"cec_adapter":"../cec0"}`, `{"command":"x"}`, `{"sound_info":"https://example.com"}`} {
 		request(admin, "PUT", display, update(a, invalid), 400, nil)
 	}
-	request(admin, "PUT", display, update(a, `{"clock":false,"disconnect_grace_seconds":0,"weston_scale":1.3}`), 200, &a)
-	request(admin, "PUT", defaults, update(d, `{"border_width":15,"weston_scale":2,"weston_transform":"rotate-90"}`), 200, &d)
+	request(admin, "PUT", display, update(a, `{"clock":false,"disconnect_grace_seconds":0,"weston_scale":1.3,"fullscreen_clock_duration":10}`), 200, &a)
+	request(admin, "PUT", defaults, update(d, `{"border_width":15,"weston_scale":2,"weston_transform":"rotate-90","fullscreen_clock":true,"fullscreen_clock_duration":30}`), 200, &d)
 	request(admin, "GET", display, "", 200, &a)
 	request(admin, "GET", testBase+"/agents/two/settings", "", 200, &b)
+	if !a.Values.FullscreenClock || !b.Values.FullscreenClock || a.Values.FullscreenClockDuration != 10 || b.Values.FullscreenClockDuration != 30 {
+		t.Fatal("bad full-screen clock inheritance")
+	}
 	if a.Values.WestonScale != 1.3 || b.Values.WestonScale != 2 || a.Values.WestonTransform != "rotate-90" || b.Values.WestonTransform != "rotate-90" {
 		t.Fatal("bad display output inheritance")
 	}

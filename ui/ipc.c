@@ -376,18 +376,38 @@ static gboolean read_scale(JsonObject* obj, const char* key, double* value)
     return read_factor(obj, key, value, 0.5, 3.0);
 }
 
+static gboolean read_fullscreen_clock(JsonObject* obj, FullscreenClock* clock)
+{
+    gint64 interval = integer_member(obj, "fullscreen_clock_interval", -1);
+    gint64 offset = integer_member(obj, "fullscreen_clock_offset", -1);
+    gint64 duration = integer_member(obj, "fullscreen_clock_duration", -1);
+    if ((interval != 15 && interval != 30 && interval != 60 && interval != 120 && interval != 180
+            && interval != 360)
+        || offset < 0 || offset > 59 || duration < 1 || duration > 300)
+    {
+        return FALSE;
+    }
+    clock->interval_minutes = (int)interval;
+    clock->offset_minutes = (int)offset;
+    clock->duration_seconds = (int)duration;
+    return read_toggle(obj, "fullscreen_clock", &clock->enabled)
+        && read_toggle(obj, "fullscreen_clock_seconds", &clock->seconds)
+        && read_toggle(obj, "fullscreen_clock_date", &clock->date);
+}
+
 /* All fields are required. Validate the complete snapshot before GTK sees it. */
 static gboolean read_settings(JsonObject* obj, DisplayAppearance* v)
 {
     gint64 grace = integer_member(obj, "disconnect_grace_seconds", -1);
     gint64 width = integer_member(obj, "border_width", -1);
-    if (json_object_get_size(obj) != 19 || grace < 0 || grace > 3600 || width < 1 || width > 64)
+    if (json_object_get_size(obj) != 25 || grace < 0 || grace > 3600 || width < 1 || width > 64)
     {
         return FALSE;
     }
     v->disconnect_grace_seconds = (int)grace;
     v->border_width = (int)width;
-    return read_factor(obj, "output_factor", &v->output_factor, 1.0, 1.9)
+    return read_fullscreen_clock(obj, &v->fullscreen_clock)
+        && read_factor(obj, "output_factor", &v->output_factor, 1.0, 1.9)
         && read_scale(obj, "artwork_scale", &v->artwork_scale)
         && read_scale(obj, "logo_scale", &v->logo_scale)
         && read_scale(obj, "name_scale", &v->name_scale)

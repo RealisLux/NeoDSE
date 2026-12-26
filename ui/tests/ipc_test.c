@@ -60,6 +60,12 @@ void webview_apply_settings(const DisplayAppearance* v)
 {
     g_assert_cmpint(v->border_width, ==, 9);
     g_assert_false(v->clock);
+    g_assert_true(v->fullscreen_clock.enabled);
+    g_assert_cmpint(v->fullscreen_clock.interval_minutes, ==, 120);
+    g_assert_cmpint(v->fullscreen_clock.offset_minutes, ==, 5);
+    g_assert_cmpint(v->fullscreen_clock.duration_seconds, ==, 15);
+    g_assert_false(v->fullscreen_clock.seconds);
+    g_assert_true(v->fullscreen_clock.date);
     g_assert_cmpfloat(v->output_factor, ==, 1.3);
     g_assert_cmpfloat(v->zoom, ==, 1.25);
     g_set_str(&last_value, "settings");
@@ -274,6 +280,9 @@ static void test_valid_messages(void)
           "\"output_factor\":1.3,\"banner_scale\":1,\"zoom\":1.25,"
           "\"border_flash\":true,\"animation\":false,\"logo\":true,\"alert_"
           "symbol\":true,\"show_name\":false,"
+          "\"fullscreen_clock\":true,\"fullscreen_clock_interval\":120,"
+          "\"fullscreen_clock_offset\":5,\"fullscreen_clock_duration\":15,"
+          "\"fullscreen_clock_seconds\":false,\"fullscreen_clock_date\":true,"
           "\"clock\":false,\"device_info\":false,\"status_message\":true,\"status_"
           "overlays\":false}";
     const char* invalid[][2] = {
@@ -286,6 +295,15 @@ static void test_valid_messages(void)
         { "\"zoom\":1.25", "\"zoom\":3.01" },
         { "\"zoom\":1.25", "\"zoom\":\"2\"" },
         { "\"clock\":false", "\"clock\":0" },
+        { "\"fullscreen_clock\":true", "\"fullscreen_clock\":1" },
+        { "\"fullscreen_clock_interval\":120", "\"fullscreen_clock_interval\":0" },
+        { "\"fullscreen_clock_interval\":120", "\"fullscreen_clock_interval\":45" },
+        { "\"fullscreen_clock_offset\":5", "\"fullscreen_clock_offset\":-1" },
+        { "\"fullscreen_clock_offset\":5", "\"fullscreen_clock_offset\":60" },
+        { "\"fullscreen_clock_duration\":15", "\"fullscreen_clock_duration\":0" },
+        { "\"fullscreen_clock_duration\":15", "\"fullscreen_clock_duration\":301" },
+        { "\"fullscreen_clock_seconds\":false", "\"fullscreen_clock_seconds\":0" },
+        { "\"fullscreen_clock_date\":true,", "" },
         { "\"clock\":false", "\"unknown\":false" },
         { "\"clock\":false", "\"clock\":false,\"unknown\":1" },
     };

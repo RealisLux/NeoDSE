@@ -44,6 +44,36 @@ func TestOverrides(t *testing.T) {
 	}
 }
 
+func TestFullscreenClock(t *testing.T) {
+	v := Defaults()
+	if v.FullscreenClock || v.FullscreenClockInterval != 60 || v.FullscreenClockOffset != 0 ||
+		v.FullscreenClockDuration != 15 || !v.FullscreenClockSeconds || v.FullscreenClockDate {
+		t.Fatal("unexpected full-screen clock defaults")
+	}
+	v.FullscreenClock = true
+	v.Clock = false
+	v.FullscreenClockOffset = 59
+	v.FullscreenClockDuration = 300
+	for _, interval := range []int{15, 30, 60, 120, 180, 360} {
+		v.FullscreenClockInterval = interval
+		if !v.Valid() {
+			t.Fatalf("rejected interval %d", interval)
+		}
+	}
+	for _, patch := range []Overrides{
+		{"fullscreen_clock_interval": json.RawMessage("0")},
+		{"fullscreen_clock_interval": json.RawMessage("45")},
+		{"fullscreen_clock_offset": json.RawMessage("-1")},
+		{"fullscreen_clock_offset": json.RawMessage("60")},
+		{"fullscreen_clock_duration": json.RawMessage("0")},
+		{"fullscreen_clock_duration": json.RawMessage("301")},
+	} {
+		if _, err := Merge(v, patch); err == nil {
+			t.Errorf("accepted invalid clock settings %v", patch)
+		}
+	}
+}
+
 func TestSnapshotBindsAssignedSounds(t *testing.T) {
 	clip := Digest([]byte("bell"))
 	s := Snapshot{Schema: 1, Name: "Lobby", Values: Defaults()}

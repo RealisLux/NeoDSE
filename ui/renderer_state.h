@@ -84,6 +84,9 @@ typedef struct
     GtkWidget* friendly_name;
     GtkWidget* clock;
     guint clock_timer;
+    FullscreenClock fullscreen_clock;
+    GtkWidget* clock_overlay;
+    GDateTime* clock_time;
     GtkWidget* notification_banner;
     GtkWidget* banner_icon;
     AlertSeverity banner_severity;
@@ -117,6 +120,8 @@ void playlist_clear(void);
 void playlist_connection_changed(void);
 void playlist_record_view_failure(WebKitWebView* view, int index, gboolean failed);
 void create_overlays(GtkOverlay* overlay);
+void create_fullscreen_clock(GtkOverlay* overlay);
+gboolean update_fullscreen_clock(RendererState* state, GDateTime* now);
 void install_overlay_css(const char* css);
 void destroy_overlays(void);
 AlertSeverity alert_severity(const char* severity);

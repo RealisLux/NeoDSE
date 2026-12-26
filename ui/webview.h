@@ -18,6 +18,13 @@
 
 typedef struct
 {
+    gboolean enabled, seconds, date;
+    int interval_minutes, offset_minutes, duration_seconds;
+} FullscreenClock;
+
+typedef struct
+{
+    FullscreenClock fullscreen_clock;
     int disconnect_grace_seconds, border_width;
     double output_factor;
     double artwork_scale, logo_scale, name_scale, clock_scale, banner_scale, zoom;

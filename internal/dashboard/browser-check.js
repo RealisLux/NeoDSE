@@ -128,7 +128,9 @@
       return json([{ id: "bell", name: "Lobby bell", bytes: 4096 }]);
     if (path === "/api/v1/tenants/demo/display-settings" || path === "/api/v1/tenants/demo/agents/alpha/settings") {
       const display = path.endsWith("/alpha/settings");
-      const inherited = { diagnostics_retention_minutes: 60, weston_scale: 1, weston_transform: "normal", clock: true, border_width: 6, zoom: 1, log_level: "info", sound_info: "info" };
+      const inherited = { diagnostics_retention_minutes: 60, weston_scale: 1, weston_transform: "normal", clock: true,
+        fullscreen_clock: false, fullscreen_clock_interval: 60, fullscreen_clock_offset: 0, fullscreen_clock_duration: 15,
+        fullscreen_clock_seconds: true, fullscreen_clock_date: false, border_width: 6, zoom: 1, log_level: "info", sound_info: "info" };
       if (options.method === "PUT") lastSettingsEdit = JSON.parse(options.body);
       const overrides = display && lastSettingsEdit ? lastSettingsEdit.overrides : {};
       return json({ version: "etag", revision: "current", inherited, overrides, values: { ...inherited, ...overrides },
@@ -569,6 +571,17 @@
         assert(clock.disabled && clock.value === "true", "missing inherited value");
         clock.closest(".setting-line").querySelector("input").click();
         clock.value = "false";
+        const fullscreen = $("setting-fullscreen_clock");
+        const frequency = $("setting-fullscreen_clock_interval");
+        const duration = $("setting-fullscreen_clock_duration");
+        assert(fullscreen.value === "false" && frequency.value === "60" && duration.value === "15", "clock defaults");
+        for (const control of [fullscreen, frequency, duration])
+          control.closest(".setting-line").querySelector('input[type="checkbox"]').click();
+        fullscreen.value = "true";
+        frequency.value = "120";
+        duration.value = "0";
+        assert(!duration.checkValidity(), "accepted zero clock duration");
+        duration.value = "20";
         const scale = $("setting-weston_scale");
         scale.closest(".setting-line").querySelector('input[type="checkbox"]').click();
         scale.value = "0.9";
@@ -588,10 +601,13 @@
           !document.querySelector(".admin-panel").inert, "save overrides");
         assert(lastSettingsEdit.version === "etag" && lastSettingsEdit.overrides.clock === false &&
           lastSettingsEdit.overrides.weston_scale === 1.5 && lastSettingsEdit.overrides.weston_transform === "rotate-90" &&
-          lastSettingsEdit.overrides.sound_info === "bell" && Object.keys(lastSettingsEdit.overrides).length === 4, "sparse overrides");
+          lastSettingsEdit.overrides.fullscreen_clock === true && lastSettingsEdit.overrides.fullscreen_clock_interval === 120 &&
+          lastSettingsEdit.overrides.fullscreen_clock_duration === 20 &&
+          lastSettingsEdit.overrides.sound_info === "bell" && Object.keys(lastSettingsEdit.overrides).length === 7, "sparse overrides");
         document.querySelector(".settings-form .admin-row:last-child button:last-child").click();
         assert($("setting-weston_transform").value === "normal" && $("setting-weston_scale").disabled, "reset output settings");
         assert($("setting-clock").disabled && $("setting-clock").value === "true", "reset to inherited value");
+        assert($("setting-fullscreen_clock_interval").disabled && $("setting-fullscreen_clock_interval").value === "60", "reset clock frequency");
         document.querySelector('[data-view="sounds"]').click();
         await until(() => $("administration").textContent.includes("Lobby bell"), "tenant sound list");
         assert($("administration").querySelector('input[type="file"]'), "upload control unavailable");

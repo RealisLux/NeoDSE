@@ -263,6 +263,20 @@ The sound library is available under `/api/v1/tenants/{tenantId}/sounds`.
 Upload JSON containing `name` and a base64-encoded `wav`. Use the returned
 `id` as the value of a sound override.
 
+### Show the clock every hour
+
+1. Open **Display settings**, select tenant defaults or a display, and expand **Appearance**.
+2. Under **Full-screen clock**, clear the inheritance checkbox for **Enable full-screen clock** and choose **On**.
+3. Set **Frequency** to **Every hour**, **Minute offset** to **0** and **Duration** to **15**. These are the built-in defaults.
+4. To see the time only on the hour, turn **Corner clock** off. Save the settings.
+
+At the top of each hour in the display's local time, the clock covers the
+playlist for 15 seconds. Playback continues underneath, so synchronized
+displays stay in step. The corner clock hides while the full-screen clock
+is visible. Alerts remain visible above it. Waiting and disconnection screens
+always take priority. See [appearance settings](CONFIGURATION.md#ui-appearance-settings)
+for other intervals and date options.
+
 ## Content and schedules
 
 First [authorize destination networks](DEPLOYMENT.md#authorize-content-networks),

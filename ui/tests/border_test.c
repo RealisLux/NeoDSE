@@ -1,5 +1,5 @@
 /*
- * File purpose: Checks border and alert symbol pixels, visibility, expiry, and cleanup.
+ * File purpose: Checks borders, alert symbols and scheduled clock overlays.
  * Copyright (c) 2026 RealisLux
  * SPDX-License-Identifier: MIT
  * Project: https://github.com/RealisLux/NeoDSE
@@ -18,6 +18,11 @@ static gboolean banner_visible;
 static int banner_marker;
 static int symbol_marker;
 static int icon_marker;
+static int clock_marker;
+static int corner_marker;
+static gboolean clock_visible;
+static gboolean corner_visible;
+static GDateTime* wall_time;
 static GtkDrawingAreaDrawFunc draw;
 static GSourceFunc expiry;
 static GSourceFunc flash;
@@ -27,6 +32,10 @@ static guint next_timer;
 static gboolean removed_timers[64];
 
 RendererState* renderer_state(void) { return &state; }
+GDateTime* __wrap_g_date_time_new_now_local(void)
+{
+    return wall_time ? g_date_time_ref(wall_time) : NULL;
+}
 GtkWidget* gtk_drawing_area_new(void) { return (GtkWidget*)&widget; }
 GtkWidget* gtk_stack_get_visible_child(GtkStack* stack)
 {
@@ -40,7 +49,15 @@ void gtk_widget_set_can_target(GtkWidget* target, gboolean can_target)
 }
 void gtk_widget_set_visible(GtkWidget* target, gboolean value)
 {
-    if (target == state.border)
+    if (target == (GtkWidget*)&clock_marker)
+    {
+        clock_visible = value;
+    }
+    else if (target == (GtkWidget*)&corner_marker)
+    {
+        corner_visible = value;
+    }
+    else if (target == state.border)
     {
         visible = value;
     }
@@ -401,6 +418,53 @@ static void test_symbol_pixels(void)
     state.border_severity = ALERT_NONE;
 }
 
+static void assert_clock(int hour, int minute, int second, gboolean expected)
+{
+    wall_time = g_date_time_new_utc(2026, 1, 1, hour, minute, second);
+    update_overlays();
+    g_clear_pointer(&wall_time, g_date_time_unref);
+    g_assert_cmpint(clock_visible, ==, expected);
+    g_assert_cmpint(state.clock_time != NULL, ==, expected);
+    g_assert_cmpint(corner_visible, ==, state.show_clock && !expected);
+}
+
+static void test_fullscreen_clock(void)
+{
+    state.clock_overlay = (GtkWidget*)&clock_marker;
+    state.clock = (GtkWidget*)&corner_marker;
+    state.show_clock = TRUE;
+    state.fullscreen_clock = (FullscreenClock) { .interval_minutes = 60, .duration_seconds = 15 };
+    assert_clock(10, 0, 0, FALSE);
+    state.fullscreen_clock.enabled = TRUE;
+    assert_clock(9, 59, 59, FALSE);
+    assert_clock(10, 0, 0, TRUE);
+    assert_clock(10, 0, 14, TRUE);
+    assert_clock(10, 0, 15, FALSE);
+    assert_clock(10, 0, 7, TRUE);
+    state.show_overlays_on_waiting = TRUE;
+    visible_screen = state.waiting_view;
+    assert_clock(10, 0, 8, FALSE);
+    visible_screen = (GtkWidget*)&playlist_marker;
+    state.show_clock = FALSE;
+    state.show_overlays_on_waiting = FALSE;
+    assert_clock(10, 0, 9, TRUE);
+
+    state.fullscreen_clock.interval_minutes = 120;
+    state.fullscreen_clock.offset_minutes = 5;
+    assert_clock(10, 0, 10, FALSE);
+    assert_clock(10, 5, 0, TRUE);
+    assert_clock(11, 5, 0, FALSE);
+    state.fullscreen_clock.interval_minutes = 15;
+    state.fullscreen_clock.offset_minutes = 59;
+    state.fullscreen_clock.duration_seconds = 90;
+    assert_clock(23, 59, 0, TRUE);
+    assert_clock(0, 0, 29, TRUE);
+    assert_clock(0, 0, 30, FALSE);
+    assert_clock(0, 14, 0, TRUE);
+    state.fullscreen_clock.enabled = FALSE;
+    assert_clock(0, 14, 1, FALSE);
+}
+
 int main(int argc, char** argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -416,5 +480,6 @@ int main(int argc, char** argv)
     g_test_add_func("/border/width", test_border_width);
     g_test_add_func("/alert/symbol", test_alert_symbol);
     g_test_add_func("/alert/pixels", test_symbol_pixels);
+    g_test_add_func("/clock/fullscreen", test_fullscreen_clock);
     return g_test_run();
 }
