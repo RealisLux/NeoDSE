@@ -227,6 +227,8 @@
   // $ resolves a fixture element by identifier.
   const $ = (id) => document.getElementById(id);
 
+  const latestNotice = () => $("activity-notices").lastElementChild;
+
   // pause yields while asynchronous dashboard work progresses.
   const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -455,6 +457,8 @@
         const pending = hold("PUT /api/v1/tenants/demo/agents/broadcast/playlist");
         $("publish").click();
         await until(() => pending.called, "tenant broadcast");
+        assert(latestNotice().dataset.status === "Pending", "missing broadcast activity");
+        $("activity-open").click();
         choose("lab");
         await until(() => document.querySelector('[data-id="gamma"]'), "second tenant");
         assert(pending.signal.aborted, "pending broadcast not aborted");
@@ -465,6 +469,7 @@
         $("target-broadcast").click();
         assert($("publish").disabled && $("broadcast-title").textContent.includes("Lab"), "wrong tenant permissions");
         assert(!requests.includes("GET /api/v1/tenants/lab/events/stale"), "event crossed tenant boundary");
+        assert(!$("activity-dialog").open && !latestNotice() && !$("activity").querySelector(".activity-item"), "activity crossed tenant boundary");
       });
       await test("revocation drops the current tenant without selecting a replacement", async () => {
         await login("content");
@@ -715,6 +720,7 @@
           try {
             $(button).click();
             await until(() => pending.called, `pending schedule ${method}`);
+            assert(latestNotice().dataset.status === "Pending", "schedule submission missing from activity");
             assert($("power-on").disabled && $("schedule-reminder").disabled
               && $("save-schedule").disabled && $("delete-schedule").disabled,
               `schedule remained editable during ${method}`);
@@ -730,9 +736,10 @@
           } finally {
             pending.release({ message: `${method} rejected` }, 500);
           }
-          await until(() => !$("save-schedule").disabled && $("toast").textContent.includes(`${method} rejected`),
+          await until(() => !$("save-schedule").disabled && latestNotice().textContent.includes(`${method} rejected`),
             `failed schedule ${method}`);
           assert($("power-on").value === "06:45", `failed ${method} discarded the draft`);
+          assert(latestNotice().dataset.status === "Failed", "failed schedule missing from activity");
         }
       });
       await test("live JPEG renders on canvas, expands and clears on logout", async () => {
@@ -1326,6 +1333,7 @@
           await until(() => $("activity").querySelectorAll(".activity-item").length > activityBefore,
             "banner response processed");
         }
+        assert($("activity-notices").childElementCount === 3, "unbounded notification stack");
         const before = countBanners();
         input.value = "😀".repeat(257);
         $("send-banner").click();
@@ -1359,13 +1367,45 @@
         assert(diagnosticsSignal.aborted, "stop retained a diagnostic stream");
         $("logs-toggle").click();
         await until(() => !diagnosticsSignal.aborted && $("logs-list").children.length === 3, "restart diagnostics");
-        document.querySelector('[data-view="history"]').click();
+        document.querySelector('[data-view="fleet"]').click();
         assert(diagnosticsSignal.aborted && !$("logs-list").textContent.includes("gtk message"), "navigation leaked diagnostics");
         $("diagnostics-nav").click();
         $("logs-toggle").click();
         await until(() => !diagnosticsSignal.aborted && $("logs-list").children.length === 3, "reopen diagnostics");
         await select("beta");
         assert(diagnosticsSignal.aborted && !$("logs-list").textContent.includes("gtk message"), "target change leaked diagnostics");
+      });
+      await test("live activity follows commands across views and targets", async () => {
+        await login();
+        assert(!document.querySelector('[data-view="history"], [data-panel="history"]'), "separate history view remains");
+        await select("beta");
+        document.querySelector('[data-view="notifications"]').click();
+        const pending = hold("POST /api/v1/tenants/demo/agents/beta/banner");
+        $("banner-message").value = "test";
+        $("send-banner").click();
+        const latest = latestNotice();
+        assert(latest.getClientRects().length && latest.dataset.status === "Pending" &&
+          latest.textContent.includes("Visual banner") && latest.textContent.includes("beta"), "missing live submission");
+        document.querySelector('[data-view="fleet"]').click();
+        await select("alpha");
+        window.scrollTo(0, document.body.scrollHeight);
+        const rect = latest.getBoundingClientRect();
+        assert(innerWidth - rect.right <= 20 && innerHeight - rect.bottom <= 20, "notification left the bottom-right corner");
+        pending.release({ message: "Unavailable" }, 503);
+        await until(() => latest.dataset.status === "Failed", "live failure");
+        assert(latest.textContent.includes("beta") && latest.textContent.includes("Unavailable") &&
+          $("activity-notices").childElementCount === 1 && !$("toast").classList.contains("show"),
+          "incorrect or duplicate failure notification");
+        latest.querySelector(".notice-body").click();
+        assert($("activity-dialog").open && $("activity").textContent.includes("Unavailable"),
+          "activity details unavailable");
+        $("activity-close").click();
+        latest.querySelector(".icon-button").click();
+        assert(!latestNotice() && $("activity").textContent.includes("Unavailable"), "dismissal lost history");
+        $("send-banner").click();
+        assert(latestNotice(), "missing next notification");
+        $("logout").click();
+        assert(!latestNotice() && !$("activity").querySelector(".activity-item"), "logout retained activity");
       });
       await test("durable command outcomes", async () => {
         await login();
@@ -1387,9 +1427,11 @@
                 .includes(`beta: ${state}`),
             state,
           );
+          assert(latestNotice().dataset.status.toLowerCase() === state, "live outcome " + state);
         }
       });
       await test("activity filters and clear work across results", async () => {
+        $("activity-open").click();
         const status = $("activity-status");
         status.value = "Rejected";
         status.dispatchEvent(new Event("input"));
@@ -1400,6 +1442,8 @@
         $("activity-clear").click();
         assert(!status.value && !$("activity-search").value &&
           $("activity-count").textContent.startsWith("0 of 0"), "clear activity");
+        assert(!latestNotice() && !$("activity-dialog").open,
+          "clear retained live activity");
       });
       await test("navigation preserves the target and drafts but releases hidden live views", async () => {
         const open = (name) => {
@@ -1429,8 +1473,6 @@
         open("notifications");
         $("banner-message").value = "Draft message";
         open("peripherals");
-        open("history");
-        assert(!$("targets").getClientRects().length, "activity shows command targets");
         open("notifications");
         assert($("banner-message").value === "Draft message", "banner draft lost");
         open("power");

@@ -81,8 +81,12 @@ by connection status. Filters only change the list.
 - **Broadcast** targets the entire tenant. Restart, reboot and shutdown require
   a single display or a group with reviewed membership.
 - Switching views preserves drafts. Save edits before switching targets.
-  **Activity log** follows commands across targets in the current tenant.
-  Search or filter by operation and result, and toggle automatic scrolling.
+- Command notifications appear in the bottom-right corner and update as results
+  arrive. Each shows the original target, even after you switch views or displays.
+  Dismissing a notification keeps the command in the log. Select a notification
+  or the **Activity log** icon in the header to review the last 100 commands in
+  this tenant session. Expand a command for delivery details, or filter by
+  operation and result. **Clear view** stops local tracking and clears the log.
 - With the `viewer` role, select an online display in **Display fleet** and
   choose **Start live preview**. Click the image to expand it and use Close or
   Escape to return. Choose **Stop live preview** or leave the fleet view to

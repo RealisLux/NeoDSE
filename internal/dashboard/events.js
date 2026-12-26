@@ -114,6 +114,7 @@ export function canOperate(capabilities, path) {
 export function createActivity() {
   const get = (name) => document.getElementById("activity" + (name ? "-" + name : ""));
   const list = get(), operation = get("operation"), status = get("status");
+  const dialog = get("dialog"), notices = get("notices");
   const entries = [];
   for (const label of ["Saved", "Pending", "Pending connection", "Uncertain", "Received", "Accepted", "Accepted · verify host", "Applied", "Completed", "Failed", "Rejected", "Unsupported", "Expired", "Mixed", "Tracking unavailable"])
     status.add(new Option(label, label));
@@ -138,9 +139,41 @@ export function createActivity() {
   function clear() {
     for (const item of entries) item.controller.abort();
     entries.length = 0;
+    dialog.close();
     operation.options.length = 1;
     status.value = get("search").value = "";
+    get("follow").checked = true;
     render();
+  }
+
+  function openLog() {
+    dialog.showModal();
+    if (get("follow").checked) list.scrollTop = list.scrollHeight;
+  }
+
+  // Update one notification per command. Hiding it leaves delivery tracking intact.
+  function createNotice(name, target, signal) {
+    const notice = get("notice").content.firstElementChild.cloneNode(true);
+    notice.querySelector("strong").textContent = name;
+    notice.querySelector("span").textContent = target;
+    let timer;
+    function dismiss() {
+      clearTimeout(timer);
+      notice.remove();
+    }
+    signal.addEventListener("abort", dismiss, { once: true });
+    notice.querySelector(".icon-button").onclick = dismiss;
+    notice.querySelector(".notice-body").onclick = openLog;
+    return (value, time, reason) => {
+      notice.dataset.status = value;
+      notice.querySelector("time").textContent = time;
+      notice.querySelector("b").textContent = value;
+      notice.querySelector("small").textContent = reason;
+      if (!notice.isConnected) notices.append(notice);
+      if (notices.childElementCount > 3) notices.firstElementChild.remove();
+      clearTimeout(timer);
+      timer = setTimeout(dismiss, 6200);
+    };
   }
 
   function add(name, target, initial, details = "") {
@@ -160,15 +193,19 @@ export function createActivity() {
     const body = document.createElement("div");
     row.append(summary, body);
     const item = { operation: name, row, controller: new AbortController() };
+    const notify = createNotice(name, target, item.controller.signal);
     entries.push(item);
     if (entries.length > 100) entries.shift().controller.abort();
     if (!Array.from(operation.options).some((o) => o.value === name)) operation.add(new Option(name, name));
-    function update(value, lines, when) {
+    function update(value, lines, when, reason = "") {
       if (item.controller.signal.aborted) return;
+      // An unchanged poll must not bring back a dismissed notification.
+      const changed = item.status !== value;
       const date = when ? new Date(when) : new Date();
       time.textContent = date.toLocaleTimeString([], { hour12: false });
       time.title = date.toLocaleString();
       badge.textContent = item.status = row.dataset.status = value;
+      if (changed) notify(value, time.textContent, reason);
       body.replaceChildren(...lines.map((text) => {
         const line = document.createElement("p");
         line.textContent = text;
@@ -177,9 +214,14 @@ export function createActivity() {
       render();
     }
     update(initial, [details || name + " · " + target]);
-    return { update, signal: item.controller.signal };
+    function fail(error) {
+      update(error.status ? "Failed" : "Uncertain", [error.message], undefined, error.message);
+    }
+    return { update, fail, signal: item.controller.signal };
   }
   get("clear").onclick = clear;
+  get("open").onclick = openLog;
+  get("close").onclick = () => dialog.close();
   for (const key of ["search", "operation", "status", "follow"]) get(key).oninput = render;
   clear();
   return { add, clear };

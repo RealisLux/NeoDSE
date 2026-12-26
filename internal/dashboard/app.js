@@ -385,7 +385,7 @@ async function select(agent) {
 }
 
 document.addEventListener("keydown", (event) => {
-  if (event.key !== "Escape" || profileDialog.open) return;
+  if (event.key !== "Escape" || document.querySelector("dialog[open]")) return;
   if (document.body.classList.contains("menu-open")) closeMenu();
   else preview.collapse();
 });
@@ -489,7 +489,6 @@ async function command(path, options = {}) {
   const selection = apiClient.selection;
   const submission = { path, labels, base: tenantBase(), accountID, tenant: apiClient.tenant };
   const entry = activity(operation, target, "Pending");
-  const previousToast = toastTimer;
   try {
     const res = await api(endpoint, options);
     const data = res.status === 204 ? {} : await res.json();
@@ -497,16 +496,12 @@ async function command(path, options = {}) {
     if (data.event_id) trackEvent(apiClient, entry, submission, data.event_id);
     else entry.update(durable ? "Saved" : "Accepted", [target]);
     if (selection.aborted) return null;
-    // Never overwrite a newer validation message with an earlier success.
-    if (toastTimer === previousToast) notify(`${operation} accepted by controller`);
     return data;
   } catch (e) {
     if (submission.tenant.aborted || submission.accountID !== accountID || isCancelled(e)) return null;
-    const status = e.status ? "Failed" : "Uncertain";
-    entry.update(status, [e.message]);
+    entry.fail(e);
     if (!selection.aborted && durable && e.status === 409 &&
         confirm("The target or playlist changed. Discard your draft and reload?")) await loadState({}, true);
-    else if (!selection.aborted) notify(`${operation} · ${status} · ${e.message}`, true);
     return null;
   }
 }
@@ -636,11 +631,12 @@ async function mutateSchedule(options, message) {
   const mutation = {};
   scheduleMutation = mutation;
   setTargetControls();
+  const target = scheduleTarget;
+  const operation = options.method === "PUT" ? "Save power schedule" : "Remove power schedule";
+  const entry = activity(operation, target, "Pending");
   try {
-    const id = scheduleTarget;
     await api(targetPath("schedule"), { ...options, headers: { "X-NeoDSE-Version": scheduleVersion } });
-    notify(message);
-    activity(message, id, "Saved");
+    entry.update("Saved", [message + " · " + target]);
     if (scheduleMutation !== mutation) return;
     scheduleMutation = null;
     scheduleDirty = false;
@@ -648,13 +644,14 @@ async function mutateSchedule(options, message) {
     else await loadSchedule();
   } catch (e) {
     if (isCancelled(e)) return;
+    entry.fail(e);
     if (scheduleMutation !== mutation) return;
     if (e.status === 409 && confirm("The target or schedule changed. Discard your draft and reload?")) {
       scheduleDirty = false;
       scheduleMutation = null;
       if (broadcast) await loadState();
       else await loadSchedule();
-    } else notify(e.message, true);
+    }
   } finally {
     if (scheduleMutation === mutation) {
       scheduleMutation = null;
@@ -736,6 +733,7 @@ function syncNavigation() {
   $("admin-nav").classList.toggle("hidden", !controllerAdmin && !tenantAdmin);
   $("controller-title").classList.toggle("hidden", !controllerAdmin);
   $("tenant-title").classList.toggle("hidden", !tenantAdmin);
+  $("activity-open").classList.toggle("hidden", !connected || !canView("fleet"));
   $("workspace-title").classList.toggle("hidden", !canView("fleet"));
   $("controls-title").classList.toggle("hidden", !["playlists", "power", "notifications"].some(canView));
   $("content-state").classList.toggle("hidden", !capabilities.has("content"));

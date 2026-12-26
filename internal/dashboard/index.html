@@ -31,9 +31,6 @@
         <button data-view="fleet" aria-current="page" data-purpose="manage your display fleet">
           <svg aria-hidden="true"><use href="#monitor"/></svg>Display fleet
         </button>
-        <button data-view="history" data-purpose="track commands in this session">
-          <svg aria-hidden="true"><use href="#activity-icon"/></svg>Activity log
-        </button>
         <button id="diagnostics-nav" class="hidden" data-view="diagnostics" data-purpose="inspect recent and live display logs">
           <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3m6 0h4"/></svg>Display diagnostics
         </button>
@@ -97,6 +94,10 @@
         <span class="connection" role="status">
           <span class="dot" id="connection-dot"></span><span id="connection-label">Not connected</span>
         </span>
+        <button id="activity-open" class="icon-button hidden" aria-label="Activity log" title="Activity log"
+          aria-haspopup="dialog" aria-controls="activity-dialog">
+          <svg aria-hidden="true"><use href="#activity-icon"/></svg>
+        </button>
         <button id="refresh" class="button hidden" aria-label="Refresh" title="Refresh">
           <svg aria-hidden="true"><use href="#refresh-icon"/></svg><span>Refresh</span>
         </button>
@@ -471,30 +472,30 @@
                 <p class="caption">Up to 500 recent journal entries, then live updates for five minutes. Times are local. Filters apply to the entries in this view.</p>
               </div>
             </section>
-            <section class="panel hidden" data-panel="history">
-              <div class="panel-head">
-                <div>
-                  <h2>Recent activity</h2>
-                  <p class="panel-sub">This browser session</p>
-                </div>
-              </div>
-              <div class="stack-body">
-                <div class="log-tools">
-                  <label>Operation<select class="field" id="activity-operation"><option value="">All operations</option></select></label>
-                  <label>Status<select class="field" id="activity-status"><option value="">All statuses</option></select></label>
-                  <label>Search<input class="field" id="activity-search" type="search" placeholder="Filter activity" maxlength="128" /></label>
-                </div>
-                <div class="log-meta">
-                  <span id="activity-count" aria-live="polite"></span>
-                  <label class="switch-line"><input id="activity-follow" type="checkbox" checked /> Follow latest</label>
-                  <button class="button" id="activity-clear">Clear view</button>
-                </div>
-                <div id="activity" tabindex="0" aria-label="Activity entries"></div>
-              </div>
-            </section>
           </div>
         </div>
         </div>
+        <dialog id="activity-dialog" aria-labelledby="activity-heading">
+          <div class="dialog-head">
+            <h2 id="activity-heading">Activity log</h2>
+            <button id="activity-close" class="icon-button" aria-label="Close activity log">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6"/></svg>
+            </button>
+          </div>
+          <div class="stack-body">
+            <div class="log-tools">
+              <label>Operation<select class="field" id="activity-operation"><option value="">All operations</option></select></label>
+              <label>Status<select class="field" id="activity-status"><option value="">All statuses</option></select></label>
+              <label>Search<input class="field" id="activity-search" type="search" placeholder="Filter activity" maxlength="128" /></label>
+            </div>
+            <div class="log-meta">
+              <span id="activity-count" aria-live="polite"></span>
+              <label class="switch-line"><input id="activity-follow" type="checkbox" checked /> Follow latest</label>
+              <button class="button" id="activity-clear">Clear view</button>
+            </div>
+            <div id="activity" tabindex="0" aria-label="Activity entries"></div>
+          </div>
+        </dialog>
       </div>
     </main>
     <dialog id="profile-dialog" aria-labelledby="profile-heading">
@@ -557,7 +558,22 @@
         <p id="profile-error" role="alert"></p>
       </div>
     </dialog>
-    <div class="toast" id="toast" role="status"></div>
+    <div id="notifications">
+      <div id="activity-notices" aria-live="polite"></div>
+      <div class="toast" id="toast" role="status"></div>
+    </div>
+    <template id="activity-notice">
+      <div class="toast show command-notice">
+        <button class="notice-body" aria-haspopup="dialog" aria-controls="activity-dialog" title="View activity log">
+          <strong></strong><time></time>
+          <span></span><b></b>
+          <small></small>
+        </button>
+        <button class="icon-button" aria-label="Dismiss notification">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6"/></svg>
+        </button>
+      </div>
+    </template>
     <script type="module" src="/dashboard/app.js"></script>
   </body>
 </html>
