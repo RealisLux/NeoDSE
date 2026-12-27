@@ -44,7 +44,10 @@ func (a *Agent) handleDesiredState(message protocol.DesiredState) error {
 		// Reconcile this socket before sending any content to it.
 		a.refreshSettings()
 		if message.Apply == "playback" && a.canApplyPlayback(message.Generation, message.Revision) {
-			err = a.sendUICommand(uiPlaybackRequest{Command: "playback", Interval: message.State.Content.Interval, StartAt: message.State.Content.StartAt})
+			err = a.sendUICommand(uiPlaybackRequest{
+				Command: "playback", Interval: message.State.Content.Interval,
+				StartAt: message.State.Content.StartAt, Overlays: message.State.Content.Overlays,
+			})
 		} else {
 			err = a.applyContentState(message.State.Content)
 		}
@@ -125,7 +128,7 @@ func randomDelay(spread time.Duration) time.Duration {
 	return time.Duration(value.Int64())
 }
 
-// canApplyPlayback permits timing-only changes only on the successfully applied
+// canApplyPlayback permits timing and overlay changes only on the successfully applied
 // preceding revision; skipped content or a new generation needs full restoration.
 func (a *Agent) canApplyPlayback(generation string, revision uint64) bool {
 	a.sessionMu.Lock()
@@ -277,7 +280,7 @@ func (a *Agent) applyContentState(content instruction.ContentState) error {
 	}
 	return a.sendUICommand(uiPlaylistRequest{
 		Command: "playlist", URLs: content.URLs, Durations: content.Durations,
-		Interval: content.Interval, StartAt: content.StartAt,
+		Interval: content.Interval, StartAt: content.StartAt, Overlays: content.Overlays,
 	})
 }
 

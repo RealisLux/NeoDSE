@@ -44,7 +44,7 @@ static const struct
     const char* members[8];
 } commands[] = {
     [UPDATE_DEFAULT] = { .name = "default" },
-    [UPDATE_PLAYLIST] = { "playlist", { "urls", "interval", "durations", "start_at" } },
+    [UPDATE_PLAYLIST] = { "playlist", { "urls", "interval", "durations", "start_at", "overlays" } },
     [UPDATE_PROXY_CONFIG] = { "proxy_config", { "url" } },
     [UPDATE_PROXY_AUTH] = { "proxy_auth", { "agent_id", "token" } },
     [UPDATE_SETTINGS] = { .name = "settings" },
@@ -56,7 +56,7 @@ static const struct
     [UPDATE_BORDER] = { "border", { "severity", "duration_seconds" } },
     [UPDATE_RESTART] = { .name = "restart" },
     [UPDATE_RELOAD] = { .name = "reload" },
-    [UPDATE_PLAYBACK] = { "playback", { "interval", "start_at" } },
+    [UPDATE_PLAYBACK] = { "playback", { "interval", "start_at", "overlays" } },
 };
 
 typedef struct
@@ -65,6 +65,7 @@ typedef struct
     JsonNode* root;
     UpdateKind update;
     DisplayAppearance settings;
+    FullscreenClock clock;
     const char* urls[MAX_VIEWS];
     int count;
     int interval;
@@ -171,7 +172,7 @@ static IpcResult apply_message(Message* m)
         playlist_reload();
         break;
     case UPDATE_PLAYBACK:
-        playlist_sync(m->interval, m->start_time);
+        playlist_sync(m->interval, m->start_time, m->clock);
         break;
     case UPDATE_DEFAULT:
         webview_restore_default();
@@ -183,7 +184,7 @@ static IpcResult apply_message(Message* m)
         {
             return IPC_PROXY_NOT_READY;
         }
-        playlist_apply(m->urls, m->count, m->interval, m->durations, m->start_time);
+        playlist_apply(m->urls, m->count, m->interval, m->durations, m->start_time, m->clock);
         g_print("[IPC] Playlist applied count=%d interval=%d start_at=%" G_GINT64_FORMAT "\n",
             m->count, m->interval, (gint64)m->start_time);
         break;
@@ -378,9 +379,29 @@ static gboolean read_scale(JsonObject* obj, const char* key, double* value)
 
 static gboolean read_fullscreen_clock(JsonObject* obj, FullscreenClock* clock)
 {
-    gint64 interval = integer_member(obj, "fullscreen_clock_interval", -1);
-    gint64 offset = integer_member(obj, "fullscreen_clock_offset", -1);
-    gint64 duration = integer_member(obj, "fullscreen_clock_duration", -1);
+    JsonNode* overlays = json_object_get_member(obj, "overlays");
+    if (overlays == NULL)
+    {
+        return TRUE;
+    }
+    if (!JSON_NODE_HOLDS_OBJECT(overlays)
+        || json_object_get_size(json_node_get_object(overlays)) != 1)
+    {
+        return FALSE;
+    }
+    JsonNode* node = json_object_get_member(json_node_get_object(overlays), "clock");
+    if (!node || !JSON_NODE_HOLDS_OBJECT(node))
+    {
+        return FALSE;
+    }
+    obj = json_node_get_object(node);
+    if (json_object_get_size(obj) != 5)
+    {
+        return FALSE;
+    }
+    gint64 interval = integer_member(obj, "interval_minutes", -1);
+    gint64 offset = integer_member(obj, "offset_minutes", -1);
+    gint64 duration = integer_member(obj, "duration_seconds", -1);
     if ((interval != 15 && interval != 30 && interval != 60 && interval != 120 && interval != 180
             && interval != 360)
         || offset < 0 || offset > 59 || duration < 1 || duration > 300)
@@ -390,9 +411,9 @@ static gboolean read_fullscreen_clock(JsonObject* obj, FullscreenClock* clock)
     clock->interval_minutes = (int)interval;
     clock->offset_minutes = (int)offset;
     clock->duration_seconds = (int)duration;
-    return read_toggle(obj, "fullscreen_clock", &clock->enabled)
-        && read_toggle(obj, "fullscreen_clock_seconds", &clock->seconds)
-        && read_toggle(obj, "fullscreen_clock_date", &clock->date);
+    clock->enabled = TRUE;
+    return read_toggle(obj, "show_seconds", &clock->seconds)
+        && read_toggle(obj, "show_date", &clock->date);
 }
 
 /* All fields are required. Validate the complete snapshot before GTK sees it. */
@@ -400,14 +421,13 @@ static gboolean read_settings(JsonObject* obj, DisplayAppearance* v)
 {
     gint64 grace = integer_member(obj, "disconnect_grace_seconds", -1);
     gint64 width = integer_member(obj, "border_width", -1);
-    if (json_object_get_size(obj) != 25 || grace < 0 || grace > 3600 || width < 1 || width > 64)
+    if (json_object_get_size(obj) != 19 || grace < 0 || grace > 3600 || width < 1 || width > 64)
     {
         return FALSE;
     }
     v->disconnect_grace_seconds = (int)grace;
     v->border_width = (int)width;
-    return read_fullscreen_clock(obj, &v->fullscreen_clock)
-        && read_factor(obj, "output_factor", &v->output_factor, 1.0, 1.9)
+    return read_factor(obj, "output_factor", &v->output_factor, 1.0, 1.9)
         && read_scale(obj, "artwork_scale", &v->artwork_scale)
         && read_scale(obj, "logo_scale", &v->logo_scale)
         && read_scale(obj, "name_scale", &v->name_scale)
@@ -478,7 +498,7 @@ static gboolean read_arguments(JsonObject* obj, Message* m)
         return read_alert(obj, m);
     case UPDATE_PLAYLIST:
     case UPDATE_PLAYBACK:
-        return read_playback(obj, m);
+        return read_fullscreen_clock(obj, &m->clock) && read_playback(obj, m);
     }
     return FALSE;
 }

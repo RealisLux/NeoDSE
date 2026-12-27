@@ -21,15 +21,6 @@ const groups = {
     ["clock", "Corner clock"], ["clock_scale", "Corner clock scale"], ["show_name", "Display name"],
     ["name_scale", "Name scale"], ["device_info", "Device information"],
     ["status_message", "Status diagnostics"], ["status_overlays", "Overlays on waiting screen"],
-    ["fullscreen_clock", "Enable full-screen clock"],
-    ["fullscreen_clock_interval", "Frequency", [
-      [15, "Every 15 minutes"], [30, "Every 30 minutes"], [60, "Every hour"],
-      [120, "Every 2 hours"], [180, "Every 3 hours"], [360, "Every 6 hours"],
-    ]],
-    ["fullscreen_clock_offset", "Minute offset (0–59)", [0, 59]],
-    ["fullscreen_clock_duration", "Duration (seconds, 1–300)", [1, 300]],
-    ["fullscreen_clock_seconds", "Show seconds"],
-    ["fullscreen_clock_date", "Show date"],
   ],
   Alerts: [
     ["banner_scale", "Banner scale"], ["border_width", "Border width (px)", [1, 64]],
@@ -179,18 +170,13 @@ export async function displayConfiguration(context) {
         section.append(element("p", "Choose 1× to 3× in steps of 0.1. The default is 1×. GTK and WebKit apply fractional scaling. Changing clockwise rotation or moving between the 1×, 2× and 3× Weston scales briefly interrupts playback and live view."));
       }
       for (const [key, label, options] of entries) {
-        if (key === "fullscreen_clock") {
-          section.append(element("h3", "Full-screen clock"),
-            element("p", "Covers the playlist while playback continues. Intervals start at local midnight plus the minute offset. For example, every hour with offset 5 shows the clock at 09:05, 10:05 and so on."));
-        }
         const row = element("div", "", "setting-line");
         const value = cfg.values[key];
         const choices = typeof value === "boolean" ? [["true", "On"], ["false", "Off"]] :
           key.startsWith("sound_") ? [
             ["info", "Built-in information"], ["warning", "Built-in warning"], ["critical", "Built-in critical"],
             ...sounds.map((sound) => [sound.id, sound.name]),
-          ] : key === "fullscreen_clock_interval" ? options :
-          typeof value === "string" && options ? options.map((item) => [item, item]) : null;
+          ] : typeof value === "string" && options ? options.map((item) => [item, item]) : null;
         const control = element(choices ? "select" : "input", "", "field");
         control.id = "setting-" + key;
         const caption = element("label", label);
@@ -237,7 +223,7 @@ export async function displayConfiguration(context) {
       busy(async () => {
         const overrides = {};
         for (const { key, control, inherit, type } of fields) {
-          if (!inherit.checked) overrides[key] = type === "number" ? Number(control.value) :
+          if (!inherit.checked) overrides[key] = type === "number" ? control.valueAsNumber :
             type === "boolean" ? control.value === "true" : control.value;
         }
         const next = { ...cfg.inherited, ...overrides };

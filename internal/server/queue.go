@@ -92,12 +92,16 @@ func (d *dispatcher) run() {
 	d.active--
 }
 
-func (s *Server) enqueueDesired(records []store.DesiredRecord, eventID, apply string) {
+func (s *Server) enqueueDesired(records []store.DesiredRecord, eventID string) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	for _, record := range records {
 		if s.sessions[record.AgentID] == nil {
 			continue // Reconnect always loads the latest committed state.
+		}
+		apply := ""
+		if record.PlaybackOnly {
+			apply = "playback"
 		}
 		record.State = instruction.DesiredState{} // Reload at send time; don't retain playlists.
 		s.dispatch.enqueue(record.AgentID, func() {

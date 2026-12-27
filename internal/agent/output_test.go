@@ -90,10 +90,6 @@ func TestOutputScaleReachesRunningRenderer(t *testing.T) {
 	defer socket.Close()
 	snapshot := settings.Snapshot{Values: settings.Defaults()}
 	snapshot.Values.Zoom = 1.2
-	snapshot.Values.Clock = false
-	snapshot.Values.FullscreenClock = true
-	snapshot.Values.FullscreenClockInterval = 120
-	snapshot.Values.FullscreenClockOffset = 5
 	for _, test := range []struct{ scale, factor float64 }{{1, 1}, {1.4, 1.4}, {2.5, 1.25}, {1, 1}} {
 		snapshot.Values.WestonScale = test.scale
 		done := make(chan struct{})
@@ -117,14 +113,8 @@ func TestOutputScaleReachesRunningRenderer(t *testing.T) {
 		}
 		_ = peer.Close()
 		<-done
-		if err != nil || a.settingsSocket == nil || len(fields) != 25 || fields["cmd"] != "settings" || fields["output_factor"] != test.factor || fields["zoom"] != 1.2 {
+		if err != nil || a.settingsSocket == nil || len(fields) != 19 || fields["cmd"] != "settings" || fields["output_factor"] != test.factor || fields["zoom"] != 1.2 {
 			t.Fatalf("output scale %g sent %v: %v", test.scale, fields, err)
-		}
-		if fields["clock"] != false || fields["fullscreen_clock"] != true ||
-			fields["fullscreen_clock_interval"] != 120.0 || fields["fullscreen_clock_offset"] != 5.0 ||
-			fields["fullscreen_clock_duration"] != 15.0 || fields["fullscreen_clock_seconds"] != true ||
-			fields["fullscreen_clock_date"] != false {
-			t.Fatalf("unexpected clock settings: %v", fields)
 		}
 	}
 }

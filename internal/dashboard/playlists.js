@@ -6,20 +6,45 @@
 const $ = (id) => document.getElementById(id);
 const seconds = (n) => Number.isInteger(n) && n >= 5 && n <= 86400;
 
+function clockSummary(clock) {
+  const minutes = clock.interval_minutes;
+  const frequency = minutes < 60 ? minutes + " min" : minutes === 60 ? "hour" : minutes / 60 + " hours";
+  const offset = clock.offset_minutes ? " · +" + clock.offset_minutes + " min" : "";
+  return "Clock every " + frequency + offset + " · " + clock.duration_seconds + "s";
+}
+
 export function playlistSummary(content) {
   const count = content.urls.length;
-  if (count === 1) return "1 page, shown continuously";
   const total = content.urls.reduce((sum, _, i) => sum + (content.durations?.[i] || content.interval), 0);
-  return count + " pages · " + total + "s per loop";
+  const loop = count === 1 ? "1 page, shown continuously" : count + " pages · " + total + "s per loop";
+  return content.overlays?.clock ? loop + "\n" + clockSummary(content.overlays.clock) : loop;
 }
 
 export function createPlaylistEditor({ command, notify, refreshState, confirmationTarget }) {
   const editor = $("playlist-editor"), interval = $("interval"), publish = $("publish");
   const rows = $("playlist-rows");
+  const overlays = $("playlist-overlays"), clock = $("playlist-clock");
+  const frequency = $("playlist-clock-interval"), offset = $("playlist-clock-offset");
+  const duration = $("playlist-clock-duration");
+  let scheduledStart = 0;
   let version = "unloaded";
   let label = "";
   let target = null, dirty = false, busy = false, drag, mixed = false, loaded = false;
   const pages = () => Array.from(rows.children);
+
+  function clockValue() {
+    return {
+      interval_minutes: Number(frequency.value), offset_minutes: offset.valueAsNumber,
+      duration_seconds: duration.valueAsNumber, show_seconds: $("playlist-clock-seconds").checked,
+      show_date: $("playlist-clock-date").checked,
+    };
+  }
+
+  function updateClock() {
+    $("playlist-clock-options").classList.toggle("hidden", !clock.checked);
+    $("playlist-clock-summary").textContent = !clock.checked ? "" :
+      offset.validity.valid && duration.validity.valid ? "· " + clockSummary(clockValue()) : "· Check clock schedule";
+  }
 
   function timing() {
     const list = pages(), single = list.length === 1;
@@ -60,6 +85,7 @@ export function createPlaylistEditor({ command, notify, refreshState, confirmati
     const from = pages().indexOf(row);
     if (to < 0 || to >= rows.children.length || from === to) return;
     rows.insertBefore(row, rows.children[to + (to > from ? 1 : 0)] || null);
+    scheduledStart = 0;
     dirty = true;
     timing();
     row.querySelector("button:enabled")?.focus();
@@ -77,6 +103,7 @@ export function createPlaylistEditor({ command, notify, refreshState, confirmati
     });
     row.querySelector("[data-remove]").onclick = () => {
       row.remove();
+      scheduledStart = 0;
       dirty = true;
       timing();
     };
@@ -108,12 +135,18 @@ export function createPlaylistEditor({ command, notify, refreshState, confirmati
   $("playlist-add").onclick = () => {
     if (rows.children.length >= 6) return;
     const row = addPage();
+    scheduledStart = 0;
     dirty = true;
     timing();
     row.querySelector(".page-url").focus();
   };
   editor.addEventListener("input", (e) => {
     dirty = true;
+    if (overlays.contains(e.target)) {
+      updateClock();
+      return;
+    }
+    scheduledStart = 0;
     if (e.target.type === "number") timing();
   });
 
@@ -138,10 +171,26 @@ export function createPlaylistEditor({ command, notify, refreshState, confirmati
     }
     const allow = $("playlist-allow").value.split("\n").map((s) => s.trim()).filter(Boolean);
     if (allow.length) result.proxy_allow = allow;
+    if (clock.checked) {
+      if (!offset.validity.valid || !duration.validity.valid) overlays.open = true;
+      if (!offset.reportValidity() || !duration.reportValidity()) return;
+      result.overlays = { clock: clockValue() };
+    }
+    // Editing just the overlay must not reset a synchronized loop or start a future playlist.
+    if (dirty && scheduledStart) result.start_at = scheduledStart;
     return result;
   }
 
   function show(content) {
+    scheduledStart = content?.start_at || 0;
+    const saved = content?.overlays?.clock;
+    clock.checked = Boolean(saved);
+    frequency.value = saved?.interval_minutes ?? 60;
+    offset.value = saved?.offset_minutes ?? 0;
+    duration.value = saved?.duration_seconds ?? 15;
+    $("playlist-clock-seconds").checked = saved?.show_seconds ?? true;
+    $("playlist-clock-date").checked = saved?.show_date ?? false;
+    updateClock();
     interval.value = content?.interval || 15;
     $("playlist-allow").value = (content?.proxy_allow || []).join("\n");
     rows.replaceChildren();

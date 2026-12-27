@@ -236,7 +236,7 @@ func (s *Store) SetSchedule(ctx context.Context, tenant string, q Scope, agent s
 }
 
 // PublishScope saves the default and the current recipients in the same transaction.
-// Clock-only updates never recreate revoked proxy grants.
+// Synchronization requests never recreate revoked proxy grants.
 func (s *Store) PublishScope(ctx context.Context, tenant, event string, q Scope, change DesiredChange, now time.Time) ([]DesiredRecord, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -451,7 +451,7 @@ func readScope(ctx context.Context, tx *sql.Tx, tenant string, q Scope) (ScopeSt
 	defaultContent := q.GroupID != "" && firstContent != ""
 	defaultSchedule := q.GroupID != "" && firstSchedule != ""
 	members, err := tx.QueryContext(ctx, `
- SELECT c.agent_id,d.generation,d.revision,d.content_mode,d.interval_seconds,d.start_at,
+ SELECT c.agent_id,d.generation,d.revision,d.content_mode,d.interval_seconds,d.start_at,d.overlays,
    (SELECT json_group_array(url ORDER BY position) FROM desired_playlist_items WHERE agent_id=c.agent_id),
    (SELECT json_group_array(duration_seconds ORDER BY position) FROM desired_playlist_items WHERE agent_id=c.agent_id),
    (SELECT json_group_array(url ORDER BY position) FROM desired_proxy_items WHERE agent_id=c.agent_id),
@@ -467,16 +467,16 @@ func readScope(ctx context.Context, tx *sql.Tx, tenant string, q Scope) (ScopeSt
 	for members.Next() {
 		var c instruction.ContentState
 		var j Schedule
-		var id, gen, urls, durations, origins string
+		var id, gen, overlays, urls, durations, origins string
 		var rev int64
 		var version, days sql.NullString
-		if err = members.Scan(&id, &gen, &rev, &c.Mode, &c.Interval, &c.StartAt, &urls, &durations, &origins, &version, &days, &j.PowerOn, &j.PowerOff, &j.Enabled, &j.ReminderEnabled); err != nil {
+		if err = members.Scan(&id, &gen, &rev, &c.Mode, &c.Interval, &c.StartAt, &overlays, &urls, &durations, &origins, &version, &days, &j.PowerOn, &j.PowerOff, &j.Enabled, &j.ReminderEnabled); err != nil {
 			return out, err
 		}
 		out.Displays++
 		_ = ce.Encode([]any{id, gen, rev})
 		_ = se.Encode([]any{id, gen, version})
-		if json.Unmarshal([]byte(urls), &c.URLs) != nil || json.Unmarshal([]byte(durations), &c.Durations) != nil || json.Unmarshal([]byte(origins), &c.ProxyAllow) != nil {
+		if json.Unmarshal([]byte(overlays), &c.Overlays) != nil || json.Unmarshal([]byte(urls), &c.URLs) != nil || json.Unmarshal([]byte(durations), &c.Durations) != nil || json.Unmarshal([]byte(origins), &c.ProxyAllow) != nil {
 			return out, ErrInvalidState
 		}
 		var job *Schedule

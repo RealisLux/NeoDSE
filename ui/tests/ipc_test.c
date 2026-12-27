@@ -61,12 +61,6 @@ void webview_apply_settings(const DisplayAppearance* v)
 {
     g_assert_cmpint(v->border_width, ==, 9);
     g_assert_false(v->clock);
-    g_assert_true(v->fullscreen_clock.enabled);
-    g_assert_cmpint(v->fullscreen_clock.interval_minutes, ==, 120);
-    g_assert_cmpint(v->fullscreen_clock.offset_minutes, ==, 5);
-    g_assert_cmpint(v->fullscreen_clock.duration_seconds, ==, 15);
-    g_assert_false(v->fullscreen_clock.seconds);
-    g_assert_true(v->fullscreen_clock.date);
     g_assert_cmpfloat(v->output_factor, ==, 1.3);
     g_assert_cmpfloat(v->zoom, ==, 1.25);
     g_set_str(&last_value, "settings");
@@ -126,19 +120,21 @@ void webview_set_proxy_auth(const char* agent_id, const char* token)
     g_set_str(&last_value, agent_id);
 }
 
+static FullscreenClock last_clock;
 static int last_playlist_interval;
 static int first_page_duration;
 static int last_sync_interval;
 
 /* playlist_apply records validated playlist dispatches. */
-void playlist_apply(
-    const char* const* urls, int count, int interval, const int* durations, time_t start_time)
+void playlist_apply(const char* const* urls, int count, int interval, const int* durations,
+    time_t start_time, FullscreenClock clock)
 {
     for (int i = 0; i < count; i++)
     {
         g_assert_true(neodse_valid_remote_url(urls[i]));
     }
     (void)start_time;
+    last_clock = clock;
     playlist_calls++;
     g_assert_nonnull(durations);
     first_page_duration = durations[0];
@@ -148,9 +144,10 @@ void playlist_apply(
 
 /* playlist_reload records in-place document reload dispatches. */
 void playlist_reload(void) { reload_calls++; }
-void playlist_sync(int interval, time_t start_time)
+void playlist_sync(int interval, time_t start_time, FullscreenClock clock)
 {
     g_assert_cmpint(start_time, ==, 100);
+    last_clock = clock;
     playback_calls++;
     last_sync_interval = interval;
 }
@@ -283,9 +280,6 @@ static void test_valid_messages(void)
           "\"output_factor\":1.3,\"banner_scale\":1,\"zoom\":1.25,"
           "\"border_flash\":true,\"animation\":false,\"logo\":true,\"alert_"
           "symbol\":true,\"show_name\":false,"
-          "\"fullscreen_clock\":true,\"fullscreen_clock_interval\":120,"
-          "\"fullscreen_clock_offset\":5,\"fullscreen_clock_duration\":15,"
-          "\"fullscreen_clock_seconds\":false,\"fullscreen_clock_date\":true,"
           "\"clock\":false,\"device_info\":false,\"status_message\":true,\"status_"
           "overlays\":false}";
     const char* invalid[][2] = {
@@ -298,15 +292,6 @@ static void test_valid_messages(void)
         { "\"zoom\":1.25", "\"zoom\":3.01" },
         { "\"zoom\":1.25", "\"zoom\":\"2\"" },
         { "\"clock\":false", "\"clock\":0" },
-        { "\"fullscreen_clock\":true", "\"fullscreen_clock\":1" },
-        { "\"fullscreen_clock_interval\":120", "\"fullscreen_clock_interval\":0" },
-        { "\"fullscreen_clock_interval\":120", "\"fullscreen_clock_interval\":45" },
-        { "\"fullscreen_clock_offset\":5", "\"fullscreen_clock_offset\":-1" },
-        { "\"fullscreen_clock_offset\":5", "\"fullscreen_clock_offset\":60" },
-        { "\"fullscreen_clock_duration\":15", "\"fullscreen_clock_duration\":0" },
-        { "\"fullscreen_clock_duration\":15", "\"fullscreen_clock_duration\":301" },
-        { "\"fullscreen_clock_seconds\":false", "\"fullscreen_clock_seconds\":0" },
-        { "\"fullscreen_clock_date\":true,", "" },
         { "\"clock\":false", "\"unknown\":false" },
         { "\"clock\":false", "\"clock\":false,\"unknown\":1" },
     };
@@ -384,6 +369,50 @@ static void test_valid_messages(void)
     g_assert_true(process("{\"cmd\":\"default\"}"));
     drain_main_context();
     g_assert_cmpint(default_calls, ==, 1);
+}
+
+static void test_playlist_clock(void)
+{
+    const char* message = "{\"cmd\":\"playlist\",\"urls\":[\"https://example.test\"],"
+                          "\"overlays\":{\"clock\":{\"interval_minutes\":120,\"offset_minutes\":5,"
+                          "\"duration_seconds\":15,\"show_seconds\":false,\"show_date\":true}}}";
+    const char* invalid[][2] = {
+        { "\"interval_minutes\":120", "\"interval_minutes\":0" },
+        { "\"interval_minutes\":120", "\"interval_minutes\":45" },
+        { "\"offset_minutes\":5", "\"offset_minutes\":-1" },
+        { "\"offset_minutes\":5", "\"offset_minutes\":60" },
+        { "\"duration_seconds\":15", "\"duration_seconds\":0" },
+        { "\"duration_seconds\":15", "\"duration_seconds\":301" },
+        { "\"show_seconds\":false", "\"show_seconds\":0" },
+        { "\"show_date\":true", "\"show_date\":true,\"extra\":true" },
+        { "\"clock\":", "\"unknown\":" },
+    };
+    for (size_t i = 0; i < G_N_ELEMENTS(invalid); i++)
+    {
+        g_autoptr(GString) bad = g_string_new(message);
+        g_assert_cmpuint(g_string_replace(bad, invalid[i][0], invalid[i][1], 1), ==, 1);
+        g_assert_false(process(bad->str));
+    }
+    remote_content_ready = TRUE;
+    int before = playlist_calls;
+    g_assert_true(process(message));
+    assert_playlist_applied(before);
+    g_assert_true(last_clock.enabled);
+    g_assert_cmpint(last_clock.interval_minutes, ==, 120);
+    g_assert_cmpint(last_clock.offset_minutes, ==, 5);
+    g_assert_cmpint(last_clock.duration_seconds, ==, 15);
+    g_assert_false(last_clock.seconds);
+    g_assert_true(last_clock.date);
+    g_assert_true(process("{\"cmd\":\"playback\",\"start_at\":100,\"overlays\":{\"clock\":{"
+                          "\"interval_minutes\":60,\"offset_minutes\":0,\"duration_seconds\":10,"
+                          "\"show_seconds\":true,\"show_date\":false}}}"));
+    drain_main_context();
+    g_assert_true(last_clock.enabled);
+    g_assert_cmpint(last_clock.duration_seconds, ==, 10);
+    g_assert_true(process("{\"cmd\":\"playback\",\"start_at\":100}"));
+    drain_main_context();
+    g_assert_false(last_clock.enabled);
+    remote_content_ready = FALSE;
 }
 
 /* test_banner_message_length counts Unicode characters at the acceptance boundary. */
@@ -668,6 +697,7 @@ int main(int argc, char** argv)
     g_test_add_func("/ipc/malformed", test_malformed_messages);
     g_test_add_func("/ipc/json-error-privacy", test_json_errors_do_not_echo_input);
     g_test_add_func("/ipc/valid", test_valid_messages);
+    g_test_add_func("/ipc/playlist-clock", test_playlist_clock);
     g_test_add_func("/ipc/bounds", test_bounds);
     g_test_add_func("/ipc/banner-message-length", test_banner_message_length);
     g_test_add_func("/ipc/request-framing", test_request_framing);

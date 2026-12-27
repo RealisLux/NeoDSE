@@ -367,22 +367,12 @@ The following names also apply to the management API.
 | `animation` | true | Animate the waiting dots when GTK animations are enabled |
 | `logo` | true | Status N in the lower corner |
 | `show_name`, `clock` | true | Friendly name and local time in the corners |
-| `fullscreen_clock` | false | Show a scheduled clock over the playlist |
-| `fullscreen_clock_interval` | 60 | Minutes between appearances. Choose 15, 30, 60, 120, 180 or 360 |
-| `fullscreen_clock_offset` | 0 | Shift the schedule forward by 0 through 59 minutes |
-| `fullscreen_clock_duration` | 15 | Show the clock for 1 through 300 seconds |
-| `fullscreen_clock_seconds` | true | Include seconds in the 24-hour time |
-| `fullscreen_clock_date` | false | Show the local date (YYYY-MM-DD) below the time |
 | `device_info` | false | Friendly name (or hostname if unnamed) and LAN address on the waiting screen |
 | `status_message` | false | Detailed status diagnostics on the waiting screen |
 | `status_overlays` | false | Allow banners, border, center symbol, name and corner clock on status screens |
 
-For an [hourly full-screen clock](OPERATIONS.md#show-the-clock-every-hour), enable
-`fullscreen_clock`. The display calculates intervals from local midnight plus
-the offset. For example, an interval of 120 and an offset of 5 show the clock
-at 00:05, 02:05 and every two hours after that. Skipped local times are missed
-and repeated local times repeat the clock. Joining a playlist during a clock
-window shows only the remaining time.
+The corner clock is independent of the [full-screen clock](OPERATIONS.md#show-the-clock-every-hour)
+published with a playlist.
 
 Native GTK status screens cover display startup, connecting to the controller,
 waiting for a playlist assignment or scheduled start, and loss of controller

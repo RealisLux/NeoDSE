@@ -154,9 +154,10 @@ for any reload already in progress before replacing the playlist. Applying a
 revision resolves earlier unresolved publications for that display: older
 revisions become `expired` and the same revision becomes `accepted`.
 
-A timing-only update requires the previous revision of the same generation to be
-applied on the same renderer; otherwise the agent restores the full playlist.
-Newer commits clear obsolete timing-only hints.
+Playback synchronization and edits to the scheduled clock can reuse loaded
+pages when the same renderer applied the preceding revision of that generation.
+The agent sends the timing and overlays together. Otherwise it restores the
+full playlist. Newer commits clear obsolete playback hints.
 
 A display belongs to at most one tenant group. Membership changes advance
 the group revision checked on each operation. Group publication commits
@@ -266,7 +267,7 @@ manifest. Key rotation preserves overrides through the logical display ID.
 
 The signed welcome contains the initial snapshot. Subsequent signed settings
 frames share session sequencing with commands and carry an independent revision.
-A change to the clock or sound selection leaves playlist revisions and receipts
+A change to the corner clock or sound selection leaves playlist revisions and receipts
 untouched. The agent validates updates, switches runtime settings in memory
 and sends typed appearance values to GTK. A signed heartbeat reports the latest
 revision, device availability and any pending renderer or audio work.

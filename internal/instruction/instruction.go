@@ -56,14 +56,29 @@ const (
 	ContentPlaylist ContentMode = "playlist"
 )
 
+// ClockOverlay runs on display-local time, independently of the page rotation.
+type ClockOverlay struct {
+	IntervalMinutes int  `json:"interval_minutes"`
+	OffsetMinutes   int  `json:"offset_minutes"`
+	DurationSeconds int  `json:"duration_seconds"`
+	ShowSeconds     bool `json:"show_seconds"`
+	ShowDate        bool `json:"show_date"`
+}
+
+// PlaylistOverlays contains the optional native layers of a playlist.
+type PlaylistOverlays struct {
+	Clock *ClockOverlay `json:"clock,omitempty"`
+}
+
 // ContentState is the complete controller-owned UI instruction.
 type ContentState struct {
-	Mode       ContentMode `json:"mode"`
-	URLs       []string    `json:"urls,omitempty"`
-	Durations  []int       `json:"durations,omitempty"` // Overrides in URL order, zero inherits Interval.
-	ProxyAllow []string    `json:"proxy_allow,omitempty"`
-	Interval   int         `json:"interval,omitempty"`
-	StartAt    int64       `json:"start_at,omitempty"`
+	Overlays   PlaylistOverlays `json:"overlays,omitzero"`
+	Mode       ContentMode      `json:"mode"`
+	URLs       []string         `json:"urls,omitempty"`
+	Durations  []int            `json:"durations,omitempty"` // Overrides in URL order, zero inherits Interval.
+	ProxyAllow []string         `json:"proxy_allow,omitempty"`
+	Interval   int              `json:"interval,omitempty"`
+	StartAt    int64            `json:"start_at,omitempty"`
 }
 
 // DesiredState is the complete durable content instruction reconciled after a reconnect.
@@ -118,7 +133,7 @@ func (content ContentState) ProxyTargets() ([]string, error) {
 func (content ContentState) validate(targets map[string]struct{}) error {
 	switch content.Mode {
 	case ContentDefault:
-		if len(content.URLs) != 0 || len(content.Durations) != 0 || len(content.ProxyAllow) != 0 || content.Interval != 0 || content.StartAt != 0 {
+		if len(content.URLs) != 0 || len(content.Durations) != 0 || len(content.ProxyAllow) != 0 || content.Interval != 0 || content.StartAt != 0 || content.Overlays.Clock != nil {
 			return errors.New("default content contains playlist fields")
 		}
 		return nil
@@ -147,6 +162,13 @@ func (content ContentState) validate(targets map[string]struct{}) error {
 			if seconds != 0 && (seconds < MinPlaylistInterval || seconds > MaxPlaylistInterval) {
 				return ErrPlaylistInterval
 			}
+		}
+	}
+	if clock := content.Overlays.Clock; clock != nil {
+		if !slices.Contains([]int{15, 30, 60, 120, 180, 360}, clock.IntervalMinutes) ||
+			clock.OffsetMinutes < 0 || clock.OffsetMinutes > 59 ||
+			clock.DurationSeconds < 1 || clock.DurationSeconds > 300 {
+			return errors.New("invalid playlist clock schedule")
 		}
 	}
 	if content.StartAt < 0 || content.StartAt > MaxPlaylistStartAt {

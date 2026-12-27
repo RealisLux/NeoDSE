@@ -75,7 +75,7 @@ func (s *Server) writeGroup(w http.ResponseWriter, r *http.Request) {
 			if len(records) > 0 {
 				auditFields(w, "event_id", event)
 			}
-			s.enqueueDesired(records, event, "")
+			s.enqueueDesired(records, event)
 		}
 		return err
 	})

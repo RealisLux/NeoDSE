@@ -1644,13 +1644,7 @@ components:
         zoom: { type: number, minimum: 0.5, maximum: 3 }
         serial_enabled: { type: boolean }
         cec_enabled: { type: boolean }
-        clock: { type: boolean, default: true, description: "Show the corner clock." }
-        fullscreen_clock: { type: boolean, default: false, description: "Cover the playing playlist with the display's local time at scheduled intervals." }
-        fullscreen_clock_interval: { type: integer, enum: [15, 30, 60, 120, 180, 360], default: 60, description: "Minutes between appearances, measured from local midnight plus the offset." }
-        fullscreen_clock_offset: { type: integer, minimum: 0, maximum: 59, default: 0, description: "Shift the schedule forward by this many minutes." }
-        fullscreen_clock_duration: { type: integer, minimum: 1, maximum: 300, default: 15, description: "Seconds to show the full-screen clock." }
-        fullscreen_clock_seconds: { type: boolean, default: true, description: "Include seconds in the full-screen time." }
-        fullscreen_clock_date: { type: boolean, default: false, description: "Include the local date in YYYY-MM-DD format." }
+        clock: { type: boolean, default: true, description: Show the corner clock }
         show_name: { type: boolean }
         animation: { type: boolean }
         alert_symbol: { type: boolean }
@@ -1984,6 +1978,23 @@ components:
           - { type: integer, enum: [0] }
           - { type: integer, minimum: 5, maximum: 86400 }
       example: [0, 45]
+    PlaylistOverlays:
+      type: object
+      additionalProperties: false
+      description: Optional scheduled overlays. Omitting the clock on publication removes it.
+      properties:
+        clock:
+          type: object
+          additionalProperties: false
+          description: Full-screen local clock over the playing playlist. Rotation continues underneath.
+          required: [interval_minutes, duration_seconds]
+          properties:
+            interval_minutes: { type: integer, enum: [15, 30, 60, 120, 180, 360], description: Minutes between appearances from local midnight plus the offset }
+            offset_minutes: { type: integer, minimum: 0, maximum: 59, default: 0 }
+            duration_seconds: { type: integer, minimum: 1, maximum: 300 }
+            show_seconds: { type: boolean, default: false }
+            show_date: { type: boolean, default: false, description: Include the local date in YYYY-MM-DD format }
+          example: { interval_minutes: 60, offset_minutes: 0, duration_seconds: 15, show_seconds: true, show_date: false }
     PlaylistContentState:
       type: object
       additionalProperties: false
@@ -2001,6 +2012,7 @@ components:
           description: Additional resource origins; playlist URL origins are always authorized automatically
           items: { type: string, format: uri, pattern: '^https?://' }
         durations: { $ref: '#/components/schemas/PageDurations' }
+        overlays: { $ref: '#/components/schemas/PlaylistOverlays' }
         interval: { type: integer, minimum: 0, maximum: 86400, example: 30, description: 'Default seconds per page, 5-86400; absent for a single page' }
         start_at: { type: integer, format: int64, minimum: 0, maximum: 4102444800, example: 0 }
     PlaylistRequest:
@@ -2020,6 +2032,7 @@ components:
           description: Additional resource origins; playlist URL origins are always authorized automatically
           items: { type: string, format: uri, pattern: '^https?://' }
         durations: { $ref: '#/components/schemas/PageDurations' }
+        overlays: { $ref: '#/components/schemas/PlaylistOverlays' }
         interval: { type: integer, minimum: 0, maximum: 86400, example: 30, description: 'Default seconds per page. Required, 5-86400, when the playlist has several URLs; omit it for a single URL, which stays displayed' }
         start_at: { type: integer, format: int64, minimum: 0, maximum: 4102444800, example: 0, description: Omit or use 0 to start immediately; otherwise use a Unix timestamp through 2100 }
     SyncRequest:

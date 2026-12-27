@@ -128,9 +128,7 @@
       return json([{ id: "bell", name: "Lobby bell", bytes: 4096 }]);
     if (path === "/api/v1/tenants/demo/display-settings" || path === "/api/v1/tenants/demo/agents/alpha/settings") {
       const display = path.endsWith("/alpha/settings");
-      const inherited = { diagnostics_retention_minutes: 60, weston_scale: 1, weston_transform: "normal", clock: true,
-        fullscreen_clock: false, fullscreen_clock_interval: 60, fullscreen_clock_offset: 0, fullscreen_clock_duration: 15,
-        fullscreen_clock_seconds: true, fullscreen_clock_date: false, border_width: 6, zoom: 1, log_level: "info", sound_info: "info" };
+      const inherited = { diagnostics_retention_minutes: 60, weston_scale: 1, weston_transform: "normal", clock: true, border_width: 6, zoom: 1, log_level: "info", sound_info: "info" };
       if (options.method === "PUT") lastSettingsEdit = JSON.parse(options.body);
       const overrides = display && lastSettingsEdit ? lastSettingsEdit.overrides : {};
       return json({ version: "etag", revision: "current", inherited, overrides, values: { ...inherited, ...overrides },
@@ -572,17 +570,6 @@
         assert(clock.disabled && clock.value === "true", "missing inherited value");
         clock.closest(".setting-line").querySelector("input").click();
         clock.value = "false";
-        const fullscreen = $("setting-fullscreen_clock");
-        const frequency = $("setting-fullscreen_clock_interval");
-        const duration = $("setting-fullscreen_clock_duration");
-        assert(fullscreen.value === "false" && frequency.value === "60" && duration.value === "15", "clock defaults");
-        for (const control of [fullscreen, frequency, duration])
-          control.closest(".setting-line").querySelector('input[type="checkbox"]').click();
-        fullscreen.value = "true";
-        frequency.value = "120";
-        duration.value = "0";
-        assert(!duration.checkValidity(), "accepted zero clock duration");
-        duration.value = "20";
         const scale = $("setting-weston_scale");
         scale.closest(".setting-line").querySelector('input[type="checkbox"]').click();
         scale.value = "0.9";
@@ -602,13 +589,10 @@
           !document.querySelector(".admin-panel").inert, "save overrides");
         assert(lastSettingsEdit.version === "etag" && lastSettingsEdit.overrides.clock === false &&
           lastSettingsEdit.overrides.weston_scale === 1.5 && lastSettingsEdit.overrides.weston_transform === "rotate-90" &&
-          lastSettingsEdit.overrides.fullscreen_clock === true && lastSettingsEdit.overrides.fullscreen_clock_interval === 120 &&
-          lastSettingsEdit.overrides.fullscreen_clock_duration === 20 &&
-          lastSettingsEdit.overrides.sound_info === "bell" && Object.keys(lastSettingsEdit.overrides).length === 7, "sparse overrides");
+          lastSettingsEdit.overrides.sound_info === "bell" && Object.keys(lastSettingsEdit.overrides).length === 4, "sparse overrides");
         document.querySelector(".settings-form .admin-row:last-child button:last-child").click();
         assert($("setting-weston_transform").value === "normal" && $("setting-weston_scale").disabled, "reset output settings");
         assert($("setting-clock").disabled && $("setting-clock").value === "true", "reset to inherited value");
-        assert($("setting-fullscreen_clock_interval").disabled && $("setting-fullscreen_clock_interval").value === "60", "reset clock frequency");
         document.querySelector('[data-view="sounds"]').click();
         await until(() => $("administration").textContent.includes("Lobby bell"), "tenant sound list");
         assert($("administration").querySelector('input[type="file"]'), "upload control unavailable");
@@ -878,6 +862,18 @@
         assert($("urls").value === "https://ops.example/", "page did not move");
         assert($("playlist-total").textContent.includes("57s"), "incorrect loop duration");
         playlistRequest = null;
+        $("playlist-overlays").open = true;
+        $("playlist-clock").click();
+        assert($("playlist-clock-interval").value === "60" && $("playlist-clock-duration").value === "15" &&
+          $("playlist-clock-seconds").checked && !$("playlist-clock-date").checked, "clock defaults");
+        input($("playlist-clock-duration"), "301");
+        $("publish").click();
+        assert(!playlistRequest && !$("playlist-clock-duration").checkValidity(), "invalid clock published");
+        input($("playlist-clock-duration"), "20");
+        input($("playlist-clock-interval"), "120");
+        input($("playlist-clock-offset"), "5");
+        $("playlist-clock-date").click();
+        assert($("playlist-total").textContent.includes("57s"), "clock changed the loop");
         input($("playlist-allow"), "wrong-origin");
         $("publish").click();
         assert(!playlistRequest && $("toast").textContent.includes("supporting origin"), "bad origin was not rejected");
@@ -888,6 +884,9 @@
         await until(() => playlistRequest && !$("publish").disabled, "direct publication");
         assert(playlistRequest.durations.join() === "42,0" && playlistRequest.urls[0] === "https://ops.example/",
           "duration separated from page");
+        const clock = playlistRequest.overlays.clock;
+        assert(clock.interval_minutes === 120 && clock.offset_minutes === 5 && clock.duration_seconds === 20 &&
+          clock.show_seconds && clock.show_date && !$("playlist-clock").checked, "clock publication or reset");
         assert($("playlist-total").textContent.includes("continuously"), "single-page timer retained");
         playlistRequest = null;
         document.querySelector('[data-view="fleet"]').click();
@@ -898,9 +897,19 @@
         document.querySelector('[data-id="alpha"]').click();
         await until(() => state.called, "playlist state request");
         const url = "https://example.test/?label=<em>display</em>";
-        state.release({ revision: 2, content: { mode: "playlist", urls: [url, url], interval: 30 } });
+        state.release({ revision: 2, content: { mode: "playlist", urls: [url, url], interval: 30, start_at: 1800000000,
+          overlays: { clock: { interval_minutes: 30, offset_minutes: 10, duration_seconds: 25, show_seconds: false, show_date: true } } } });
         await until(() => $("content-detail").textContent.includes(url), "literal playlist URL");
         assert(!$("content-detail").childElementCount, "playlist details created HTML elements");
+        document.querySelector('[data-view="playlists"]').click();
+        assert($("playlist-clock").checked && $("playlist-clock-interval").value === "30" &&
+          !$("playlist-clock-seconds").checked && $("playlist-clock-date").checked, "saved playlist clock missing");
+        $("playlist-clock").click();
+        playlistRequest = null;
+        $("publish").click();
+        await until(() => playlistRequest && !$("publish").disabled, "disable playlist clock");
+        assert(!playlistRequest.overlays && playlistRequest.start_at === 1800000000, "clock removal changed the playlist start");
+        playlistRequest = null;
       });
       await test("stale edits send the reviewed version and offer a reload", async () => {
         await login();

@@ -47,6 +47,7 @@ typedef struct
     int durations[MAX_VIEWS];
     time_t start_time;
     gboolean started;
+    FullscreenClock clock;
 } Playlist;
 
 typedef struct
@@ -86,7 +87,6 @@ typedef struct
     GtkWidget* friendly_name;
     GtkWidget* clock;
     guint clock_timer;
-    FullscreenClock fullscreen_clock;
     GtkWidget* clock_overlay;
     GDateTime* clock_time;
     GtkWidget* notification_banner;

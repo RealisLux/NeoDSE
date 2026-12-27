@@ -37,6 +37,10 @@ func TestRefactoredBaseline(t *testing.T) {
 	if _, err := db.Exec("INSERT INTO tenants VALUES(?, 'keep', '', 'created', 'updated')", testTenant); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := db.Exec(`INSERT INTO display_settings(tenant_id,overrides,version)
+		VALUES(?, '{"clock":false,"fullscreen_clock":true,"fullscreen_clock_duration":15,"border_width":12}', 'old')`, testTenant); err != nil {
+		t.Fatal(err)
+	}
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -59,6 +63,10 @@ func TestRefactoredBaseline(t *testing.T) {
 	var name string
 	if err := upgraded.db.QueryRow("SELECT name FROM tenants WHERE id=?", testTenant).Scan(&name); err != nil || name != "keep" {
 		t.Fatalf("lost existing tenant: %q, %v", name, err)
+	}
+	cfg, err := upgraded.Settings(ctx, testTenant, "")
+	if err != nil || len(cfg.Overrides) != 2 || cfg.Values.Clock || cfg.Values.Width != 12 {
+		t.Fatalf("unexpected settings after retiring the display clock schedule: %+v, %v", cfg, err)
 	}
 	current, err := OpenForMaintenance(ctx, path, nil, true)
 	if err != nil {

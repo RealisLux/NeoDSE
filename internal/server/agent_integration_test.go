@@ -51,6 +51,7 @@ type agentUIFixture struct {
 	mode             string
 	urls             []string
 	durations        []int
+	clock            *instruction.ClockOverlay
 	pairingCode      string
 	borderWidth      int
 	proxyToken       string
@@ -100,14 +101,15 @@ func newAgentUIFixtureAt(t *testing.T, path string) *agentUIFixture {
 					return
 				}
 				var request struct {
-					Command     string   `json:"cmd"`
-					URL         string   `json:"url"`
-					Token       string   `json:"token"`
-					URLs        []string `json:"urls"`
-					Durations   []int    `json:"durations"`
-					Code        string   `json:"code"`
-					Width       int      `json:"border_width"`
-					ProxyFailed *bool    `json:"proxy_failed"`
+					Command     string                       `json:"cmd"`
+					URL         string                       `json:"url"`
+					Token       string                       `json:"token"`
+					URLs        []string                     `json:"urls"`
+					Durations   []int                        `json:"durations"`
+					Overlays    instruction.PlaylistOverlays `json:"overlays"`
+					Code        string                       `json:"code"`
+					Width       int                          `json:"border_width"`
+					ProxyFailed *bool                        `json:"proxy_failed"`
 				}
 				if err := json.Unmarshal(data, &request); err != nil {
 					t.Error("agent sent invalid IPC JSON")
@@ -140,6 +142,10 @@ func newAgentUIFixtureAt(t *testing.T, path string) *agentUIFixture {
 						ui.proxyFailed = *request.ProxyFailed
 						ui.mu.Unlock()
 					}
+				case "playback":
+					ui.mu.Lock()
+					ui.clock = request.Overlays.Clock
+					ui.mu.Unlock()
 				case "playlist", "default":
 					if request.Command == "playlist" && ui.failPlaylist.Swap(false) {
 						response = map[string]string{"status": "failed", "error": "simulated renderer failure"}
@@ -147,6 +153,7 @@ func newAgentUIFixtureAt(t *testing.T, path string) *agentUIFixture {
 					}
 					ui.mu.Lock()
 					ui.mode, ui.urls, ui.durations = request.Command, request.URLs, request.Durations
+					ui.clock = request.Overlays.Clock
 					ui.updates++
 					ui.mu.Unlock()
 				case "reload":
@@ -431,13 +438,24 @@ func TestRealAgentIntegration(t *testing.T) {
 			t.Fatalf("hidden %s result: %+v error=%v", path, state, err)
 		}
 	}
-	event := fleetRequest(t, client, api.URL, token, "PUT", route+"/playlist", `{"urls":["https://display.example/b","https://display.example/a"],"interval":15,"durations":[42,0]}`)
+	const pages = `{"urls":["https://display.example/b","https://display.example/a"],"interval":15,"durations":[42,0]`
+	event := fleetRequest(t, client, api.URL, token, "PUT", route+"/playlist", pages+`,"overlays":{"clock":{"interval_minutes":60,"offset_minutes":5,"duration_seconds":15,"show_seconds":true,"show_date":false}}}`)
 	fleetWaitEvent(t, controller, failures, event, 1, "accepted")
 	ui.mu.Lock()
 	matched := slices.Equal(ui.urls, []string{"https://display.example/b", "https://display.example/a"}) && slices.Equal(ui.durations, []int{42, 0})
+	matched = matched && ui.clock != nil && *ui.clock == (instruction.ClockOverlay{IntervalMinutes: 60, OffsetMinutes: 5, DurationSeconds: 15, ShowSeconds: true})
+	beforeClockEdit := ui.updates
 	ui.mu.Unlock()
 	if !matched {
-		t.Fatal("playlist order or timing lost before renderer IPC")
+		t.Fatal("playlist order, timing or clock lost before renderer IPC")
+	}
+	event = fleetRequest(t, client, api.URL, token, "PUT", route+"/playlist", pages+"}")
+	fleetWaitEvent(t, controller, failures, event, 1, "accepted")
+	ui.mu.Lock()
+	removedInPlace := ui.clock == nil && ui.updates == beforeClockEdit
+	ui.mu.Unlock()
+	if !removedInPlace {
+		t.Fatal("clock removal did not update playback in place")
 	}
 	const firstURL = "https://display.example/first"
 	event = fleetRequest(t, client, api.URL, token, "PUT", route+"/playlist", `{"urls":["`+firstURL+`"]}`)

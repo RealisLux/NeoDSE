@@ -115,7 +115,12 @@ guint __wrap_g_timeout_add_seconds(guint interval, GSourceFunc function, gpointe
 }
 guint __wrap_g_timeout_add(guint interval, GSourceFunc function, gpointer data)
 {
-    (void)data;
+    if (data == &state)
+    {
+        g_assert_cmpuint(interval, >=, 1);
+        g_assert_cmpuint(interval, <=, 1000);
+        return ++next_timer;
+    }
     g_assert_cmpuint(interval, ==, 500);
     flash = function;
     flash_due = monotonic_time + interval * G_TIME_SPAN_MILLISECOND;
@@ -442,9 +447,9 @@ static void test_fullscreen_clock(void)
     state.clock_overlay = (GtkWidget*)&clock_marker;
     state.clock = (GtkWidget*)&corner_marker;
     state.show_clock = TRUE;
-    state.fullscreen_clock = (FullscreenClock) { .interval_minutes = 60, .duration_seconds = 15 };
+    state.playlist.clock = (FullscreenClock) { .interval_minutes = 60, .duration_seconds = 15 };
     assert_clock(10, 0, 0, FALSE);
-    state.fullscreen_clock.enabled = TRUE;
+    state.playlist.clock.enabled = TRUE;
     assert_clock(9, 59, 59, FALSE);
     assert_clock(10, 0, 0, TRUE);
     assert_clock(10, 0, 14, TRUE);
@@ -457,21 +462,23 @@ static void test_fullscreen_clock(void)
     state.show_clock = FALSE;
     state.show_overlays_on_waiting = FALSE;
     assert_clock(10, 0, 9, TRUE);
+    g_assert_cmpuint(state.clock_timer, >, 0);
 
-    state.fullscreen_clock.interval_minutes = 120;
-    state.fullscreen_clock.offset_minutes = 5;
+    state.playlist.clock.interval_minutes = 120;
+    state.playlist.clock.offset_minutes = 5;
     assert_clock(10, 0, 10, FALSE);
     assert_clock(10, 5, 0, TRUE);
     assert_clock(11, 5, 0, FALSE);
-    state.fullscreen_clock.interval_minutes = 15;
-    state.fullscreen_clock.offset_minutes = 59;
-    state.fullscreen_clock.duration_seconds = 90;
+    state.playlist.clock.interval_minutes = 15;
+    state.playlist.clock.offset_minutes = 59;
+    state.playlist.clock.duration_seconds = 90;
     assert_clock(23, 59, 0, TRUE);
     assert_clock(0, 0, 29, TRUE);
     assert_clock(0, 0, 30, FALSE);
     assert_clock(0, 14, 0, TRUE);
-    state.fullscreen_clock.enabled = FALSE;
+    state.playlist.clock.enabled = FALSE;
     assert_clock(0, 14, 1, FALSE);
+    g_assert_cmpuint(state.clock_timer, ==, 0);
 }
 
 int main(int argc, char** argv)

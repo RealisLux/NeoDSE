@@ -15,6 +15,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/RealisLux/NeoDSE/internal/instruction"
 	"github.com/RealisLux/NeoDSE/internal/strictjson"
 )
 
@@ -96,20 +97,22 @@ type uiCommandRequest struct {
 	Command string `json:"cmd"`
 }
 
-// uiPlaybackRequest updates playlist timing without reloading its documents.
+// uiPlaybackRequest updates timing and overlays without reloading its documents.
 type uiPlaybackRequest struct {
-	Command  string `json:"cmd"`
-	Interval int    `json:"interval,omitempty"`
-	StartAt  int64  `json:"start_at"`
+	Overlays instruction.PlaylistOverlays `json:"overlays,omitzero"`
+	Command  string                       `json:"cmd"`
+	Interval int                          `json:"interval,omitempty"`
+	StartAt  int64                        `json:"start_at"`
 }
 
 // uiPlaylistRequest supplies one validated playlist to the local UI.
 type uiPlaylistRequest struct {
-	Command   string   `json:"cmd"`
-	URLs      []string `json:"urls"`
-	Durations []int    `json:"durations,omitempty"`
-	Interval  int      `json:"interval,omitempty"`
-	StartAt   int64    `json:"start_at,omitempty"`
+	Overlays  instruction.PlaylistOverlays `json:"overlays,omitzero"`
+	Command   string                       `json:"cmd"`
+	URLs      []string                     `json:"urls"`
+	Durations []int                        `json:"durations,omitempty"`
+	Interval  int                          `json:"interval,omitempty"`
+	StartAt   int64                        `json:"start_at,omitempty"`
 }
 
 // uiBannerRequest supplies one validated transient overlay to the local UI.

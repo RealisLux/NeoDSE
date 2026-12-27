@@ -63,6 +63,57 @@ func TestGroupCommandAfterReopen(t *testing.T) {
 	}
 }
 
+func TestGroupPlaylistClock(t *testing.T) {
+	s := openTestStore(t)
+	ctx, now := t.Context(), time.Now()
+	putTestAgent(t, s, "one")
+	group, _, err := s.SaveGroup(ctx, testTenant, Group{Name: "Lobby", Members: []string{}}, nil, "create", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clock := instruction.ClockOverlay{IntervalMinutes: 120, OffsetMinutes: 5, DurationSeconds: 20, ShowDate: true}
+	playlist := instruction.ContentState{Mode: instruction.ContentPlaylist, URLs: []string{"https://example.test/"}, Overlays: instruction.PlaylistOverlays{Clock: &clock}}
+	q := Scope{group.ID, group.Revision}
+	if _, err = s.PublishScope(ctx, testTenant, "empty", q, DesiredChange{Content: &playlist}, now); err != nil {
+		t.Fatal(err)
+	}
+	group.Members = []string{"one"}
+	group, _, err = s.SaveGroup(ctx, testTenant, group, nil, "join", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q.Revision = group.Revision
+	start := int64(123)
+	rows, err := s.PublishScope(ctx, testTenant, "sync", q, DesiredChange{StartAt: &start}, now)
+	if err != nil || len(rows) != 1 || !rows[0].PlaybackOnly {
+		t.Fatalf("sync: %+v %v", rows, err)
+	}
+	state, err := s.ScopeState(ctx, testTenant, q)
+	if err != nil || state.MixedContent || state.Content == nil || state.Content.StartAt != start || state.Content.Overlays.Clock == nil || *state.Content.Overlays.Clock != clock {
+		t.Fatalf("lost group clock: %+v %v", state, err)
+	}
+	playlist.StartAt = start
+	playlist.Overlays.Clock = nil
+	rows, err = s.UpdateDesiredStates(ctx, testTenant, "remove", "test", group.Members, DesiredChange{Content: &playlist}, now)
+	if err != nil || len(rows) != 1 || !rows[0].PlaybackOnly {
+		t.Fatalf("clock-only removal: %+v %v", rows, err)
+	}
+	state, err = s.ScopeState(ctx, testTenant, q)
+	if err != nil || !state.MixedContent {
+		t.Fatalf("clock difference not detected: %+v %v", state, err)
+	}
+	playlist.URLs = []string{"https://example.test/changed"}
+	playlist.Overlays.Clock = &clock
+	rows, err = s.PublishScope(ctx, testTenant, "broadcast", Scope{}, DesiredChange{Content: &playlist}, now)
+	if err != nil || len(rows) != 1 || rows[0].PlaybackOnly {
+		t.Fatalf("changed page needs a full application: %+v %v", rows, err)
+	}
+	restored, err := s.DesiredState(ctx, testTenant, "one")
+	if err != nil || restored.State.Content.Overlays.Clock == nil || *restored.State.Content.Overlays.Clock != clock {
+		t.Fatalf("lost broadcast clock: %+v %v", restored, err)
+	}
+}
+
 func TestGroupDefaults(t *testing.T) {
 	s := openTestStore(t)
 	putTestAgent(t, s, "a")

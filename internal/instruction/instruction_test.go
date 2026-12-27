@@ -15,6 +15,33 @@ import (
 	"github.com/RealisLux/NeoDSE/internal/destination"
 )
 
+func TestPlaylistClock(t *testing.T) {
+	clock := &ClockOverlay{IntervalMinutes: 60, DurationSeconds: 15}
+	content := ContentState{Mode: ContentDefault, Overlays: PlaylistOverlays{Clock: clock}}
+	if content.Validate() == nil {
+		t.Fatal("accepted clock on waiting screen")
+	}
+	content.Mode = ContentPlaylist
+	content.URLs = []string{"https://example.test/"}
+	for _, interval := range []int{15, 30, 60, 120, 180, 360} {
+		*clock = ClockOverlay{IntervalMinutes: interval, OffsetMinutes: 59, DurationSeconds: 300}
+		if err := content.Validate(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, invalid := range []ClockOverlay{
+		{DurationSeconds: 15}, {IntervalMinutes: 45, DurationSeconds: 15},
+		{IntervalMinutes: 60, OffsetMinutes: -1, DurationSeconds: 15},
+		{IntervalMinutes: 60, OffsetMinutes: 60, DurationSeconds: 15},
+		{IntervalMinutes: 60}, {IntervalMinutes: 60, DurationSeconds: 301},
+	} {
+		*clock = invalid
+		if content.Validate() == nil {
+			t.Errorf("accepted invalid clock %+v", invalid)
+		}
+	}
+}
+
 // TestDesiredStateValidation verifies desired state validation.
 func TestDesiredStateValidation(t *testing.T) {
 	valid := DesiredState{Content: ContentState{

@@ -37,13 +37,6 @@ type Appearance struct {
 	DeviceInfo  bool    `json:"device_info"`
 	Message     bool    `json:"status_message"`
 	Overlays    bool    `json:"status_overlays"`
-
-	FullscreenClock         bool `json:"fullscreen_clock"`
-	FullscreenClockInterval int  `json:"fullscreen_clock_interval"`
-	FullscreenClockOffset   int  `json:"fullscreen_clock_offset"`
-	FullscreenClockDuration int  `json:"fullscreen_clock_duration"`
-	FullscreenClockSeconds  bool `json:"fullscreen_clock_seconds"`
-	FullscreenClockDate     bool `json:"fullscreen_clock_date"`
 }
 
 // Values deliberately has no filesystem, executable or network settings.
@@ -67,12 +60,8 @@ type Values struct {
 func Defaults() Values {
 	return Values{
 		WestonScale: 1, WestonTransform: "normal", DiagnosticsMinutes: 60,
-		Appearance: Appearance{
-			Grace: 5, Artwork: 1, LogoScale: 1, NameScale: 1, ClockScale: 1, BannerScale: 1, Zoom: 1, Width: 6,
-			Animation: true, Logo: true, Symbol: true, Name: true, Clock: true,
-			FullscreenClockInterval: 60, FullscreenClockDuration: 15, FullscreenClockSeconds: true,
-		},
-		LogLevel: "info", Adapter: "cec0", Port: "ttyUSB0", Baud: 9600, Timeout: 5000,
+		Appearance: Appearance{Grace: 5, Artwork: 1, LogoScale: 1, NameScale: 1, ClockScale: 1, BannerScale: 1, Zoom: 1, Width: 6, Animation: true, Logo: true, Symbol: true, Name: true, Clock: true},
+		LogLevel:   "info", Adapter: "cec0", Port: "ttyUSB0", Baud: 9600, Timeout: 5000,
 		Info: "info", Warning: "warning", Critical: "critical",
 	}
 }
@@ -96,11 +85,6 @@ func (v Values) OutputScale() (int, float64) {
 }
 
 func (v Values) Valid() bool {
-	if !slices.Contains([]int{15, 30, 60, 120, 180, 360}, v.FullscreenClockInterval) ||
-		v.FullscreenClockOffset < 0 || v.FullscreenClockOffset > 59 ||
-		v.FullscreenClockDuration < 1 || v.FullscreenClockDuration > 300 {
-		return false
-	}
 	if !(v.WestonScale >= 1 && v.WestonScale <= 3) || float64(int(v.WestonScale*10))/10 != v.WestonScale {
 		return false
 	}

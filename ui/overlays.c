@@ -53,7 +53,18 @@ void update_overlays(void)
     RendererState* state = renderer_state();
     update_border();
     update_status_logo();
-    update_clocks(state);
+    if (!state->show_clock && !state->playlist.clock.enabled)
+    {
+        g_clear_handle_id(&state->clock_timer, g_source_remove);
+    }
+    if (state->clock_timer == 0 && (state->show_clock || state->playlist.clock.enabled))
+    {
+        clock_tick(state);
+    }
+    else
+    {
+        update_clocks(state);
+    }
     gtk_widget_set_visible(
         state->notification_banner, overlays_visible(state) && state->custom_banner_timer != 0);
 }
@@ -112,11 +123,6 @@ static void style_corners(RendererState* state, double name_scale, double clock_
 {
     gtk_widget_set_margin_start(state->friendly_name, scaled(24, name_scale));
     gtk_widget_set_margin_end(state->clock, scaled(24, clock_scale));
-    g_clear_handle_id(&state->clock_timer, g_source_remove);
-    if (state->show_clock || state->fullscreen_clock.enabled)
-    {
-        clock_tick(state);
-    }
     g_autofree char* styles = g_strdup_printf(
         ".friendly-name, .clock { color: white; background: #000;"
         " border-radius: 0; font-weight: 700; }"
@@ -131,7 +137,6 @@ void apply_overlay_settings(const DisplayAppearance* v)
 {
     RendererState* state = renderer_state();
     state->show_clock = v->clock;
-    state->fullscreen_clock = v->fullscreen_clock;
     state->show_friendly_name = v->show_name;
     state->show_overlays_on_waiting = v->status_overlays;
     state->banner_scale = v->banner_scale;

@@ -24,7 +24,6 @@ typedef struct
 
 typedef struct
 {
-    FullscreenClock fullscreen_clock;
     int disconnect_grace_seconds, border_width;
     double output_factor;
     double artwork_scale, logo_scale, name_scale, clock_scale, banner_scale, zoom;
@@ -57,13 +56,13 @@ gboolean webview_show_border(const char* severity, guint duration_seconds);
 void webview_restore_default(void);
 
 /* Replaces the active playlist and schedules its clock-based rotation. */
-void playlist_apply(
-    const char* const* urls, int count, int interval, const int* durations, time_t start_time);
+void playlist_apply(const char* const* urls, int count, int interval, const int* durations,
+    time_t start_time, FullscreenClock clock);
 
 /* Reloads every playlist document without cached data or replacing its WebKit view. */
 void playlist_reload(void);
 
-/* Resynchronizes playlist rotation without reloading its WebKit documents. */
-void playlist_sync(int interval, time_t start_time);
+/* Updates rotation and the scheduled clock without reloading its WebKit documents. */
+void playlist_sync(int interval, time_t start_time, FullscreenClock clock);
 
 #endif

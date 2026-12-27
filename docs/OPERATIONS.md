@@ -263,20 +263,6 @@ The sound library is available under `/api/v1/tenants/{tenantId}/sounds`.
 Upload JSON containing `name` and a base64-encoded `wav`. Use the returned
 `id` as the value of a sound override.
 
-### Show the clock every hour
-
-1. Open **Display settings**, select tenant defaults or a display, and expand **Appearance**.
-2. Under **Full-screen clock**, clear the inheritance checkbox for **Enable full-screen clock** and choose **On**.
-3. Set **Frequency** to **Every hour**, **Minute offset** to **0** and **Duration** to **15**. These are the built-in defaults.
-4. To see the time only on the hour, turn **Corner clock** off. Save the settings.
-
-At the top of each hour in the display's local time, the clock covers the
-playlist for 15 seconds. Playback continues underneath, so synchronized
-displays stay in step. The corner clock hides while the full-screen clock
-is visible. Alerts remain visible above it. Waiting and disconnection screens
-always take priority. See [appearance settings](CONFIGURATION.md#ui-appearance-settings)
-for other intervals and date options.
-
 ## Content and schedules
 
 First [authorize destination networks](DEPLOYMENT.md#authorize-content-networks),
@@ -287,6 +273,51 @@ moved. Leave seconds blank to use **Default seconds**. Review the loop time
 and any supporting web origins before publishing. This replaces the content
 and web permissions for the selected target. Offline displays receive their
 latest saved playlist on reconnect.
+
+### Show the clock every hour
+
+1. Select a display, group or broadcast target and open **Playlists → Scheduled overlays**.
+2. Enable **Full-screen clock**. The editor starts with **Every hour**, a minute offset of **0** and a duration of **15** seconds. Choose whether to show seconds and the date.
+3. Review the pages and supporting origins, then publish the playlist.
+
+To show the time only on the hour, a tenant administrator can turn off
+**Corner clock** under **Display settings → Appearance**. The corner clock
+automatically hides while the full-screen clock is visible.
+
+The clock covers the playlist without taking a page slot or changing the loop
+duration. Rotation continues underneath and alerts stay visible. The clock
+never covers waiting or disconnection screens. A display joining partway
+through a clock window shows only the remaining seconds.
+
+Choose intervals of 15, 30, 60, 120, 180 or 360 minutes and a duration of 1
+through 300 seconds. Intervals start at the display's local midnight plus
+the offset (0 through 59 minutes). For example, every two hours with offset 5
+shows the clock at 00:05, 02:05 and so on. Skipped local times are missed
+and repeated local times repeat the clock.
+
+Include `overlays.clock` in each playlist PUT to keep the clock enabled.
+For example, this single-page playlist shows the time every hour.
+
+```json
+{
+  "urls": ["https://signage.example/a"],
+  "overlays": {
+    "clock": {
+      "interval_minutes": 60,
+      "offset_minutes": 0,
+      "duration_seconds": 15,
+      "show_seconds": true,
+      "show_date": false
+    }
+  }
+}
+```
+
+The API requires the interval and duration when a clock is present. Omitted
+offsets default to zero and omitted display options default to false.
+Synchronization and reload preserve the clock. Publishing without a clock or
+restoring the waiting screen removes it. After upgrading from display-level
+scheduling, publish the clock on the desired playlists to enable it again.
 
 ### Groups and publication
 

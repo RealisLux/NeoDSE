@@ -212,7 +212,7 @@ static void apply_playlist(int count, int interval, time_t start)
 {
     const char* urls[]
         = { "https://example.test/one", "https://example.test/two", "https://example.test/three" };
-    playlist_apply(urls, count, interval, NULL, start);
+    playlist_apply(urls, count, interval, NULL, start, (FullscreenClock) { 0 });
     for (int i = 0; i < count; i++)
     {
         g_assert_cmpstr(((TestView*)state.views[i])->url, ==, urls[i]);
@@ -419,7 +419,7 @@ static void test_single_page_without_interval(void)
     assert_visible(0);
     tick_at(1000 + PLAYLIST_INTERVAL_MAX);
     assert_visible(0);
-    playlist_sync(0, wall_clock + 100);
+    playlist_sync(0, wall_clock + 100, (FullscreenClock) { 0 });
     assert_visible(-1);
     tick_at(wall_clock + 100);
     assert_visible(0);
@@ -432,7 +432,7 @@ static void test_per_page_durations(void)
     const char* urls[]
         = { "https://example.test/one", "https://example.test/two", "https://example.test/three" };
     int durations[] = { 10, 0, 30 };
-    playlist_apply(urls, 3, 20, durations, 1000);
+    playlist_apply(urls, 3, 20, durations, 1000, (FullscreenClock) { 0 });
     tick_at(1009);
     assert_visible(0);
     tick_at(1010);
@@ -443,7 +443,7 @@ static void test_per_page_durations(void)
     assert_visible(0);
     tick_at(1135);
     assert_visible(1);
-    playlist_sync(20, 1100);
+    playlist_sync(20, 1100, (FullscreenClock) { 0 });
     assert_visible(2);
     finish_fixture();
 }
@@ -454,7 +454,7 @@ static void test_zero_length_cycle(void)
     reset_fixture();
     const char* urls[] = { "https://example.test/one", "https://example.test/two" };
     int durations[] = { 0, -10 };
-    playlist_apply(urls, 2, 10, durations, 1000);
+    playlist_apply(urls, 2, 10, durations, 1000, (FullscreenClock) { 0 });
     assert_visible(0);
     tick_at(1010);
     assert_visible(0);
@@ -472,7 +472,7 @@ static void test_sync_preserves_views_and_retry(void)
     guint retry = state.retry_timers[1];
     guint previous_rotation = state.rotation_timer;
     wall_clock = 2000;
-    playlist_sync(20, 1980);
+    playlist_sync(20, 1980, (FullscreenClock) { 0 });
     assert_visible(1);
     g_assert_false(timers[previous_rotation - 1].active);
     g_assert_cmpuint(state.retry_timers[1], ==, retry);
@@ -483,12 +483,36 @@ static void test_sync_preserves_views_and_retry(void)
     advance_timers(10);
     g_assert_cmpint(reloaded_views, ==, 1);
     g_assert_cmpuint(state.retry_timers[1], ==, 0);
-    playlist_sync(20, 3000);
+    playlist_sync(20, 3000, (FullscreenClock) { 0 });
     assert_visible(-1);
     tick_at(3100);
     assert_visible(2);
     g_assert_cmpmem(views, sizeof(views), state.views, sizeof(state.views));
     g_assert_cmpint(loaded_views, ==, 3);
+    finish_fixture();
+}
+
+static void test_playlist_clock(void)
+{
+    reset_fixture();
+    const char* urls[] = { "https://example.test/one" };
+    FullscreenClock clock = { .enabled = TRUE, .interval_minutes = 60, .duration_seconds = 15 };
+    playlist_apply(urls, 1, 0, NULL, 1100, clock);
+    assert_visible(-1);
+    tick_at(1100);
+    assert_visible(0);
+    g_assert_true(state.playlist.clock.enabled);
+    clock.duration_seconds = 25;
+    playlist_sync(0, 1100, clock);
+    g_assert_cmpint(loaded_views, ==, 1);
+    g_assert_cmpint(reloaded_views, ==, 0);
+    playlist_reload();
+    g_assert_cmpint(state.playlist.clock.duration_seconds, ==, 25);
+    apply_playlist(1, 0, 1000);
+    g_assert_false(state.playlist.clock.enabled);
+    playlist_sync(0, 1100, clock);
+    webview_restore_default();
+    g_assert_false(state.playlist.clock.enabled);
     finish_fixture();
 }
 
@@ -554,7 +578,7 @@ static void test_replacement_and_cancellation(void)
     advance_timers(100);
     assert_visible(-1);
     apply_playlist(3, 10, 2000);
-    playlist_apply(NULL, 0, 10, NULL, 2000);
+    playlist_apply(NULL, 0, 10, NULL, 2000, (FullscreenClock) { 0 });
     g_assert_cmpuint(state.rotation_timer, ==, 0);
     advance_timers(100);
     assert_visible(-1);
@@ -567,7 +591,7 @@ static void test_retry_before_first_commit(void)
     reset_fixture();
     char url[] = "https://example.test/start?screen=2";
     const char* urls[] = { "https://example.test/one", url };
-    playlist_apply(urls, 2, 10, NULL, wall_clock);
+    playlist_apply(urls, 2, 10, NULL, wall_clock, (FullscreenClock) { 0 });
     url[0] = '\0'; /* The IPC message is gone by the time the retry runs. */
     WebKitWebView* view = state.views[1];
     playlist_view_committed(state.views[0], 0);
@@ -673,6 +697,7 @@ int main(int argc, char** argv)
     g_test_add_func("/playlist/zero-length-cycle", test_zero_length_cycle);
     g_test_add_func("/playlist/single-page-without-interval", test_single_page_without_interval);
     g_test_add_func("/playlist/sync-preserves-views-retry", test_sync_preserves_views_and_retry);
+    g_test_add_func("/playlist/clock", test_playlist_clock);
     g_test_add_func("/playlist/reload-all-views", test_reload_all_views);
     g_test_add_func("/playlist/replacement-cancellation", test_replacement_and_cancellation);
     g_test_add_func("/playlist/retry-before-first-commit", test_retry_before_first_commit);

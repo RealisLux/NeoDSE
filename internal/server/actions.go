@@ -32,7 +32,7 @@ func (s *Server) handlePlaylist(w http.ResponseWriter, r *http.Request, target s
 		}
 		content = instruction.ContentState{
 			Mode: instruction.ContentPlaylist, URLs: request.URLs, Durations: request.Durations,
-			ProxyAllow: request.ProxyAllow, Interval: request.Interval, StartAt: request.StartAt,
+			Overlays: request.Overlays, ProxyAllow: request.ProxyAllow, Interval: request.Interval, StartAt: request.StartAt,
 		}
 		// Use one clock origin for broadcasts and reconnects, even for an immediate start.
 		if content.StartAt == 0 && len(content.URLs) > 1 {
@@ -176,12 +176,7 @@ func (s *Server) dispatchDesiredChange(w http.ResponseWriter, r *http.Request, t
 		if err != nil {
 			return err
 		}
-		// A timing-only change lets a running renderer keep its documents.
-		apply := ""
-		if change.StartAt != nil && change.Content == nil {
-			apply = "playback"
-		}
-		s.enqueueDesired(records, eventID, apply)
+		s.enqueueDesired(records, eventID)
 		return nil
 	})
 	if err != nil {

@@ -227,7 +227,10 @@ def check_playlist_retry(ipc_path, process, log_path):
             for command in (
                 {"cmd": "proxy_config", "url": f"http://127.0.0.1:{proxy.server_port}"},
                 {"cmd": "proxy_auth", "agent_id": "display-test", "token": first_token},
-                {"cmd": "playlist", "urls": ["http://playlist.example.test/"], "start_at": 0},
+                {"cmd": "playlist", "urls": ["http://playlist.example.test/"], "start_at": 0,
+                 "overlays": {"clock": {"interval_minutes": 60, "offset_minutes": 0,
+                                        "duration_seconds": 15, "show_seconds": True,
+                                        "show_date": False}}},
             ):
                 response = request(ipc_path, json.dumps(command).encode() + b"\n")
                 assert response["status"] == "accepted", response
@@ -482,9 +485,6 @@ def check_renderer(binary, env, ipc_path, output):
                         "name_scale": 1, "clock_scale": 1, "banner_scale": 1.25, "zoom": 1,
                         "border_flash": False, "animation": True, "logo": True,
                         "alert_symbol": True, "show_name": True, "clock": True,
-                        "fullscreen_clock": True, "fullscreen_clock_interval": 60,
-                        "fullscreen_clock_offset": 0, "fullscreen_clock_duration": 15,
-                        "fullscreen_clock_seconds": True, "fullscreen_clock_date": False,
                         "device_info": False, "status_message": False, "status_overlays": True}
             for command in (
                 settings,

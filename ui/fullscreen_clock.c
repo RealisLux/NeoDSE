@@ -19,8 +19,8 @@ static gboolean clock_due(const FullscreenClock* clock, GDateTime* now)
 gboolean update_fullscreen_clock(RendererState* state, GDateTime* now)
 {
     GtkWidget* screen = gtk_stack_get_visible_child(GTK_STACK(state->stack));
-    gboolean visible = state->fullscreen_clock.enabled && now != NULL && screen != NULL
-        && screen != state->waiting_view && clock_due(&state->fullscreen_clock, now);
+    gboolean visible = state->playlist.clock.enabled && now != NULL && screen != NULL
+        && screen != state->waiting_view && clock_due(&state->playlist.clock, now);
     g_clear_pointer(&state->clock_time, g_date_time_unref);
     if (visible)
     {
@@ -63,10 +63,10 @@ static void draw_clock(GtkDrawingArea* area, cairo_t* cr, int width, int height,
     cairo_paint(cr);
     cairo_set_source_rgb(cr, 1, 1, 1);
     g_autofree char* time
-        = g_date_time_format(now, state->fullscreen_clock.seconds ? "%H:%M:%S" : "%H:%M");
-    double size = MIN(width * (state->fullscreen_clock.seconds ? 0.22 : 0.35), height * 0.44);
+        = g_date_time_format(now, state->playlist.clock.seconds ? "%H:%M:%S" : "%H:%M");
+    double size = MIN(width * (state->playlist.clock.seconds ? 0.22 : 0.35), height * 0.44);
     double center = height / 2.0;
-    if (state->fullscreen_clock.date)
+    if (state->playlist.clock.date)
     {
         center -= size * 0.18;
         g_autofree char* date = g_date_time_format(now, "%F");

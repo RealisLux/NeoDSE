@@ -14,6 +14,7 @@ import (
 
 	"github.com/RealisLux/NeoDSE/internal/auth"
 	"github.com/RealisLux/NeoDSE/internal/config"
+	"github.com/RealisLux/NeoDSE/internal/instruction"
 	"github.com/RealisLux/NeoDSE/internal/keyderivation"
 	"github.com/RealisLux/NeoDSE/internal/protocol"
 	"github.com/RealisLux/NeoDSE/internal/replay"
@@ -111,11 +112,12 @@ func (s *Server) verbosef(format string, values ...any) {
 
 // playlistRequest is the strict HTTP payload for replacing playlist content.
 type playlistRequest struct {
-	URLs       []string `json:"urls"`
-	Durations  []int    `json:"durations,omitempty"`
-	ProxyAllow []string `json:"proxy_allow,omitempty"`
-	Interval   int      `json:"interval,omitempty"`
-	StartAt    int64    `json:"start_at,omitempty"`
+	Overlays   instruction.PlaylistOverlays `json:"overlays,omitzero"`
+	URLs       []string                     `json:"urls"`
+	Durations  []int                        `json:"durations,omitempty"`
+	ProxyAllow []string                     `json:"proxy_allow,omitempty"`
+	Interval   int                          `json:"interval,omitempty"`
+	StartAt    int64                        `json:"start_at,omitempty"`
 }
 
 // syncRequest is the strict HTTP payload for playlist clock reconciliation.

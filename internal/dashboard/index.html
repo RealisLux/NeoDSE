@@ -307,6 +307,35 @@
                   </div>
                   <div id="playlist-bar" aria-hidden="true"></div>
                   <p class="caption" id="playlist-hint">Faded times use the default. Clear a duration to restore it. Each page can run for 5 to 86,400 seconds.</p>
+                  <details id="playlist-overlays">
+                    <summary>Scheduled overlays <span class="caption" id="playlist-clock-summary"></span></summary>
+                    <label class="switch-line"><input type="checkbox" id="playlist-clock" /> Full-screen clock</label>
+                    <div id="playlist-clock-options" class="hidden">
+                      <div class="clock-schedule">
+                        <label>Frequency
+                          <select class="field" id="playlist-clock-interval">
+                            <option value="15">Every 15 minutes</option>
+                            <option value="30">Every 30 minutes</option>
+                            <option value="60" selected>Every hour</option>
+                            <option value="120">Every 2 hours</option>
+                            <option value="180">Every 3 hours</option>
+                            <option value="360">Every 6 hours</option>
+                          </select>
+                        </label>
+                        <label>Minute offset (0–59)
+                          <input class="field" id="playlist-clock-offset" type="number" min="0" max="59" required />
+                        </label>
+                        <label>Duration (seconds)
+                          <input class="field" id="playlist-clock-duration" type="number" min="1" max="300" required />
+                        </label>
+                      </div>
+                      <div class="clock-format">
+                        <label class="switch-line"><input type="checkbox" id="playlist-clock-seconds" /> Show seconds</label>
+                        <label class="switch-line"><input type="checkbox" id="playlist-clock-date" /> Show date</label>
+                      </div>
+                      <p class="caption">Intervals start at the display’s local midnight plus the minute offset. The playlist keeps playing under the clock.</p>
+                    </div>
+                  </details>
                   <details id="playlist-proxy">
                     <summary>Supporting web origins</summary>
                     <textarea class="field" rows="3" id="playlist-allow" aria-label="Supporting origins" placeholder="One additional HTTP(S) origin per line"></textarea>

@@ -8,7 +8,9 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/RealisLux/NeoDSE/internal/instruction"
@@ -16,12 +18,13 @@ import (
 
 // DesiredRecord combines durable state with reconciliation metadata.
 type DesiredRecord struct {
-	TenantID   string
-	AgentID    string
-	Generation string
-	Revision   uint64
-	State      instruction.DesiredState
-	UpdatedAt  time.Time
+	TenantID     string
+	AgentID      string
+	Generation   string
+	Revision     uint64
+	State        instruction.DesiredState
+	UpdatedAt    time.Time
+	PlaybackOnly bool // Delivery hint for an immediately preceding revision on the same renderer.
 }
 
 // DesiredChange describes the portion of a complete state changed by one typed route.
@@ -87,7 +90,10 @@ func updateDesired(ctx context.Context, tx *sql.Tx, tenant, eventID, source stri
 			return nil, loadErr
 		}
 		if change.Content != nil {
+			record.PlaybackOnly = onlyOverlayChanged(record.State.Content, *change.Content)
 			record.State.Content = *change.Content
+		} else if change.StartAt != nil {
+			record.PlaybackOnly = true
 		}
 		if change.StartAt != nil {
 			if record.State.Content.Mode != instruction.ContentPlaylist {
@@ -114,16 +120,31 @@ func updateDesired(ctx context.Context, tx *sql.Tx, tenant, eventID, source stri
 	return records, nil
 }
 
+// A publication with new overlays may also set a new start time. Preserve
+// the documents only when page order, durations and permissions still match.
+func onlyOverlayChanged(old, next instruction.ContentState) bool {
+	a, b := old.Overlays.Clock, next.Overlays.Clock
+	if a == b || (a != nil && b != nil && *a == *b) {
+		return false
+	}
+	return old.Mode == instruction.ContentPlaylist && next.Mode == old.Mode &&
+		old.Interval == next.Interval && slices.Equal(old.URLs, next.URLs) &&
+		slices.Equal(old.Durations, next.Durations) && slices.Equal(old.ProxyAllow, next.ProxyAllow)
+}
+
 // loadDesired reads the complete state from the caller's transaction.
 func loadDesired(ctx context.Context, tx *sql.Tx, tenant, agentID string) (DesiredRecord, error) {
 	record := DesiredRecord{TenantID: tenant}
-	var updated string
-	err := tx.QueryRowContext(ctx, `SELECT agent_id,generation,revision,content_mode,interval_seconds,start_at,updated_at FROM desired_states WHERE agent_id=? AND EXISTS(SELECT 1 FROM agent_credentials c WHERE c.agent_id=desired_states.agent_id AND c.tenant_id=?)`, agentID, tenant).Scan(
+	var updated, overlays string
+	err := tx.QueryRowContext(ctx, `SELECT agent_id,generation,revision,content_mode,interval_seconds,start_at,overlays,updated_at FROM desired_states WHERE agent_id=? AND EXISTS(SELECT 1 FROM agent_credentials c WHERE c.agent_id=desired_states.agent_id AND c.tenant_id=?)`, agentID, tenant).Scan(
 		&record.AgentID, &record.Generation, &record.Revision, &record.State.Content.Mode,
-		&record.State.Content.Interval, &record.State.Content.StartAt, &updated,
+		&record.State.Content.Interval, &record.State.Content.StartAt, &overlays, &updated,
 	)
 	if err != nil {
 		return record, mapSQLError(err)
+	}
+	if err := json.Unmarshal([]byte(overlays), &record.State.Content.Overlays); err != nil {
+		return record, fmt.Errorf("decode playlist overlays: %w", err)
 	}
 	record.UpdatedAt, err = time.Parse(time.RFC3339Nano, updated)
 	if err != nil {
@@ -164,9 +185,13 @@ func loadDesired(ctx context.Context, tx *sql.Tx, tenant, agentID string) (Desir
 
 // replaceDesired updates metadata and replaces content grants only for an explicit publication.
 func replaceDesired(ctx context.Context, tx *sql.Tx, record DesiredRecord, replaceContent bool) error {
-	_, err := tx.ExecContext(ctx, `UPDATE desired_states SET revision=?,content_mode=?,interval_seconds=?,start_at=?,updated_at=? WHERE agent_id=?`,
+	overlays, err := json.Marshal(record.State.Content.Overlays)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE desired_states SET revision=?,content_mode=?,interval_seconds=?,start_at=?,overlays=?,updated_at=? WHERE agent_id=?`,
 		record.Revision, record.State.Content.Mode, record.State.Content.Interval, record.State.Content.StartAt,
-		storeTimestamp(record.UpdatedAt), record.AgentID)
+		string(overlays), storeTimestamp(record.UpdatedAt), record.AgentID)
 	if err != nil {
 		return err
 	}

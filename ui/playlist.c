@@ -189,7 +189,7 @@ void playlist_connection_changed(void)
     update_from_clock(NULL);
 }
 
-void playlist_sync(int interval, time_t start_time)
+void playlist_sync(int interval, time_t start_time, FullscreenClock clock)
 {
     RendererState* state = renderer_state();
     if (state->playlist.count == 0)
@@ -199,12 +199,14 @@ void playlist_sync(int interval, time_t start_time)
     g_clear_handle_id(&state->rotation_timer, g_source_remove);
     state->playlist.interval = interval;
     state->playlist.start_time = start_time;
+    state->playlist.clock = clock;
     update_from_clock(NULL);
+    update_overlays();
     state->rotation_timer = g_timeout_add_seconds(1, update_from_clock, NULL);
 }
 
-void playlist_apply(
-    const char* const* urls, int count, int interval, const int* durations, time_t start_time)
+void playlist_apply(const char* const* urls, int count, int interval, const int* durations,
+    time_t start_time, FullscreenClock clock)
 {
     RendererState* state = renderer_state();
     playlist_clear();
@@ -225,7 +227,7 @@ void playlist_apply(
         gtk_stack_add_child(GTK_STACK(state->stack), GTK_WIDGET(view));
     }
 
-    playlist_sync(interval, start_time);
+    playlist_sync(interval, start_time, clock);
     if (state->playlist.started)
     {
         g_print("[UI] Playlist activated count=%d interval=%d\n", state->playlist.count, interval);
