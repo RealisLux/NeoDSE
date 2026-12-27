@@ -34,8 +34,8 @@ func (s *Server) handlePlaylist(w http.ResponseWriter, r *http.Request, target s
 			Mode: instruction.ContentPlaylist, URLs: request.URLs, Durations: request.Durations,
 			Overlays: request.Overlays, ProxyAllow: request.ProxyAllow, Interval: request.Interval, StartAt: request.StartAt,
 		}
-		// Use one clock origin for broadcasts and reconnects, even for an immediate start.
-		if content.StartAt == 0 && len(content.URLs) > 1 {
+		// Save one start time for all targets, even if more pages are added later.
+		if content.StartAt == 0 {
 			content.StartAt = time.Now().Unix()
 		}
 		if err := content.Validate(); err != nil {

@@ -2014,7 +2014,7 @@ components:
         durations: { $ref: '#/components/schemas/PageDurations' }
         overlays: { $ref: '#/components/schemas/PlaylistOverlays' }
         interval: { type: integer, minimum: 0, maximum: 86400, example: 30, description: 'Default seconds per page, 5-86400; absent for a single page' }
-        start_at: { type: integer, format: int64, minimum: 0, maximum: 4102444800, example: 0 }
+        start_at: { type: integer, format: int64, minimum: 0, maximum: 4102444800, example: 0, description: Saved playback start in Unix seconds. Include this value when republishing to preserve synchronization. }
     PlaylistRequest:
       type: object
       additionalProperties: false
@@ -2034,7 +2034,7 @@ components:
         durations: { $ref: '#/components/schemas/PageDurations' }
         overlays: { $ref: '#/components/schemas/PlaylistOverlays' }
         interval: { type: integer, minimum: 0, maximum: 86400, example: 30, description: 'Default seconds per page. Required, 5-86400, when the playlist has several URLs; omit it for a single URL, which stays displayed' }
-        start_at: { type: integer, format: int64, minimum: 0, maximum: 4102444800, example: 0, description: Omit or use 0 to start immediately; otherwise use a Unix timestamp through 2100 }
+        start_at: { type: integer, format: int64, minimum: 0, maximum: 4102444800, example: 0, description: Playback start in Unix seconds. Omit or use 0 to save the current controller time and start immediately. }
     SyncRequest:
       type: object
       additionalProperties: false

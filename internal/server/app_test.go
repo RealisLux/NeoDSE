@@ -682,10 +682,14 @@ func TestPlaylistSyncMarksTimingOnlyApplication(t *testing.T) {
 	request.Header.Set("Authorization", "Bearer "+token)
 	request.Header.Set("Content-Type", "application/json")
 	response := httptest.NewRecorder()
+	before := time.Now().Unix()
 	handler.ServeHTTP(response, request)
 	server.dispatch.workers.Wait()
 	if response.Code != http.StatusAccepted {
 		t.Fatalf("playlist status=%d body=%s", response.Code, response.Body.String())
+	}
+	if start := delivered.State.Content.StartAt; start < before || start > time.Now().Unix() {
+		t.Fatalf("unexpected immediate start for single page: %d", start)
 	}
 
 	request = httptest.NewRequest(http.MethodPost, testBase+"/agents/display-01/playlist/sync",
@@ -698,7 +702,8 @@ func TestPlaylistSyncMarksTimingOnlyApplication(t *testing.T) {
 	if response.Code != http.StatusAccepted {
 		t.Fatalf("sync status=%d body=%s", response.Code, response.Body.String())
 	}
-	if delivered.Apply != "playback" || delivered.State.Content.StartAt == 0 {
+	want := time.Date(2026, time.August, 28, 12, 0, 0, 0, time.Local).Unix()
+	if delivered.Apply != "playback" || delivered.State.Content.StartAt != want {
 		t.Fatalf("sync desired state=%#v", delivered)
 	}
 }
@@ -734,7 +739,7 @@ func TestTypedPlaylistRouteUpdatesAuthoritativeState(t *testing.T) {
 	if err := json.NewDecoder(response.Body).Decode(&state); err != nil {
 		t.Fatal(err)
 	}
-	if state.AgentID != "display-01" || state.Revision != 2 || state.Content.Mode != instruction.ContentPlaylist {
+	if state.AgentID != "display-01" || state.Revision != 2 || state.Content.Mode != instruction.ContentPlaylist || state.Content.StartAt != 1787929200 {
 		t.Fatalf("state response = %#v", state)
 	}
 }

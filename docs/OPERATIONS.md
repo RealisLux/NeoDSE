@@ -274,6 +274,14 @@ and any supporting web origins before publishing. This replaces the content
 and web permissions for the selected target. Offline displays receive their
 latest saved playlist on reconnect.
 
+The controller records the start time when you first publish a playlist, even
+for a single page. **Saved start time** shows it in your browser’s time zone.
+Editing or republishing keeps that time, including a scheduled start in the
+future. Changing page order or durations can change which page is visible
+because displays calculate the current position from the saved start time.
+To change the start time, enter a date and time in the controller’s time zone
+and select **Synchronize playback**.
+
 ### Show the clock every hour
 
 1. Select a display, group or broadcast target and open **Playlists → Scheduled overlays**.
@@ -359,9 +367,15 @@ With several pages, `interval` sets the required default of 5 to 86400 seconds.
 Optional `durations` must contain one integer per URL in order. Use zero to
 inherit the default or 5 to 86400 seconds for an override. A single page stays
 displayed continuously and takes neither timing field.
-`start_at` is the Unix time when rotation starts, and the waiting screen remains
-until then; omit it or use `0` to start immediately. Displays rotate by
-wall-clock time, so playlists with the same timing stay in step. During a
+
+`start_at` is the Unix time in seconds when playback starts. The waiting screen
+remains until then. To preserve the start when replacing a playlist, include
+`content.start_at` from GET `/state` as `start_at` in the PUT body. Omitting it
+or sending `0` saves the controller’s current time and starts playback immediately.
+To change only the start time, POST `{"start_at":"2030-03-17T17:47"}` to
+`/playlist/sync` for the target, using the controller’s local time.
+
+Displays rotate by wall-clock time, so playlists with the same timing stay in step. During a
 sustained connection loss the display shows a disconnection screen and keeps
 the playlist views loaded. Offline displays receive saved changes when they
 reconnect. See [UI settings](CONFIGURATION.md#ui-appearance-settings) for the

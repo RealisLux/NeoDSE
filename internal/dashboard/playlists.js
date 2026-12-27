@@ -85,7 +85,6 @@ export function createPlaylistEditor({ command, notify, refreshState, confirmati
     const from = pages().indexOf(row);
     if (to < 0 || to >= rows.children.length || from === to) return;
     rows.insertBefore(row, rows.children[to + (to > from ? 1 : 0)] || null);
-    scheduledStart = 0;
     dirty = true;
     timing();
     row.querySelector("button:enabled")?.focus();
@@ -103,7 +102,6 @@ export function createPlaylistEditor({ command, notify, refreshState, confirmati
     });
     row.querySelector("[data-remove]").onclick = () => {
       row.remove();
-      scheduledStart = 0;
       dirty = true;
       timing();
     };
@@ -135,7 +133,6 @@ export function createPlaylistEditor({ command, notify, refreshState, confirmati
   $("playlist-add").onclick = () => {
     if (rows.children.length >= 6) return;
     const row = addPage();
-    scheduledStart = 0;
     dirty = true;
     timing();
     row.querySelector(".page-url").focus();
@@ -146,7 +143,6 @@ export function createPlaylistEditor({ command, notify, refreshState, confirmati
       updateClock();
       return;
     }
-    scheduledStart = 0;
     if (e.target.type === "number") timing();
   });
 
@@ -176,13 +172,17 @@ export function createPlaylistEditor({ command, notify, refreshState, confirmati
       if (!offset.reportValidity() || !duration.reportValidity()) return;
       result.overlays = { clock: clockValue() };
     }
-    // Editing just the overlay must not reset a synchronized loop or start a future playlist.
-    if (dirty && scheduledStart) result.start_at = scheduledStart;
+    if (scheduledStart) result.start_at = scheduledStart;
     return result;
   }
 
   function show(content) {
     scheduledStart = content?.start_at || 0;
+    const start = $("playlist-start");
+    start.classList.toggle("hidden", !scheduledStart);
+    start.textContent = scheduledStart
+      ? "Saved start time · " + new Date(scheduledStart * 1000).toLocaleString(undefined, { timeZoneName: "short" })
+      : "";
     const saved = content?.overlays?.clock;
     clock.checked = Boolean(saved);
     frequency.value = saved?.interval_minutes ?? 60;

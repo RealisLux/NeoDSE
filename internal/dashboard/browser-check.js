@@ -882,6 +882,7 @@
         assert(confirmation.includes("https://cdn.example") && !confirmation.includes("/private"),
           "publication must confirm origins without disclosing URL paths");
         await until(() => playlistRequest && !$("publish").disabled, "direct publication");
+        assert(!("start_at" in playlistRequest), "playlist without a saved start should use controller time");
         assert(playlistRequest.durations.join() === "42,0" && playlistRequest.urls[0] === "https://ops.example/",
           "duration separated from page");
         const clock = playlistRequest.overlays.clock;
@@ -890,6 +891,47 @@
         assert($("playlist-total").textContent.includes("continuously"), "single-page timer retained");
         playlistRequest = null;
         document.querySelector('[data-view="fleet"]').click();
+      });
+      await test("synchronized start survives republication and page edits", async () => {
+        await login("content_manager");
+        await select("alpha");
+        document.querySelector('[data-view="playlists"]').click();
+        const path = "GET /api/v1/tenants/demo/agents/alpha/state";
+        const start = 1900000020;
+        const saved = { generation: "test", revision: 12, content: {
+          mode: "playlist", urls: ["https://example.test/"], start_at: start,
+        } };
+        const sync = hold(path);
+        $("sync-playback-at").value = "2030-03-17T17:47";
+        $("sync-playback").click();
+        await until(() => sync.called, "refresh after synchronization");
+        sync.release(saved);
+        const label = $("playlist-start");
+        await until(() => !label.classList.contains("hidden") && label.textContent.includes("2030"), "saved start time");
+
+        const refresh = hold(path);
+        playlistRequest = null;
+        $("publish").click();
+        await until(() => refresh.called, "refresh after republication");
+        refresh.release(saved);
+        await until(() => !$("publish").disabled, "republished playlist");
+        assert(playlistRequest.start_at === start, "unchanged publication reset the start");
+
+        $("playlist-add").click();
+        const row = $("playlist-rows").lastElementChild;
+        row.querySelector(".page-url").value = "https://example.test/second";
+        row.querySelector('[data-move="-1"]').click();
+        $("playlist-add").click();
+        $("playlist-rows").lastElementChild.querySelector("[data-remove]").click();
+        $("interval").value = "25";
+        $("interval").dispatchEvent(new Event("input", { bubbles: true }));
+        playlistRequest = null;
+        $("publish").click();
+        await until(() => playlistRequest && !$("publish").disabled, "edited publication");
+        assert(playlistRequest.start_at === start && playlistRequest.interval === 25 &&
+          playlistRequest.urls[0].endsWith("/second"), "page edits reset the start");
+        assert(!label.textContent, "stale start time after loading a playlist without one");
+        playlistRequest = null;
       });
       await test("playlist details render controller values as text", async () => {
         await login();
