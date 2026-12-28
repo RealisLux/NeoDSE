@@ -7,15 +7,17 @@ package agent
 
 import (
 	"bytes"
+	"context"
 	"errors"
-	"io"
 	"log"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/RealisLux/NeoDSE/internal/cec"
 	"github.com/RealisLux/NeoDSE/internal/instruction"
+	"github.com/RealisLux/NeoDSE/internal/settings"
 )
 
 // diagnosticCECAdapter isolates adapter configuration and command failures.
@@ -35,7 +37,7 @@ func (device *diagnosticCECAdapter) ConfigurePlayback(string) error { return dev
 
 // Description identifies the isolated adapter in receipts and logs.
 func (device *diagnosticCECAdapter) Description() string {
-	return "device=/dev/cec-test driver=test adapter=test initiator=4"
+	return "device=/dev/cec1 driver=test adapter=test initiator=4"
 }
 
 // SetDebugLogger captures the logger installed by the agent.
@@ -80,9 +82,8 @@ func TestCECCommandDiagnostics(t *testing.T) {
 				if outcome == "configuration failed" {
 					device.configureErr = cec.ErrAdapterBusy
 				}
-				agent := &Agent{cecDevice: device, verbose: level == "verbose", debug: level == "debug"}
-				agent.config.CEC.Enabled = outcome != "disabled"
-				agent.config.CEC.Device = "/dev/cec-test"
+				agent := &Agent{cecDevice: device}
+				agent.live.Store(&settings.Snapshot{Values: settings.Values{CEC: outcome != "disabled", Adapter: "cec1", LogLevel: level}})
 				_, err := agent.controlDisplay(instruction.DisplayOn)
 				if (err == nil) != (outcome == "sent") {
 					t.Fatalf("outcome=%s error=%v", outcome, err)
@@ -97,7 +98,7 @@ func TestCECCommandDiagnostics(t *testing.T) {
 				if outcome == "sent" {
 					result = "result=sent"
 				}
-				for _, want := range []string{"HDMI-CEC display action=on", result, "device=/dev/cec-test", "duration="} {
+				for _, want := range []string{"HDMI-CEC display action=on", result, "device=/dev/cec1", "duration="} {
 					if !strings.Contains(output.String(), want) {
 						t.Fatalf("missing %q in %s", want, output.String())
 					}
@@ -122,8 +123,7 @@ func TestCECAudioFallbackDiagnostics(t *testing.T) {
 	output := captureCECLogs(t)
 	device := &diagnosticCECAdapter{audioSystem: true}
 	agent := &Agent{cecDevice: device, verbose: true}
-	agent.config.CEC.Enabled = true
-	agent.config.CEC.Device = "/dev/cec-test"
+	agent.live.Store(&settings.Snapshot{Values: settings.Values{CEC: true, Adapter: "cec1"}})
 	var targets []uint8
 	send := func(_ cecAdapter, target uint8) error {
 		targets = append(targets, target)
@@ -153,7 +153,7 @@ func TestCECPowerDiagnostics(t *testing.T) {
 	output := captureCECLogs(t)
 	device := &diagnosticCECAdapter{power: cec.PowerStandby}
 	agent := &Agent{cecDevice: device, verbose: true}
-	agent.config.CEC.Enabled = true
+	agent.live.Store(&settings.Snapshot{Values: settings.Values{CEC: true, Adapter: "cec1"}})
 	agent.refreshCECStatusIfDue()
 	if !strings.Contains(output.String(), "previous=unknown current=standby") {
 		t.Fatalf("missing first observation: %s", output.String())
@@ -195,6 +195,11 @@ func TestHardwareHelpersRejectUnknownCommandsBeforeExecution(t *testing.T) {
 	if err := (&Agent{}).playSound("status"); err == nil {
 		t.Fatal("arbitrary sound profile was accepted")
 	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := (&Agent{ctx: ctx}).playSound("info"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled playback: %v", err)
+	}
 }
 
 // TestEncodeATCommandMapsStructuredActions verifies every typed serial action mapping.
@@ -220,7 +225,7 @@ func TestEncodeATCommandMapsStructuredActions(t *testing.T) {
 
 // TestATResponseParserHandlesPartialReadsAndTerminalErrors verifies bounded response framing.
 func TestATResponseParserHandlesPartialReadsAndTerminalErrors(t *testing.T) {
-	response, err := readATResponse(&chunkReader{data: []byte("+STATUS:BEACON=BLINK,500\r\nOK\r\n"), size: 3}, time.Second)
+	response, err := readATResponse(iotest.OneByteReader(strings.NewReader("+STATUS:BEACON=BLINK,500\r\nOK\r\n")), time.Second)
 	if err != nil || len(response.Data) != 1 || response.Data[0] != "+STATUS:BEACON=BLINK,500" || response.Error != "" {
 		t.Fatalf("response=%+v error=%v", response, err)
 	}
@@ -231,23 +236,6 @@ func TestATResponseParserHandlesPartialReadsAndTerminalErrors(t *testing.T) {
 	if _, err := readATResponse(strings.NewReader("\r\n"), time.Second); err == nil {
 		t.Fatal("empty response line was accepted")
 	}
-}
-
-// chunkReader exposes predetermined fragments as a streaming reader.
-type chunkReader struct {
-	data []byte
-	size int
-}
-
-// Read returns one configured fragment to exercise partial serial reads.
-func (reader *chunkReader) Read(destination []byte) (int, error) {
-	if len(reader.data) == 0 {
-		return 0, io.EOF
-	}
-	count := min(reader.size, len(reader.data))
-	copy(destination, reader.data[:count])
-	reader.data = reader.data[count:]
-	return count, nil
 }
 
 // TestDisplayCommandReportsHardwareFailure verifies CEC failures belong to the transient command.
@@ -263,7 +251,7 @@ func TestDisplayCommandReportsHardwareFailure(t *testing.T) {
 func TestCECActionsDoNotReplaceObservations(t *testing.T) {
 	device := &diagnosticCECAdapter{power: cec.PowerStandby}
 	agent := &Agent{cecDevice: device}
-	agent.config.CEC.Enabled = true
+	agent.live.Store(&settings.Snapshot{Values: settings.Values{CEC: true, Adapter: "cec1"}})
 	agent.refreshCECStatusIfDue()
 	action := func(op instruction.DisplayOperation) {
 		t.Helper()

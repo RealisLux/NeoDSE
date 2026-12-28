@@ -77,6 +77,10 @@ func TestGroupPlaylistClock(t *testing.T) {
 	if _, err = s.PublishScope(ctx, testTenant, "empty", q, DesiredChange{Content: &playlist}, now); err != nil {
 		t.Fatal(err)
 	}
+	badStart := int64(instruction.MaxPlaylistStartAt + 1)
+	if _, err = s.PublishScope(ctx, testTenant, "bad", q, DesiredChange{StartAt: &badStart}, now); !errors.Is(err, ErrInvalidState) {
+		t.Fatalf("invalid timing accepted for empty group: %v", err)
+	}
 	group.Members = []string{"one"}
 	group, _, err = s.SaveGroup(ctx, testTenant, group, nil, "join", now)
 	if err != nil {

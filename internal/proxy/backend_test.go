@@ -41,7 +41,7 @@ func TestProxyForwardsCredentialIdentityToAuthority(t *testing.T) {
 			}))
 			defer backend.Close()
 			p := &Proxy{internalToken: "internal-test-credential", backendClient: backend.Client()}
-			p.config.Proxy.BackendURL = backend.URL
+			p.backendURL = backend.URL
 			target := "https://content.example/page"
 			if method == http.MethodConnect {
 				target = "content.example:443"
@@ -79,7 +79,7 @@ func TestBackendAuthorizationRejectsRedirects(t *testing.T) {
 			roots.AddCert(controller.Certificate())
 			roots.AddCert(other.Certificate())
 			p := &Proxy{internalToken: "internal-test-credential", backendClient: newBackendClient(roots)}
-			p.config.Proxy.BackendURL = controller.URL
+			p.backendURL = controller.URL
 			defer p.backendClient.CloseIdleConnections()
 			decision := p.authorize(context.Background(), 1, wire.AuthorizeRequest{AgentID: "display", Token: "client-test-credential", Host: "example.com", Port: "443", Scheme: "https"})
 			if decision != authorizationUnavailable || redirected.Load() != 0 {

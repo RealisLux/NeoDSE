@@ -129,28 +129,18 @@ func (store *Store) applyOccurrence(ctx context.Context, job Schedule, update, o
 	if err != nil {
 		return PendingCommand{}, err
 	}
-	tx, err := store.db.BeginTx(ctx, nil)
-	if err != nil {
-		return PendingCommand{}, err
-	}
-	defer tx.Rollback()
-	result, err := tx.ExecContext(ctx, update, eventID, occurrence, job.TenantID, job.AgentID, string(days), job.PowerOn, job.PowerOff, job.ReminderEnabled, occurrence)
-	if err != nil {
-		return PendingCommand{}, err
-	}
-	count, err := result.RowsAffected()
-	if err != nil {
-		return PendingCommand{}, err
-	}
-	if count == 0 {
-		return PendingCommand{}, ErrConflict
-	}
-	records, err := queueCommands(ctx, tx, job.TenantID, eventID, "schedule", []string{job.AgentID}, command, now, expiresAt, nil)
-	if err != nil {
-		return PendingCommand{}, err
-	}
-	if err = tx.Commit(); err != nil {
-		return PendingCommand{}, err
-	}
-	return records[0], nil
+	return inTx(ctx, store.db, func(tx *sql.Tx) (PendingCommand, error) {
+		result, err := tx.ExecContext(ctx, update, eventID, occurrence, job.TenantID, job.AgentID, string(days), job.PowerOn, job.PowerOff, job.ReminderEnabled, occurrence)
+		if err := requireChanged(result, err); err != nil {
+			if errors.Is(err, ErrNotFound) {
+				return PendingCommand{}, ErrConflict
+			}
+			return PendingCommand{}, err
+		}
+		records, err := queueCommands(ctx, tx, job.TenantID, eventID, "schedule", []string{job.AgentID}, command, now, expiresAt, nil)
+		if err != nil {
+			return PendingCommand{}, err
+		}
+		return records[0], nil
+	})
 }

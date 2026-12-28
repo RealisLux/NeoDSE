@@ -38,28 +38,18 @@ ICONS = {
 def registered_routes():
     """Read each method and its authorization capability from the Go registry."""
     source = (ROOT / "internal/server/routes.go").read_text()
-    methods = {"Get": "GET", "Post": "POST", "Put": "PUT", "Delete": "DELETE"}
     routes = {}
-    for path, block in re.findall(
-        r's\.registerAPIPath\(\w+, "([^"]+)", map\[string\]apiRoute\{(.*?)\n\t\}\)',
-        source, re.S,
-    ):
-        for method, capability in re.findall(
-            r'http\.Method(\w+):\s*\{capability: cap(\w+)', block
-        ):
-            routes[methods[method], path.removeprefix(PREFIX)] = capability
-    prefixes = re.findall(r's\.registerActionRoutes\(\w+, "([^"]+)", (?:true|false)\)', source)
-    for path, capability, verbs in re.findall(
-        r'action\("([^"]+)", cap(\w+), s\.\w+, ([^)]+)\)', source
-    ):
-        for prefix in prefixes:
-            if path == "/{operation}" and prefix.endswith("/broadcast"):
-                continue
-            for method in re.findall(r'http\.Method(\w+)', verbs):
-                routes[methods[method], prefix.removeprefix(PREFIX) + path] = capability
-    for prefix in prefixes:
-        for verb in (["GET"] if prefix.endswith("/{agentId}") else []) + ["PUT", "DELETE"]:
-            routes[verb, prefix.removeprefix(PREFIX) + "/schedule"] = "Schedules"
+    explicit, shared = source.split("actions := map[string]apiMethods{")
+    actions, scopes = shared.split("for _, prefix := range []string{")
+    prefixes = re.findall(r'"(/[^"]+)"', scopes.split("} {", 1)[0])
+    for block, roots in [(explicit, [""]), (actions, prefixes)]:
+        for path, entries in re.findall(r'"(/[^"]+)":\s*\{((?:[^{}]|\{[^{}]*\})+)\}', block):
+            for method, cap in re.findall(r'"([A-Z]+)":\s*\{cap(\w+),', entries):
+                for root in roots:
+                    key = method, root + path
+                    if key in routes:
+                        raise ValueError(f"Duplicate route: {key}")
+                    routes[key] = cap
     if not routes:
         raise ValueError("No API registrations found")
     return routes

@@ -846,8 +846,13 @@ For a CA-issued certificate, obtain the renewed chain and matching key from your
 ## Upgrade NeoDSE
 
 The refactored database format (`NDSE`, SQLite `user_version=2`) keeps its
-file markers across migrations. Pre-refactor databases (`NDSG`) require a
+file markers across migrations. Unmarked 1.0.x databases and older `NDSG` databases require a
 [fresh installation](DEPLOYMENT.md). Never edit the markers manually.
+
+Before upgrading to 1.1.0, review [authorized networks](CONFIGURATION.md#proxy)
+in `proxy.yaml` and any local egress configuration. A CIDR with host bits set
+prevents the affected service from starting. Confirm the intended network with
+its administrator before changing the entry.
 
 1. [Back up](#back-up) through step 4. Leave services and other database
    writers stopped. Keep the original packages for rollback.

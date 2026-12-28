@@ -12,11 +12,12 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
-	"github.com/RealisLux/NeoDSE/internal/config"
 	"github.com/RealisLux/NeoDSE/internal/instruction"
+	"github.com/RealisLux/NeoDSE/internal/settings"
 	"golang.org/x/sys/unix"
 )
 
@@ -93,9 +94,8 @@ func TestSerialExchangeUsesRaw8N1AndFragmentedResponses(t *testing.T) {
 		}
 		responseDone <- nil
 	}()
-	agent := &Agent{ctx: context.Background(), config: Config{Serial: config.SerialSettings{
-		Enabled: true, Port: path, Baudrate: 115200, ResponseTimeoutMS: 1000,
-	}}}
+	agent := &Agent{ctx: t.Context()}
+	agent.live.Store(&settings.Snapshot{Values: settings.Values{Serial: true, Port: strings.TrimPrefix(path, "/dev/"), Baud: 115200, Timeout: 1000}})
 	response, err := agent.writeSerial(instruction.SerialCommand{Command: instruction.SerialInfo})
 	if err != nil || response != "+INFO:NeoDSE" {
 		t.Fatalf("response=%q error=%v", response, err)
@@ -194,12 +194,12 @@ func TestSerialExchangeReadDeadlineAndCancellation(t *testing.T) {
 			}
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
-			agent := &Agent{ctx: ctx, config: Config{Serial: config.SerialSettings{
-				Enabled: true, Port: path, Baudrate: 9600, ResponseTimeoutMS: 200,
-			}}}
+			agent := &Agent{ctx: ctx}
+			timeout := 200
 			if scenario == "cancellation" {
-				agent.config.Serial.ResponseTimeoutMS = 5000
+				timeout = 5000
 			}
+			agent.live.Store(&settings.Snapshot{Values: settings.Values{Serial: true, Port: strings.TrimPrefix(path, "/dev/"), Baud: 9600, Timeout: timeout}})
 			done := make(chan error, 1)
 			go func() {
 				_, err := agent.writeSerial(instruction.SerialCommand{Command: instruction.SerialStatus})

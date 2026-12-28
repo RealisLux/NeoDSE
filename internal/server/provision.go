@@ -19,28 +19,18 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/RealisLux/NeoDSE/internal/cli"
 	"github.com/RealisLux/NeoDSE/internal/config"
-
 	"github.com/RealisLux/NeoDSE/internal/provisioning"
 )
 
 // maintenanceCommands lists the root commands of neodse-server in the order --help shows them.
-var maintenanceCommands = []struct{ name, summary string }{
+var maintenanceCommands = cli.Commands{
 	{"bootstrap", "Create the controller configuration, keys and database"},
 	{"unlock", "Unlock an encrypted controller database after startup"},
 	{"change-passphrase", "Replace the database passphrase"},
 	{"recover-admin", "Restore a local administrator"},
 	{"renew-certificate", "Replace a generated API or agent listener certificate"},
-}
-
-// isProvisionCommand reports whether name selects a root maintenance command instead of the service.
-func isProvisionCommand(name string) bool {
-	for _, command := range maintenanceCommands {
-		if command.name == name {
-			return true
-		}
-	}
-	return false
 }
 
 // runProvisionCommand dispatches the explicit controller provisioning subcommands.
@@ -208,7 +198,7 @@ func recoverAdministrator(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	server := newServer(loaded, "provisioning")
+	server := newServer(loaded)
 	if err := server.openMaintenanceDatabase(ctx, os.Stdin, os.Stderr); err != nil {
 		return err
 	}

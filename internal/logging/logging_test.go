@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 )
 
@@ -124,5 +125,19 @@ func TestCommandFailureDiagnostics(t *testing.T) {
 	got := DiagnosticMessage(DiagnosticMessage(msg))
 	if !strings.Contains(got, "command=sound error=sound info: exit status 1") || strings.Contains(got, "private") {
 		t.Fatal(got)
+	}
+}
+
+func TestWarningLimiter(t *testing.T) {
+	var l WarningLimiter
+	now := time.Now()
+	for _, tc := range []struct {
+		seconds int
+		count   uint64
+		allow   bool
+	}{{0, 0, true}, {1, 0, false}, {29, 0, false}, {30, 2, true}, {60, 0, true}} {
+		if count, ok := l.Allow(now.Add(time.Duration(tc.seconds) * time.Second)); count != tc.count || ok != tc.allow {
+			t.Fatalf("after %ds got (%d, %t), want (%d, %t)", tc.seconds, count, ok, tc.count, tc.allow)
+		}
 	}
 }

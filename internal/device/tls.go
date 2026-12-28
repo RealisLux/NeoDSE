@@ -22,8 +22,6 @@ import (
 	"math/big"
 	"net"
 	"net/http"
-	"os"
-	"syscall"
 	"time"
 
 	"github.com/RealisLux/NeoDSE/internal/config"
@@ -83,23 +81,10 @@ func NewCertificate(id string, keyPEM []byte) ([]byte, error) {
 	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), nil
 }
 
-func readCertificateFile(path string) ([]byte, error) {
-	return regularfile.Read(path, 1<<20, func(info os.FileInfo) error {
-		stat, ok := info.Sys().(*syscall.Stat_t)
-		if !ok || stat.Uid != 0 && int64(stat.Uid) != int64(os.Geteuid()) {
-			return errors.New("unexpected certificate file owner")
-		}
-		if info.Mode().Perm()&0022 != 0 {
-			return errors.New("certificate file is writable by group or others")
-		}
-		return nil
-	})
-}
-
 func Trust(cfg config.AgentSettings) (*tls.Config, error) {
 	conf := &tls.Config{MinVersion: tls.VersionTLS13}
 	if cfg.CAFile != "" {
-		data, err := readCertificateFile(cfg.CAFile)
+		data, err := regularfile.ReadCertificate(cfg.CAFile)
 		if err != nil {
 			return nil, err
 		}
@@ -134,7 +119,7 @@ func Trust(cfg config.AgentSettings) (*tls.Config, error) {
 func SettingsCacheKey(cfg config.Agent) ([]byte, error) {
 	trust := []byte(cfg.Agent.PinnedCertificate)
 	if cfg.Agent.CAFile != "" {
-		ca, err := readCertificateFile(cfg.Agent.CAFile)
+		ca, err := regularfile.ReadCertificate(cfg.Agent.CAFile)
 		if err != nil {
 			return nil, err
 		}
@@ -151,7 +136,7 @@ func SettingsCacheKey(cfg config.Agent) ([]byte, error) {
 
 // LoadKeyPair validates the certificate file and its binding to the supplied key.
 func LoadKeyPair(path string, keyPEM []byte) (tls.Certificate, error) {
-	certPEM, err := readCertificateFile(path)
+	certPEM, err := regularfile.ReadCertificate(path)
 	if err != nil {
 		return tls.Certificate{}, err
 	}

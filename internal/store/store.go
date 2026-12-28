@@ -63,6 +63,24 @@ type Store struct {
 	statements preparedStatements
 }
 
+// inTx exposes the result only after the entire operation has committed.
+func inTx[T any](ctx context.Context, db *sql.DB, run func(*sql.Tx) (T, error)) (T, error) {
+	var zero T
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return zero, mapSQLError(err)
+	}
+	defer tx.Rollback()
+	result, err := run(tx)
+	if err != nil {
+		return zero, err
+	}
+	if err := tx.Commit(); err != nil {
+		return zero, mapSQLError(err)
+	}
+	return result, nil
+}
+
 // Open decrypts an existing database and applies pending migrations.
 func Open(ctx context.Context, path string, key []byte) (*Store, error) {
 	return open(ctx, path, databaseVFS, key, upgrade)
@@ -304,6 +322,24 @@ func mapSQLError(err error) error {
 
 type rowScanner interface {
 	Scan(...any) error
+}
+
+// queryList keeps empty API lists as [] and always releases the cursor.
+func queryList[T any](ctx context.Context, db *sql.DB, scan func(rowScanner) (T, error), query string, args ...any) ([]T, error) {
+	rows, err := db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, mapSQLError(err)
+	}
+	defer rows.Close()
+	items := []T{}
+	for rows.Next() {
+		item, err := scan(rows)
+		if err != nil {
+			return nil, err
+		}
+		items = append(items, item)
+	}
+	return items, rows.Err()
 }
 
 // collectStrings reads a single-column query and closes its rows before returning.

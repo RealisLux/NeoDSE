@@ -39,6 +39,8 @@ type Appearance struct {
 	Overlays    bool    `json:"status_overlays"`
 }
 
+const MaxSerialBaudRate = 115200
+
 // Values deliberately has no filesystem, executable or network settings.
 type Values struct {
 	Appearance
@@ -105,7 +107,7 @@ func (v Values) Valid() bool {
 	}
 	return v.DiagnosticsMinutes >= 0 && v.DiagnosticsMinutes <= 1440 && v.Width >= 1 && v.Width <= 64 && v.Grace >= 0 && v.Grace <= 3600 &&
 		(v.LogLevel == "info" || v.LogLevel == "verbose" || v.LogLevel == "debug") &&
-		adapter.MatchString(v.Adapter) && port.MatchString(v.Port) && v.Baud >= 1 && v.Baud <= 115200 && v.Timeout >= 100 && v.Timeout <= 60000
+		adapter.MatchString(v.Adapter) && port.MatchString(v.Port) && v.Baud >= 1 && v.Baud <= MaxSerialBaudRate && v.Timeout >= 100 && v.Timeout <= 60000
 }
 
 // Merge distinguishes inheritance (absent) from explicit false and zero.

@@ -39,29 +39,27 @@ type Server struct {
 	settingsChanged                  chan struct{}
 	pairingRequests, pairingAttempts pairingLimiter
 
-	httpMu        sync.Mutex
-	httpClosing   bool
-	httpWorkers   sync.WaitGroup
-	dispatch      dispatcher
-	workers       sync.WaitGroup
-	config        Config
-	link          *controllerLink
-	store         *store.Store
-	version       string
-	now           func() time.Time
-	mu            sync.RWMutex
-	sessions      map[string]*agentSession
-	helloReplay   *replay.Cache
-	verbose       bool
-	debug         bool
-	sendOverride  func(string, protocol.Frame) error
-	displayRelays map[string]*displayRelay // keyed by agent ID, protected with sessions by mu
-	auditMu       sync.Mutex
-	authFailures  map[string]auditWindow
+	httpMu       sync.Mutex
+	httpClosing  bool
+	httpWorkers  sync.WaitGroup
+	dispatch     dispatcher
+	workers      sync.WaitGroup
+	config       Config
+	link         *controllerLink
+	store        *store.Store
+	now          func() time.Time
+	mu           sync.RWMutex
+	sessions     map[string]*agentSession
+	helloReplay  *replay.Cache
+	verbose      bool
+	debug        bool
+	sendOverride func(string, protocol.Frame) error
+	auditMu      sync.Mutex
+	authFailures map[string]auditWindow
 }
 
 // newServer applies runtime defaults and allocates all volatile controller state.
-func newServer(serverConfig Config, version string) *Server {
+func newServer(serverConfig Config) *Server {
 	serverConfig.SetDefaults()
 	return &Server{
 		loginSlots:      make(chan struct{}, 4),
@@ -69,11 +67,9 @@ func newServer(serverConfig Config, version string) *Server {
 		pendingLogins:   make(map[sessionKey]*pendingLogin),
 		settingsChanged: make(chan struct{}, 1),
 		config:          serverConfig,
-		version:         version,
 		now:             time.Now,
 		sessions:        make(map[string]*agentSession),
 		helloReplay:     replay.New(wire.MaxClockSkew, 8192),
-		displayRelays:   make(map[string]*displayRelay),
 		verbose:         serverConfig.Server.LogLevel == "verbose",
 		debug:           serverConfig.Server.LogLevel == "debug",
 	}
@@ -86,6 +82,7 @@ func boundedStoreContext() (context.Context, context.CancelFunc) {
 
 // agentSession tracks one authenticated agent transport session.
 type agentSession struct {
+	display       atomic.Pointer[displayRelay]
 	diagnostics   atomic.Pointer[diagnosticRelay]
 	settingsDirty atomic.Bool
 	settingsSent  string // protected by sendMu

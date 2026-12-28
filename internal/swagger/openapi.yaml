@@ -2,7 +2,7 @@
 openapi: 3.0.3
 info:
   title: NeoDSE Control Server API
-  version: 1.0.0
+  version: 1.1.0
   description: |
     Manage display content, hardware actions and service accounts through the NeoDSE HTTPS API.
 
@@ -29,7 +29,7 @@ info:
 
     **Request format**
 
-    Send JSON bodies as `application/json`, up to 1 MiB (3 MiB for sound uploads). Invalid content types return
+    Send JSON bodies as `application/json`, up to 1 MiB (16 KiB for login, 3 MiB for sound uploads). Invalid content types return
     `415`; oversized bodies return `413`. Authenticated requests may return `503`
     when authentication or required storage is unavailable.
 servers:

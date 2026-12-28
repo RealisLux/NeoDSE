@@ -71,9 +71,6 @@ func (a *Agent) controlAudioVolume(level uint8) (string, error) {
 func (a *Agent) controlCECAudio(operation, detail string, send func(cecAdapter, uint8) error) (details string, err error) {
 	started := time.Now()
 	defer func() { a.logCECOperation(operation+detail, started, details, err) }()
-	if !a.operational().CEC.Enabled {
-		return "", errors.New("HDMI-CEC is disabled in agent configuration")
-	}
 	a.cecMu.Lock()
 	defer a.cecMu.Unlock()
 	device, err := a.cecDeviceLocked(true)
@@ -103,9 +100,6 @@ func (a *Agent) controlCECAudio(operation, detail string, send func(cecAdapter, 
 func (a *Agent) controlDisplay(state instruction.DisplayOperation) (details string, err error) {
 	started := time.Now()
 	defer func() { a.logCECOperation("HDMI-CEC display action="+string(state), started, details, err) }()
-	if !a.operational().CEC.Enabled {
-		return "", errors.New("HDMI-CEC is disabled in agent configuration")
-	}
 	a.cecMu.Lock()
 	defer a.cecMu.Unlock()
 	requirePlayback := state != instruction.DisplayOn
@@ -135,18 +129,15 @@ func (a *Agent) controlDisplay(state instruction.DisplayOperation) (details stri
 // command proves the display's physical state. Failures retain adapter details.
 func (a *Agent) logCECOperation(operation string, started time.Time, details string, err error) {
 	if err != nil {
-		a.verbosef("! %s result=failed device=%s duration=%s details=%q error=%v", operation, a.operational().CEC.Device, time.Since(started), details, err)
+		a.verbosef("! %s result=failed device=%s duration=%s details=%q error=%v", operation, "/dev/"+a.operational().Values.Adapter, time.Since(started), details, err)
 		return
 	}
-	a.verbosef("| %s result=sent device=%s duration=%s details=%q", operation, a.operational().CEC.Device, time.Since(started), details)
+	a.verbosef("| %s result=sent device=%s duration=%s details=%q", operation, "/dev/"+a.operational().Values.Adapter, time.Since(started), details)
 }
 
 // cecPowerStatus queries the configured display and returns a normalized state
 // together with bounded diagnostic output for the heartbeat.
 func (a *Agent) cecPowerStatus() (string, string, error) {
-	if !a.operational().CEC.Enabled {
-		return "unknown", "", errors.New("HDMI-CEC is disabled in agent configuration")
-	}
 	a.cecMu.Lock()
 	defer a.cecMu.Unlock()
 	device, err := a.cecDeviceLocked(true)
@@ -173,18 +164,19 @@ func (a *Agent) closeCEC() {
 
 // cecDeviceLocked opens and configures the adapter while the caller owns cecMu.
 func (a *Agent) cecDeviceLocked(requirePlayback bool) (cecAdapter, error) {
-	if !a.operational().CEC.Enabled {
+	v := a.operational().Values
+	if !v.CEC {
 		return nil, errors.New("HDMI-CEC disabled")
 	}
 	if a.cecDevice == nil {
-		device, err := cec.Open(a.operational().CEC.Device)
+		device, err := cec.Open("/dev/" + v.Adapter)
 		if err != nil {
 			return nil, err
 		}
 		a.cecDevice = device
 		a.cecAudioAddressKnown = false
 	}
-	if a.debug || a.operational().Agent.LogLevel == "debug" {
+	if a.debug || v.LogLevel == "debug" {
 		a.cecDevice.SetDebugLogger(a.debugf)
 	} else {
 		a.cecDevice.SetDebugLogger(nil)
@@ -236,15 +228,12 @@ func (w *playerError) reason() string {
 
 // playSound uses only packaged files or verified in-memory WAV data.
 func (a *Agent) playSound(profile string) error {
-	v := settings.Defaults()
-	if active := a.live.Load(); active != nil {
-		v = active.snapshot.Values
-	}
+	v := a.operational().Values
 	id := map[string]string{"info": v.Info, "warning": v.Warning, "critical": v.Critical}[profile]
 	if id == "" {
 		return errors.New("invalid sound profile")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(a.ctx, 30*time.Second)
 	defer cancel()
 	var data []byte
 	if cache := a.sounds.Load(); cache != nil {
@@ -278,8 +267,8 @@ func (a *Agent) playSound(profile string) error {
 func (a *Agent) writeSerial(action instruction.SerialCommand) (string, error) {
 	a.serialMu.Lock()
 	defer a.serialMu.Unlock()
-	serial := a.operational().Serial
-	if !serial.Enabled {
+	v := a.operational().Values
+	if !v.Serial {
 		return "", errors.New("serial is disabled")
 	}
 	command, err := encodeATCommand(action)
@@ -287,18 +276,15 @@ func (a *Agent) writeSerial(action instruction.SerialCommand) (string, error) {
 		return "", err
 	}
 
-	ctx := a.ctx
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	timeout := time.Duration(serial.ResponseTimeoutMS) * time.Millisecond
-	port, err := openSerialPort(ctx, serial.Port, serial.Baudrate, timeout)
+	timeout := time.Duration(v.Timeout) * time.Millisecond
+	path := "/dev/" + v.Port
+	port, err := openSerialPort(a.ctx, path, v.Baud, timeout)
 	if err != nil {
 		return "", fmt.Errorf("serial open: %w", err)
 	}
 	defer port.Close()
 
-	a.debugf("| Serial port=%s command=%s", serial.Port, action.Command)
+	a.debugf("| Serial port=%s command=%s", path, action.Command)
 
 	message := []byte(command)
 	for written := 0; written < len(message); {

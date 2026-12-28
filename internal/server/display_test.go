@@ -93,6 +93,10 @@ func TestDisplayFrameRejectionReasons(t *testing.T) {
 	}
 }
 
+func testDisplayRelay(t *testing.T, id, stream string, session *agentSession) *displayRelay {
+	return newDisplayRelay(id, stream, session, func() { t.Error("unexpected stream cancellation") })
+}
+
 // displayTestReplies simulates capture startup while exposing the request-owned relay.
 func displayTestReplies(t *testing.T, server *Server, action string) <-chan *displayRelay {
 	t.Helper()
@@ -103,7 +107,7 @@ func displayTestReplies(t *testing.T, server *Server, action string) <-chan *dis
 			return err
 		}
 		server.mu.RLock()
-		relay := server.displayRelays[message.AgentID]
+		relay := server.sessions[message.AgentID].display.Load()
 		server.mu.RUnlock()
 		if relay == nil {
 			return nil
@@ -204,7 +208,7 @@ func TestDisplayStreamCancellationReleasesRelay(t *testing.T) {
 			if startup {
 				<-result
 			}
-			if len(server.displayRelays) != 0 {
+			if server.sessions["agent"].display.Load() != nil {
 				t.Fatal("viewer slot retained")
 			}
 		})
@@ -215,13 +219,22 @@ func TestDisplayStreamCancellationReleasesRelay(t *testing.T) {
 func TestDisplayStreamStartupFailureReleasesRelay(t *testing.T) {
 	server := testServerWithAgents(t, Config{}, "agent")
 	handler, token := testAPI(t, server)
-	displayTestReplies(t, server, "error")
-	request := httptest.NewRequest(http.MethodGet, testBase+"/agents/agent/display/stream", nil)
-	request.Header.Set("Authorization", "Bearer "+token)
-	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, request)
-	if response.Code != http.StatusServiceUnavailable || len(server.displayRelays) != 0 {
-		t.Fatalf("status=%d relays=%d", response.Code, len(server.displayRelays))
+	session := server.sessions["agent"]
+	for _, failure := range []string{"error", "cancelled relay"} {
+		displayTestReplies(t, server, "error")
+		if failure == "cancelled relay" {
+			server.sendOverride = func(_ string, _ protocol.Frame) error {
+				session.display.Load().cancel()
+				return nil
+			}
+		}
+		request := httptest.NewRequest(http.MethodGet, testBase+"/agents/agent/display/stream", nil)
+		request.Header.Set("Authorization", "Bearer "+token)
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		if response.Code != http.StatusServiceUnavailable || session.display.Load() != nil {
+			t.Fatalf("%s: status=%d viewer=%v", failure, response.Code, session.display.Load() != nil)
+		}
 	}
 }
 
@@ -273,7 +286,7 @@ func TestDisplayStreamFrameBounds(t *testing.T) {
 			case <-time.After(2 * time.Second):
 				t.Fatal("closed stream retained capture")
 			}
-			if len(server.displayRelays) != 0 {
+			if server.sessions["agent"].display.Load() != nil {
 				t.Fatal("closed stream retained the viewer slot")
 			}
 		})
@@ -288,7 +301,7 @@ func TestDisplayStreamRejectsRequestBody(t *testing.T) {
 	request.Header.Set("Authorization", "Bearer "+token)
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
-	if response.Code != http.StatusBadRequest || len(server.displayRelays) != 0 {
+	if response.Code != http.StatusBadRequest || server.sessions["agent"].display.Load() != nil {
 		t.Fatalf("status=%d", response.Code)
 	}
 }
@@ -380,7 +393,7 @@ func testOpenDisplayRevocation(t *testing.T, mode string) {
 	if response.StatusCode != http.StatusOK {
 		t.Fatalf("status=%d", response.StatusCode)
 	}
-	<-opened
+	relay := <-opened
 	switch mode {
 	case "token":
 		_, err = server.store.RotateAccountToken(context.Background(), account.ID, time.Now())
@@ -401,7 +414,7 @@ func testOpenDisplayRevocation(t *testing.T, mode string) {
 	case <-time.After(displayAuthorizationInterval + 2*time.Second):
 		t.Fatal("revoked authority retained a live stream")
 	}
-	if len(server.displayRelays) != 0 {
+	if relay.session.display.Load() != nil {
 		t.Fatal("revoked stream retained its viewer slot")
 	}
 	if _, err := io.ReadAll(response.Body); err != nil {
@@ -416,8 +429,8 @@ func TestRevokedAgentDisplay(t *testing.T) {
 			t.Run(mode+"/"+direction, func(t *testing.T) {
 				s := testServerWithAgents(t, Config{}, "display")
 				old := s.sessions["display"]
-				relay := newDisplayRelay("display", strings.Repeat("a", 32), old)
-				s.displayRelays[relay.agentID] = relay
+				relay := testDisplayRelay(t, "display", strings.Repeat("a", 32), old)
+				old.display.Store(relay)
 				var err error
 				switch mode {
 				case "rotate":
@@ -436,7 +449,7 @@ func TestRevokedAgentDisplay(t *testing.T) {
 					t.Fatal(err)
 				}
 				if direction == "send" {
-					if err := s.sendDisplayFrame(relay, "open", nil); err == nil {
+					if err := s.sendDisplayFrame(relay, "open"); err == nil {
 						t.Fatal("sent to revoked agent")
 					}
 				} else if err := s.handleDisplayFrame("display", mustJSON(t, m)); err == nil || err.Error() != "agent session unavailable" {
@@ -446,11 +459,11 @@ func TestRevokedAgentDisplay(t *testing.T) {
 					t.Fatal("revoked frame mutated stream state")
 				}
 				select {
-				case <-relay.done:
+				case <-relay.session.done:
 				default:
 					t.Fatal("revoked relay retained viewer slot")
 				}
-				if err := s.sendDisplayFrame(relay, "open", nil); err == nil {
+				if err := s.sendDisplayFrame(relay, "open"); err == nil {
 					t.Fatal("sent command to revoked agent")
 				}
 			})
@@ -515,10 +528,10 @@ func TestDisplayStreamIdleDeadlineAndReplacement(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("failed capture retained its HTTP handler")
 	}
-	if len(server.displayRelays) != 0 {
+	if server.sessions["agent"].display.Load() != nil {
 		t.Fatal("viewer slot retained after capture failure")
 	}
-	if !server.installDisplayRelay(newDisplayRelay("agent", "replacement", server.sessions["agent"])) {
+	if !server.installDisplayRelay(testDisplayRelay(t, "agent", "replacement", server.sessions["agent"])) {
 		t.Fatal("replacement viewer rejected")
 	}
 }
@@ -557,7 +570,7 @@ func TestDisplayStreamAccessPolicy(t *testing.T) {
 func TestSlowViewerReceivesNewestFrame(t *testing.T) {
 	server := testServerWithAgents(t, Config{}, "display")
 	session := server.sessions["display"]
-	relay := newDisplayRelay("display", strings.Repeat("c", 32), session)
+	relay := testDisplayRelay(t, "display", strings.Repeat("c", 32), session)
 	if !server.installDisplayRelay(relay) {
 		t.Fatal("relay was not installed")
 	}
@@ -581,7 +594,7 @@ func TestSlowViewerReceivesNewestFrame(t *testing.T) {
 		send(uint64(width), "data", frame.Bytes())
 	}
 	select {
-	case <-relay.done:
+	case <-relay.session.done:
 		t.Fatal("a slow viewer lost its stream")
 	default:
 	}
@@ -600,23 +613,23 @@ func TestDisconnectReleasesOnlyItsDisplayViewer(t *testing.T) {
 	s := testServerWithAgents(t, Config{}, id)
 	session := s.sessions[id]
 	session.connectionID = "current"
-	relay := newDisplayRelay(id, "viewer", session)
+	relay := testDisplayRelay(t, id, "viewer", session)
 	if !s.installDisplayRelay(relay) {
 		t.Fatal("viewer could not open")
 	}
 	s.clearRouteSession(id, "previous")
 	select {
-	case <-relay.done:
+	case <-relay.session.done:
 		t.Fatal("late disconnect closed the current viewer")
 	default:
 	}
 	s.clearRouteSession(id, "current")
 	select {
-	case <-relay.done:
+	case <-relay.session.done:
 	default:
 		t.Fatal("disconnect left the viewer running")
 	}
-	if s.displayRelays[id] != nil || s.installDisplayRelay(relay) {
+	if session.display.Load() != nil || s.installDisplayRelay(relay) {
 		t.Fatal("disconnected session retained its viewer slot")
 	}
 }

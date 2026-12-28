@@ -13,6 +13,8 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"sync"
+	"time"
 	"unicode"
 )
 
@@ -86,3 +88,23 @@ func DiagnosticMessage(text string) string {
 }
 
 var _ io.Writer = redactingWriter{}
+
+// WarningLimiter reports the first warning in each 30-second interval and
+// counts repeats. Each independent source of warnings owns a separate limiter.
+type WarningLimiter struct {
+	mu         sync.Mutex
+	last       time.Time
+	suppressed uint64
+}
+
+func (l *WarningLimiter) Allow(now time.Time) (uint64, bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if !l.last.IsZero() && now.Sub(l.last) < 30*time.Second {
+		l.suppressed++
+		return 0, false
+	}
+	count := l.suppressed
+	l.last, l.suppressed = now, 0
+	return count, true
+}

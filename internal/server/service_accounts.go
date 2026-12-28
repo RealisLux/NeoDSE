@@ -176,7 +176,7 @@ func (s *Server) replaceAccountRoute(w http.ResponseWriter, r *http.Request) {
 	}
 	// A controller administrator cannot change the lifetime of its own
 	// authority. A different administrator can edit it, including on tokens.
-	if principal.ServiceAccountID == id && (input.Disabled || !input.controllerAdmin() ||
+	if principal.AccountID == id && (input.Disabled || !input.controllerAdmin() ||
 		(input.ExpiresAt == nil) != (current.ExpiresAt == nil) ||
 		input.ExpiresAt != nil && !input.ExpiresAt.Equal(*current.ExpiresAt)) {
 		writeAPIError(w, http.StatusConflict, "cannot change active administrator access")
@@ -205,7 +205,7 @@ func (s *Server) replaceAccountRoute(w http.ResponseWriter, r *http.Request) {
 func (s *Server) deleteAccountRoute(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("accountId")
 	principal, _ := principalFor(r)
-	if principal.ServiceAccountID == id {
+	if principal.AccountID == id {
 		writeAPIError(w, http.StatusConflict, "cannot delete the active administrator")
 		return
 	}

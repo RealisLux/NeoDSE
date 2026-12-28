@@ -8,8 +8,8 @@ package agent
 import (
 	"context"
 	"encoding/hex"
+	"errors"
 	"log"
-	"net"
 	"net/http"
 	"os"
 	"sync"
@@ -19,17 +19,30 @@ import (
 	"github.com/RealisLux/NeoDSE/internal/config"
 	"github.com/RealisLux/NeoDSE/internal/instruction"
 	"github.com/RealisLux/NeoDSE/internal/keyderivation"
+	"github.com/RealisLux/NeoDSE/internal/logging"
 	"github.com/RealisLux/NeoDSE/internal/protocol"
 	"github.com/RealisLux/NeoDSE/internal/replay"
+	"github.com/RealisLux/NeoDSE/internal/settings"
 	"github.com/coder/websocket"
 )
 
 // agentConnection owns one authenticated controller transport connection.
 type agentConnection struct {
+	ctx     context.Context
 	ws      *websocket.Conn
 	control chan func() error
 	preview chan func() error
 	done    chan struct{}
+}
+
+// Replacing a session drops both sequence counters and all credentials together.
+// Applied content and the command replay window survive a reconnect.
+type transportSession struct {
+	id             string
+	keys           map[keyderivation.Purpose][]byte
+	received, sent uint64
+	ctx            context.Context
+	cancel         context.CancelFunc
 }
 
 // Config is the strict display-agent configuration contract.
@@ -37,7 +50,7 @@ type Config = config.Agent
 
 // Agent owns all dependencies and mutable state for one display-agent instance.
 type Agent struct {
-	live              atomic.Pointer[liveSettings]
+	live              atomic.Pointer[settings.Snapshot]
 	cache             *settingsCache
 	cacheFailed       atomic.Bool
 	settingsMu        sync.Mutex
@@ -50,7 +63,6 @@ type Agent struct {
 	ctx                    context.Context
 	workers                sync.WaitGroup
 	config                 Config
-	channelKey             []byte
 	client                 *http.Client
 	commandKeys            *replay.Cache
 	started                time.Time
@@ -78,20 +90,13 @@ type Agent struct {
 	cecProbeDue            atomic.Bool
 	cecCheckedAt           time.Time
 	sessionMu              sync.Mutex
-	sessionID              string
-	sessionKeys            map[keyderivation.Purpose][]byte
-	egressSession          context.Context
-	stopEgress             context.CancelFunc
-	lastInboundSequence    uint64
-	nextOutboundSequence   uint64
+	session                transportSession
 	transportConnected     atomic.Bool
 	transportConnectedOnce atomic.Bool
-	sessionProgress        atomic.Uint64
+	sessionProgress        bool
 	connection             atomic.Pointer[agentConnection]
 	proxyRelayURL          string
-	proxyRelayLogMu        sync.Mutex
-	proxyRelayLastLog      time.Time
-	proxyRelaySuppressed   uint64
+	proxyRelayWarnings     logging.WarningLimiter
 	statusMu               sync.Mutex
 	statusSocket           os.FileInfo
 	statusAck              uiStatusRequest
@@ -100,57 +105,57 @@ type Agent struct {
 	displayWorkers         sync.WaitGroup
 	diagnostics            *diagnosticStream
 	displayMu              sync.Mutex
-	displayStreams         map[string]net.Conn
-	vncAuthMu              sync.Mutex
-	vncCredentials         map[[32]byte]vncCredential
-	vncAuthListener        net.Listener
+	display                displayStream
+	vncAuthReady           bool
 	restartUI              func() error
 	displayController      func(instruction.DisplayOperation) error
 	contentRenderer        func(instruction.ContentState) error
 }
 
 // installSession derives purpose-separated keys and resets both sequence directions.
-func (a *Agent) installSession(sessionID, clientNonce, serverNonce string) error {
-	keys, err := keyderivation.DeriveSessionKeys(a.channelKey, a.config.Agent.ID, clientNonce, serverNonce)
+func (a *Agent) installSession(ctx context.Context, channelKey []byte, sessionID, clientNonce, serverNonce string) error {
+	keys, err := keyderivation.DeriveSessionKeys(channelKey, a.config.Agent.ID, clientNonce, serverNonce)
 	if err != nil {
 		return err
 	}
 	a.sessionMu.Lock()
-	a.sessionID = sessionID
-	a.sessionKeys = keys
-	if a.config.LocalEgress.Enabled {
-		a.egressSession, a.stopEgress = context.WithCancel(a.ctx)
+	defer a.sessionMu.Unlock()
+	if a.session.id != "" {
+		return errors.New("welcome cannot replace an active session")
 	}
-	a.lastInboundSequence = 0
-	a.nextOutboundSequence = 0
-	a.sessionMu.Unlock()
+	ctx, cancel := context.WithCancel(ctx)
+	a.session = transportSession{id: sessionID, keys: keys, ctx: ctx, cancel: cancel}
 	return nil
 }
 
-// clearSession erases session identifiers, keys, and sequence counters after disconnect.
-func (a *Agent) clearSession() {
+// sessionContext binds outbound content and audio requests to their authorizing session.
+func (a *Agent) sessionContext() (context.Context, string) {
 	a.sessionMu.Lock()
-	if a.stopEgress != nil {
-		a.stopEgress()
-		a.egressSession, a.stopEgress = nil, nil
+	defer a.sessionMu.Unlock()
+	return a.session.ctx, a.session.id
+}
+
+// The writer has stopped. Revoke session access before joining capture workers.
+func (a *Agent) clearSession() {
+	a.transportConnected.Store(false)
+	a.sessionMu.Lock()
+	if a.session.cancel != nil {
+		a.session.cancel()
 	}
+	for _, key := range a.session.keys {
+		clear(key)
+	}
+	a.session = transportSession{}
 	a.sessionMu.Unlock()
 	a.stopDiagnostics("")
-	a.closeDisplayStreams()
-	// Finish capture before a reconnect can install a new sending authority.
+	a.closeDisplayStream("", nil)
 	a.displayWorkers.Wait()
-	a.sessionMu.Lock()
-	a.sessionID = ""
-	a.sessionKeys = nil
-	a.lastInboundSequence = 0
-	a.nextOutboundSequence = 0
-	a.sessionMu.Unlock()
 }
 
 // validInbound checks session ownership and ordering while sessionMu is held.
 func (a *Agent) validInbound(version int, agentID, sessionID string, sequence uint64) bool {
 	return version == protocol.Version && agentID == a.config.Agent.ID && sessionID != "" &&
-		sessionID == a.sessionID && sequence == a.lastInboundSequence+1
+		sessionID == a.session.id && sequence == a.session.received+1
 }
 
 // verifyDesiredState validates and authenticates a complete state before advancing sequence.
@@ -160,7 +165,7 @@ func (a *Agent) verifyDesiredState(message protocol.DesiredState) bool {
 	if !a.validInbound(message.Protocol, message.AgentID, message.SessionID, message.Sequence) {
 		return false
 	}
-	expected, err := protocol.SignDesiredState(message, a.sessionKeys[keyderivation.TransportCommand])
+	expected, err := protocol.SignDesiredState(message, a.session.keys[keyderivation.TransportCommand])
 	if err != nil || !protocol.Verify(message.Signature, expected) {
 		return false
 	}
@@ -172,7 +177,7 @@ func (a *Agent) verifyDesiredState(message protocol.DesiredState) bool {
 	if a.desiredGeneration == message.Generation && message.Revision < a.desiredRevision {
 		return false
 	}
-	a.lastInboundSequence = message.Sequence
+	a.session.received = message.Sequence
 	return true
 }
 
@@ -193,7 +198,7 @@ func (a *Agent) verifyCommand(message protocol.Command) commandVerification {
 	if !a.validInbound(message.Protocol, message.AgentID, message.SessionID, message.Sequence) {
 		return commandRejected
 	}
-	expected, err := protocol.SignCommand(message, a.sessionKeys[keyderivation.TransportCommand])
+	expected, err := protocol.SignCommand(message, a.session.keys[keyderivation.TransportCommand])
 	if err != nil || !protocol.Verify(message.Signature, expected) {
 		return commandRejected
 	}
@@ -206,13 +211,13 @@ func (a *Agent) verifyCommand(message protocol.Command) commandVerification {
 	}
 	if now.After(expiry) {
 		// The session sequence still rejects any replay of this message.
-		a.lastInboundSequence = message.Sequence
+		a.session.received = message.Sequence
 		return commandExpired
 	}
 	if a.commandKeys.Accept(message.EventID, timestamp, now) != nil {
 		return commandRejected
 	}
-	a.lastInboundSequence = message.Sequence
+	a.session.received = message.Sequence
 	return commandAccepted
 }
 
@@ -223,19 +228,14 @@ func (a *Agent) infof(format string, values ...any) {
 
 // verbosef writes operation detail only when verbose diagnostics are enabled.
 func (a *Agent) verbosef(format string, values ...any) {
-	if a.verbose || a.debug || a.operational().Agent.LogLevel == "verbose" || a.operational().Agent.LogLevel == "debug" {
+	if level := a.operational().Values.LogLevel; a.verbose || a.debug || level == "verbose" || level == "debug" {
 		log.Printf(format, values...)
 	}
 }
 
 // debugf writes protocol detail only when debug diagnostics are enabled.
 func (a *Agent) debugf(format string, values ...any) {
-	if a.debug || a.operational().Agent.LogLevel == "debug" {
+	if a.debug || a.operational().Values.LogLevel == "debug" {
 		log.Printf("debug: "+format, values...)
 	}
-}
-
-// purposeKey derives a purpose-separated key from the control connection.
-func (a *Agent) purposeKey(purpose keyderivation.Purpose) ([]byte, error) {
-	return keyderivation.Derive(a.channelKey, a.config.Agent.ID, purpose)
 }

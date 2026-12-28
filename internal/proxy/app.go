@@ -11,16 +11,13 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
-	"flag"
 	"fmt"
 	"log"
 	"net"
 	"net/http"
-	"net/netip"
-	"os"
-	"syscall"
 	"time"
 
+	"github.com/RealisLux/NeoDSE/internal/cli"
 	"github.com/RealisLux/NeoDSE/internal/config"
 	"github.com/RealisLux/NeoDSE/internal/netlimit"
 	"github.com/RealisLux/NeoDSE/internal/proxyauth"
@@ -30,51 +27,30 @@ import (
 // Config is the strict explicit-proxy configuration contract.
 type Config = config.Proxy
 
-type proxyRunOptions struct {
-	configPath string
-	verbose    bool
-	debug      bool
-}
-
 // Run loads proxy configuration and serves requests until ctx is cancelled.
 func Run(ctx context.Context, args []string, buildVersion string) error {
 	version := buildVersion
 	if version == "" {
 		version = "dev"
 	}
-	options, err := parseProxyRunOptions(args)
+	options, err := cli.Parse("neodse-proxy", config.DefaultProxyPath, args, nil)
 	if err != nil {
 		return err
 	}
-	loaded, err := config.LoadProxy(options.configPath)
+	loaded, err := config.LoadProxy(options.ConfigPath)
 	if err != nil {
 		return fmt.Errorf("configuration: %w", err)
 	}
-	proxy, err := newConfiguredProxy(loaded, options)
+	loaded.Proxy.LogLevel = options.LogLevel(loaded.Proxy.LogLevel)
+	proxy, err := newConfiguredProxy(loaded)
 	if err != nil {
 		return err
 	}
 	return proxy.serve(ctx, version)
 }
 
-// parseProxyRunOptions parses process flags without loading or mutating runtime state.
-func parseProxyRunOptions(args []string) (proxyRunOptions, error) {
-	options := proxyRunOptions{configPath: config.DefaultProxyPath}
-	flags := flag.NewFlagSet("neodse-proxy", flag.ContinueOnError)
-	flags.StringVar(&options.configPath, "config", config.DefaultProxyPath, "path to the proxy YAML configuration")
-	flags.BoolVar(&options.verbose, "verbose", false, "log one summary for each proxy request")
-	flags.BoolVar(&options.debug, "debug", false, "log detailed proxy request processing")
-	if err := flags.Parse(args); err != nil {
-		return options, err
-	}
-	if flags.NArg() != 0 {
-		return options, errors.New("neodse-proxy does not accept positional arguments")
-	}
-	return options, nil
-}
-
 // newConfiguredProxy derives credentials, trust roots, network policy, and bounded HTTP clients.
-func newConfiguredProxy(loaded Config, options proxyRunOptions) (*Proxy, error) {
+func newConfiguredProxy(loaded Config) (*Proxy, error) {
 	internalToken, err := proxyauth.InternalToken(loaded.Proxy.InternalPSK)
 	if err != nil {
 		return nil, fmt.Errorf("internal proxy credential: %w", err)
@@ -83,23 +59,12 @@ func newConfiguredProxy(loaded Config, options proxyRunOptions) (*Proxy, error) 
 	if err != nil {
 		return nil, err
 	}
-	authorizedNetworks := make([]netip.Prefix, 0, len(loaded.Proxy.AuthorizedNetworks))
-	for _, value := range loaded.Proxy.AuthorizedNetworks {
-		prefix, _ := netip.ParsePrefix(value)
-		authorizedNetworks = append(authorizedNetworks, prefix)
-	}
-	maxConnections, maxAgentConnections := loaded.Proxy.MaxConnections, loaded.Proxy.MaxAgentConnections
-	if maxConnections <= 0 {
-		maxConnections = config.DefaultProxyConnections
-	}
-	if maxAgentConnections <= 0 {
-		maxAgentConnections = config.DefaultProxyAgentConnections
-	}
 	proxy := &Proxy{
-		config: loaded, internalToken: internalToken, authorizedNetworks: authorizedNetworks,
-		connections: make(chan struct{}, maxConnections), agentLimit: maxAgentConnections,
-		agentConnections: make(map[string]int), verbose: options.verbose || loaded.Proxy.LogLevel == "verbose",
-		debug: options.debug || loaded.Proxy.LogLevel == "debug",
+		listen: loaded.Proxy.Listen, backendURL: loaded.Proxy.BackendURL,
+		internalToken: internalToken, authorizedNetworks: loaded.Proxy.AuthorizedNetworks,
+		connections: make(chan struct{}, loaded.Proxy.MaxConnections), agentLimit: loaded.Proxy.MaxAgentConnections,
+		agentConnections: make(map[string]int), verbose: loaded.Proxy.LogLevel == "verbose",
+		debug: loaded.Proxy.LogLevel == "debug",
 	}
 	proxy.backendClient = newBackendClient(rootCAs)
 	proxy.proxyClient = newForwardingClient(proxy)
@@ -115,7 +80,7 @@ func proxyRootCAs(path string) (*x509.CertPool, error) {
 	if path == "" {
 		return rootCAs, nil
 	}
-	certificate, err := readTrustAnchor(path)
+	certificate, err := regularfile.ReadCertificate(path)
 	if err != nil {
 		return nil, fmt.Errorf("read proxy backend CA: %w", err)
 	}
@@ -123,20 +88,6 @@ func proxyRootCAs(path string) (*x509.CertPool, error) {
 		return nil, errors.New("proxy backend CA contains no valid certificates")
 	}
 	return rootCAs, nil
-}
-
-// readTrustAnchor loads one bounded, trusted regular file without following its final path element.
-func readTrustAnchor(path string) ([]byte, error) {
-	return regularfile.Read(path, 1<<20, func(info os.FileInfo) error {
-		if info.Mode().Perm()&0o022 != 0 {
-			return errors.New("trust anchor is group or world writable")
-		}
-		stat, ok := info.Sys().(*syscall.Stat_t)
-		if !ok || stat.Uid != 0 && int(stat.Uid) != os.Geteuid() {
-			return errors.New("trust anchor must be owned by root or the current user")
-		}
-		return nil
-	})
 }
 
 // newBackendClient creates the short-deadline client used only for authorization decisions.
@@ -167,14 +118,9 @@ func newForwardingClient(proxy *Proxy) *http.Client {
 
 // serve owns the listener and HTTP shutdown lifecycle for one configured proxy.
 func (p *Proxy) serve(ctx context.Context, version string) error {
-	log.Printf("| NeoDSE explicit proxy starting version=%s listen=%s backend=%s log_level=%s internal_credential_configured=%t", version, p.config.Proxy.Listen, p.config.Proxy.BackendURL, effectiveLogLevel(p), p.internalToken != "")
+	log.Printf("| NeoDSE explicit proxy starting version=%s listen=%s backend=%s log_level=%s internal_credential_configured=%t",
+		version, p.listen, p.backendURL, effectiveLogLevel(p), p.internalToken != "")
 	connections, perSource := cap(p.connections), p.agentLimit
-	if connections == 0 {
-		connections = config.DefaultProxyConnections
-	}
-	if perSource <= 0 {
-		perSource = config.DefaultProxyAgentConnections
-	}
 	// Count sockets before HTTP parsing, with bounded headroom for idle and
 	// reconnecting clients. A claimed agent ID cannot select this source quota.
 	admission, err := netlimit.New(connections+min(connections, 128), perSource+min(perSource, 8))
@@ -182,7 +128,7 @@ func (p *Proxy) serve(ctx context.Context, version string) error {
 		return fmt.Errorf("proxy connection limits: %w", err)
 	}
 	listenerConfig := net.ListenConfig{}
-	listener, err := listenerConfig.Listen(ctx, "tcp4", p.config.Proxy.Listen)
+	listener, err := listenerConfig.Listen(ctx, "tcp4", p.listen)
 	if err != nil {
 		return fmt.Errorf("proxy listen: %w", err)
 	}
@@ -231,7 +177,6 @@ func (p *Proxy) serveListener(ctx context.Context, listener net.Listener) error 
 		if err != nil && !errors.Is(err, http.ErrServerClosed) {
 			runErr = fmt.Errorf("proxy server stopped: %w", err)
 		}
-
 	}
 	p.stopLeases()
 	shutdownContext, cancel := context.WithTimeout(context.Background(), 15*time.Second)

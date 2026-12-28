@@ -7,6 +7,7 @@ package agent
 
 import (
 	"bytes"
+	"context"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -47,7 +48,7 @@ func TestProxyRelayForwardsOnlyToConfiguredProxy(t *testing.T) {
 	}))
 	defer upstream.Close()
 	ctx := t.Context()
-	agent := &Agent{client: upstream.Client(), sessionID: "session"}
+	agent := &Agent{client: upstream.Client(), session: transportSession{id: "session", ctx: ctx}}
 	agent.config.Agent.ID = "display"
 	// A preconfigured local list alone must never change the WSS route.
 	agent.config.LocalEgress.AuthorizedNetworks = []netip.Prefix{netip.MustParsePrefix("0.0.0.0/0")}
@@ -92,14 +93,11 @@ func TestProxyRelayFailureLoggingIsRateLimited(t *testing.T) {
 	agent := &Agent{}
 	agent.logProxyRelayFailure("upstream_dial", errors.New("connection refused"))
 	agent.logProxyRelayFailure("upstream_dial", errors.New("connection refused"))
-	if strings.Count(output.String(), "Proxy relay connection failed") != 1 || agent.proxyRelaySuppressed != 1 {
-		t.Fatalf("first interval output=%q suppressed=%d", output.String(), agent.proxyRelaySuppressed)
+	if strings.Count(output.String(), "Proxy relay connection failed") != 1 || !strings.Contains(output.String(), "suppressed=0") {
+		t.Fatalf("unexpected warning output %q", output.String())
 	}
-
-	agent.proxyRelayLastLog = time.Now().Add(-proxyRelayFailureLogInterval)
-	agent.logProxyRelayFailure("upstream_dial", errors.New("connection refused"))
-	if !strings.Contains(output.String(), "suppressed=1") || agent.proxyRelaySuppressed != 0 {
-		t.Fatalf("second interval output=%q suppressed=%d", output.String(), agent.proxyRelaySuppressed)
+	if n, ok := agent.proxyRelayWarnings.Allow(time.Now().Add(time.Minute)); !ok || n != 1 {
+		t.Fatalf("suppressed relay warnings = %d, want 1", n)
 	}
 }
 
@@ -181,17 +179,22 @@ func TestLocalEgressSession(t *testing.T) {
 	}
 	a, _ := newSessionAgent(t)
 	id := a.config.Agent.ID
-	token := hex.EncodeToString(a.sessionKeys[keyderivation.ProxyClient])
+	token := hex.EncodeToString(a.session.keys[keyderivation.ProxyClient])
 	if a.localEgressSession(id, token) != nil {
 		t.Fatal("local egress active by default")
 	}
+	previous := a.session.ctx
 	a.clearSession()
-	a.ctx = t.Context()
+	if previous.Err() == nil {
+		t.Fatal("clearing the session did not cancel its requests")
+	}
+	ctx, disconnect := context.WithCancel(t.Context())
+	defer disconnect()
 	a.config.LocalEgress.Enabled = true
-	if err := a.installSession("session-2", strings.Repeat("33", 32), strings.Repeat("44", 32)); err != nil {
+	if err := a.installSession(ctx, testChannelKey(), "session-2", strings.Repeat("33", 32), strings.Repeat("44", 32)); err != nil {
 		t.Fatal(err)
 	}
-	fresh := hex.EncodeToString(a.sessionKeys[keyderivation.ProxyClient])
+	fresh := hex.EncodeToString(a.session.keys[keyderivation.ProxyClient])
 	if a.localEgressSession(id, token) != nil || a.localEgressSession("other", fresh) != nil {
 		t.Fatal("accepted stale or foreign credentials")
 	}
@@ -199,8 +202,12 @@ func TestLocalEgressSession(t *testing.T) {
 	if session == nil || session.Err() != nil {
 		t.Fatal("rejected current session")
 	}
+	disconnect()
+	if session.Err() == nil || a.ctx.Err() != nil {
+		t.Fatal("lost transport must cancel egress while the agent keeps running")
+	}
 	a.clearSession()
-	if session.Err() == nil || a.localEgressSession(id, fresh) != nil {
+	if a.localEgressSession(id, fresh) != nil {
 		t.Fatal("local egress survived disconnect")
 	}
 }

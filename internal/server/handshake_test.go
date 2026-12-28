@@ -64,7 +64,7 @@ func TestHandleHelloRejectsSignatureFromAnotherConnection(t *testing.T) {
 	agentKey, _ := keyderivation.Derive(otherChannelKey, agentID, keyderivation.TransportHandshake)
 	hello := protocol.Hello{Protocol: protocol.Version, AgentID: agentID, Version: "1.0.0", ClientNonce: strings.Repeat("12", 32), Timestamp: time.Now().UTC().Format(time.RFC3339Nano)}
 	hello.Signature, _ = protocol.SignHello(hello, agentKey)
-	controller := newServer(Config{}, "test")
+	controller := newServer(Config{})
 	if err := controller.handleHello(agentID, "", mustJSON(t, hello), channelKey, controllerKey, ""); err == nil || !strings.Contains(err.Error(), "hello authentication failed") {
 		t.Fatalf("cross-connection signature = %v", err)
 	}

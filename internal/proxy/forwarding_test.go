@@ -32,9 +32,7 @@ func TestHTTPStreamFailureAbortsResponse(t *testing.T) {
 		_, _ = w.Write([]byte(`{"authenticated":true,"allowed":true}`))
 	}))
 	t.Cleanup(backend.Close)
-	var cfg Config
-	cfg.Proxy.BackendURL = backend.URL
-	p := &Proxy{config: cfg, backendClient: backend.Client(), internalToken: "internal", proxyClient: testOriginClient(t, origin),
+	p := &Proxy{backendURL: backend.URL, backendClient: backend.Client(), internalToken: "internal", proxyClient: testOriginClient(t, origin),
 		connections: make(chan struct{}, 1), agentLimit: 1}
 	proxyServer := httptest.NewServer(http.HandlerFunc(p.handleProxy))
 	t.Cleanup(proxyServer.Close)

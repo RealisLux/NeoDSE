@@ -16,13 +16,13 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/RealisLux/NeoDSE/internal/config"
+	"github.com/RealisLux/NeoDSE/internal/logging"
 	"github.com/RealisLux/NeoDSE/internal/wire"
 )
 
 // Proxy owns the dependencies and mutable state of one explicit-proxy instance.
 type Proxy struct {
-	config             Config
+	listen, backendURL string
 	leaseMu            sync.Mutex
 	leases             map[wire.AuthorizeRequest]*authorizationLease
 	leaseWorkers       sync.WaitGroup
@@ -41,51 +41,22 @@ type Proxy struct {
 	agentMu            sync.Mutex
 	agentConnections   map[string]int
 	agentLimit         int
-	capacityWarnings   warningLimiter
-	backendWarnings    warningLimiter
-	policyWarnings     warningLimiter
+	capacityWarnings   logging.WarningLimiter
+	backendWarnings    logging.WarningLimiter
+	policyWarnings     logging.WarningLimiter
 	verbose            bool
 	debug              bool
 	dialOverride       func(context.Context, string, string) (net.Conn, error)
 }
 
-// warningLogInterval limits repeated warnings during reload bursts and
-// controller outages, when every display retries at once.
-const warningLogInterval = 30 * time.Second
-
-// warningLimiter admits the first warning of each interval and counts the
-// repeats it suppresses, so request bursts cannot fill the journal.
-type warningLimiter struct {
-	mu         sync.Mutex
-	logged     time.Time
-	suppressed uint64
-}
-
-// allow reports whether a warning may be written now and how many repeats it summarizes.
-func (limiter *warningLimiter) allow(now time.Time) (uint64, bool) {
-	limiter.mu.Lock()
-	defer limiter.mu.Unlock()
-	if !limiter.logged.IsZero() && now.Sub(limiter.logged) < warningLogInterval {
-		limiter.suppressed++
-		return 0, false
-	}
-	suppressed := limiter.suppressed
-	limiter.logged, limiter.suppressed = now, 0
-	return suppressed, true
-}
-
 // acquireAgentConnection reserves one of the bounded per-agent connection slots.
 func (p *Proxy) acquireAgentConnection(agentID string) bool {
-	limit := p.agentLimit
-	if limit <= 0 {
-		limit = config.DefaultProxyAgentConnections
-	}
 	p.agentMu.Lock()
 	defer p.agentMu.Unlock()
 	if p.agentConnections == nil {
 		p.agentConnections = make(map[string]int)
 	}
-	if p.agentConnections[agentID] >= limit {
+	if p.agentConnections[agentID] >= p.agentLimit {
 		return false
 	}
 	p.agentConnections[agentID]++
@@ -97,7 +68,7 @@ func (p *Proxy) acquireAgentConnection(agentID string) bool {
 // signal; repeated rejections within the interval are counted instead. The
 // warning never repeats a client-supplied identity or credential.
 func (p *Proxy) logCapacityRejection(scope, setting string) {
-	if suppressed, ok := p.capacityWarnings.allow(time.Now()); ok {
+	if suppressed, ok := p.capacityWarnings.Allow(time.Now()); ok {
 		log.Printf("! Proxy %s connection capacity reached suppressed=%d; raise %s", scope, suppressed, setting)
 	}
 }
@@ -108,7 +79,7 @@ func (p *Proxy) logCapacityRejection(scope, setting string) {
 // The controller has not authenticated the request yet, so the warning never
 // repeats its claimed identity.
 func (p *Proxy) logAuthorizationUnavailable(requestID uint64, detail string) {
-	if suppressed, ok := p.backendWarnings.allow(time.Now()); ok {
+	if suppressed, ok := p.backendWarnings.Allow(time.Now()); ok {
 		log.Printf("! Proxy authorization unavailable request_id=%d %s suppressed=%d", requestID, detail, suppressed)
 	}
 }
@@ -148,7 +119,7 @@ func (p *Proxy) logRequestSummary(request *proxyRequest) {
 	if !p.verbose && !p.debug {
 		switch outcome {
 		case "authorization_denied", "network_denied", "upstream_failed":
-			if ignored, ok := p.policyWarnings.allow(time.Now()); ok {
+			if ignored, ok := p.policyWarnings.Allow(time.Now()); ok {
 				slog.Warn("Proxy content unavailable", "outcome", outcome, "agent_id", request.loggedAgentID, "suppressed", ignored)
 			}
 		}
@@ -168,11 +139,11 @@ func (p *Proxy) logRequestSummary(request *proxyRequest) {
 	if request.loggedAgentID != "" {
 		attributes = append(attributes, "agent_id", request.loggedAgentID)
 	}
-	if request.destinationHost != "" {
+	if request.target.host != "" {
 		attributes = append(attributes,
-			"destination_host", request.destinationHost,
-			"destination_port", request.destinationPort,
-			"protocol", request.protocol,
+			"destination_host", request.target.host,
+			"destination_port", request.target.port,
+			"protocol", request.target.scheme,
 		)
 	}
 	p.verboseLog("proxy request", attributes...)

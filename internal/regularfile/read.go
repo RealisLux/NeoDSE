@@ -52,3 +52,18 @@ func ReadOpened(file *os.File, limit int64, check func(os.FileInfo) error) ([]by
 	}
 	return data, nil
 }
+
+// ReadCertificate reads public certificates and trust anchors owned by
+// root or this service. Private keys have stricter access requirements.
+func ReadCertificate(path string) ([]byte, error) {
+	return Read(path, 1<<20, func(info os.FileInfo) error {
+		stat, ok := info.Sys().(*syscall.Stat_t)
+		if !ok || stat.Uid != 0 && int64(stat.Uid) != int64(os.Geteuid()) {
+			return errors.New("unexpected certificate file owner")
+		}
+		if info.Mode().Perm()&0o022 != 0 {
+			return errors.New("certificate file is writable by group or others")
+		}
+		return nil
+	})
+}

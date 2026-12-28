@@ -50,13 +50,13 @@ func TestUsageListsMaintenanceCommands(t *testing.T) {
 	var output strings.Builder
 	flags := flag.NewFlagSet("neodse-server", flag.ContinueOnError)
 	flags.SetOutput(&output)
-	writeServerUsage(flags)
+	maintenanceCommands.Usage(flags)
 	for _, name := range []string{"bootstrap", "unlock", "change-passphrase", "recover-admin", "renew-certificate"} {
-		if !isProvisionCommand(name) || !strings.Contains(output.String(), "\n  "+name+" ") {
+		if !maintenanceCommands.Contains(name) || !strings.Contains(output.String(), "\n  "+name+" ") {
 			t.Errorf("command %s is not dispatched or not listed in:\n%s", name, output.String())
 		}
 	}
-	if isProvisionCommand("--config") {
+	if maintenanceCommands.Contains("--config") {
 		t.Fatal("a service flag was treated as a maintenance command")
 	}
 }

@@ -12,7 +12,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -76,23 +75,18 @@ func TestTransportReaderBoundsPendingWork(t *testing.T) {
 	}
 }
 
-// TestTransportKeepaliveDuringHardwareCommand requires pongs while a hardware
-// operation is blocked and verifies subsequent commands still execute in order.
+// Hardware operations must run in order without blocking pongs or revocation.
 func TestTransportKeepaliveDuringHardwareCommand(t *testing.T) {
 	agent, _ := newSessionAgent(t)
 	agent.clearSession()
 	entered := make(chan instruction.DisplayOperation, 2)
-	release := make(chan struct{})
-	var releaseOnce sync.Once
-	unblock := func() { releaseOnce.Do(func() { close(release) }) }
+	release := make(chan struct{}, 1)
 	agent.displayController = func(operation instruction.DisplayOperation) error {
 		entered <- operation
-		if operation == instruction.DisplayOn {
-			<-release
-		}
+		<-release
 		return nil
 	}
-	pong := make(chan struct{})
+	pong := make(chan *websocket.Conn, 1)
 	serverErrors := make(chan error, 1)
 	fixture := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 
@@ -117,7 +111,7 @@ func TestTransportKeepaliveDuringHardwareCommand(t *testing.T) {
 	finished := make(chan error, 1)
 	go func() { finished <- agent.runSession(ctx) }()
 	defer func() {
-		unblock()
+		close(release)
 		cancel()
 		select {
 		case <-finished:
@@ -135,8 +129,9 @@ func TestTransportKeepaliveDuringHardwareCommand(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("hardware command did not start")
 	}
+	var controller *websocket.Conn
 	select {
-	case <-pong:
+	case controller = <-pong:
 	case err := <-serverErrors:
 		t.Fatal(err)
 	case <-time.After(2 * time.Second):
@@ -147,7 +142,7 @@ func TestTransportKeepaliveDuringHardwareCommand(t *testing.T) {
 		t.Fatalf("subsequent command=%s ran before the first completed", operation)
 	default:
 	}
-	unblock()
+	release <- struct{}{}
 	select {
 	case operation := <-entered:
 		if operation != instruction.DisplayOff {
@@ -158,11 +153,18 @@ func TestTransportKeepaliveDuringHardwareCommand(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("subsequent command was not executed")
 	}
+	session, _ := agent.sessionContext()
+	_ = controller.CloseNow()
+	select {
+	case <-session.Done():
+	case <-time.After(2 * time.Second):
+		t.Fatal("blocked hardware delayed cancellation of session requests")
+	}
 }
 
 // serveHardwareKeepaliveFixture performs a real signed handshake and sends two
 // ordered operations plus a ping whose reply must arrive before hardware resumes.
-func serveHardwareKeepaliveFixture(ws *websocket.Conn, agent *Agent, pong chan<- struct{}, channelKey []byte) error {
+func serveHardwareKeepaliveFixture(ws *websocket.Conn, agent *Agent, pong chan<- *websocket.Conn, channelKey []byte) error {
 	var raw json.RawMessage
 	if err := wsjson.Read(context.Background(), ws, &raw); err != nil {
 		return err
@@ -190,10 +192,16 @@ func serveHardwareKeepaliveFixture(ws *websocket.Conn, agent *Agent, pong chan<-
 	if err != nil {
 		return err
 	}
-	values := []struct {
-		kind  string
-		value any
-	}{{"welcome", welcome}}
+	send := func(kind string, value any) error {
+		payload, err := json.Marshal(value)
+		if err != nil {
+			return err
+		}
+		return wsjson.Write(context.Background(), ws, protocol.Frame{Type: kind, Payload: payload})
+	}
+	if err := send("welcome", welcome); err != nil {
+		return err
+	}
 	for index, operation := range []instruction.DisplayOperation{instruction.DisplayOn, instruction.DisplayOff} {
 		now := time.Now().UTC()
 		command := protocol.Command{Protocol: protocol.Version, AgentID: agent.config.Agent.ID,
@@ -204,21 +212,7 @@ func serveHardwareKeepaliveFixture(ws *websocket.Conn, agent *Agent, pong chan<-
 		if err != nil {
 			return err
 		}
-		values = append(values, struct {
-			kind  string
-			value any
-		}{"command", command})
-	}
-	for _, value := range values {
-		payload, err := json.Marshal(value.value)
-		if err != nil {
-			return err
-		}
-		raw, err := json.Marshal(protocol.Frame{Type: value.kind, Payload: payload})
-		if err != nil {
-			return err
-		}
-		if err := ws.Write(context.Background(), websocket.MessageText, raw); err != nil {
+		if err := send("command", command); err != nil {
 			return err
 		}
 	}
@@ -238,7 +232,7 @@ func serveHardwareKeepaliveFixture(ws *websocket.Conn, agent *Agent, pong chan<-
 	if err != nil {
 		return err
 	}
-	close(pong)
+	pong <- ws
 	<-readerDone
 	return nil
 }

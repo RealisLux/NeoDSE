@@ -21,10 +21,9 @@ import (
 )
 
 const (
-	proxyRelayConnections        = 64
-	proxyRelayDialTimeout        = 10 * time.Second
-	proxyRelayProbeTimeout       = 3 * time.Second
-	proxyRelayFailureLogInterval = 30 * time.Second
+	proxyRelayConnections  = 64
+	proxyRelayDialTimeout  = 10 * time.Second
+	proxyRelayProbeTimeout = 3 * time.Second
 )
 
 // startProxyRelay selects one route at startup from trusted local configuration.
@@ -70,7 +69,7 @@ func (a *Agent) serveProxyRelay(ctx context.Context, listener net.Listener, upst
 		case capacity <- struct{}{}:
 			a.workers.Go(func() {
 				defer func() { <-capacity }()
-				a.relayProxyConnection(ctx, client, upstreamAddress)
+				a.relayProxyConnection(client, upstreamAddress)
 			})
 		default:
 			a.logProxyRelayFailure("capacity", errors.New("connection limit reached"))
@@ -80,11 +79,9 @@ func (a *Agent) serveProxyRelay(ctx context.Context, listener net.Listener, upst
 }
 
 // relayProxyConnection copies one bounded connection to the configured remote proxy.
-func (a *Agent) relayProxyConnection(ctx context.Context, client net.Conn, upstreamAddress string) {
+func (a *Agent) relayProxyConnection(client net.Conn, upstreamAddress string) {
 	defer client.Close()
-	a.sessionMu.Lock()
-	sessionID := a.sessionID
-	a.sessionMu.Unlock()
+	ctx, sessionID := a.sessionContext()
 	if sessionID == "" {
 		return
 	}
@@ -122,14 +119,12 @@ func (a *Agent) dialProxyRelay(ctx context.Context, upstreamAddress, sessionID s
 
 // probeProxyRelayRecovery runs only after a reported proxy failure. It lets
 // the renderer recover even if a hidden page sends no further requests.
-func (a *Agent) probeProxyRelayRecovery(ctx context.Context) {
+func (a *Agent) probeProxyRelayRecovery() {
 	if a.config.LocalEgress.Enabled || !a.proxyRelayFailed.Load() {
 		return
 	}
 
-	a.sessionMu.Lock()
-	sessionID := a.sessionID
-	a.sessionMu.Unlock()
+	ctx, sessionID := a.sessionContext()
 	if sessionID == "" {
 		return
 	}
@@ -142,7 +137,7 @@ func (a *Agent) probeProxyRelayRecovery(ctx context.Context) {
 	_ = ws.CloseNow()
 	a.sessionMu.Lock()
 	defer a.sessionMu.Unlock()
-	if a.sessionID == sessionID {
+	if a.session.id == sessionID {
 		a.setProxyRelayAvailability(true)
 	}
 }
@@ -179,19 +174,8 @@ func expectedProxyRelayClosure(err error) bool {
 	return errors.As(err, &networkError) && networkError.Timeout()
 }
 
-// logProxyRelayFailure reports the first relay failure in each interval and
-// counts suppressed repeats to prevent a local connection flood from filling logs.
 func (a *Agent) logProxyRelayFailure(operation string, err error) {
-	now := time.Now()
-	a.proxyRelayLogMu.Lock()
-	if !a.proxyRelayLastLog.IsZero() && now.Sub(a.proxyRelayLastLog) < proxyRelayFailureLogInterval {
-		a.proxyRelaySuppressed++
-		a.proxyRelayLogMu.Unlock()
-		return
+	if suppressed, ok := a.proxyRelayWarnings.Allow(time.Now()); ok {
+		a.infof("! Proxy relay connection failed operation=%s error=%v suppressed=%d", operation, err, suppressed)
 	}
-	suppressed := a.proxyRelaySuppressed
-	a.proxyRelayLastLog = now
-	a.proxyRelaySuppressed = 0
-	a.proxyRelayLogMu.Unlock()
-	a.infof("! Proxy relay connection failed operation=%s error=%v suppressed=%d", operation, err, suppressed)
 }

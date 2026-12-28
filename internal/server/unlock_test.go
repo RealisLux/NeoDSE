@@ -52,7 +52,7 @@ func lockedTestController(t *testing.T) (*Server, string) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(socketDirectory) })
-	return newServer(cfg, "test"), filepath.Join(socketDirectory, "unlock.sock")
+	return newServer(cfg), filepath.Join(socketDirectory, "unlock.sock")
 }
 
 // writeTestKeyslot seals key under passphrase next to the database.
@@ -386,7 +386,7 @@ func TestPlaintextControllerLifecycle(t *testing.T) {
 	if err != nil || !bytes.HasPrefix(onDisk, []byte("SQLite format 3\x00")) {
 		t.Fatalf("expected a plaintext SQLite header: %v", err)
 	}
-	controller := newServer(cfg, "test")
+	controller := newServer(cfg)
 	socket := filepath.Join(t.TempDir(), "unlock.sock")
 	if err := controller.openStartupDatabase(ctx, socket, 0); err != nil {
 		t.Fatal(err)
@@ -395,7 +395,7 @@ func TestPlaintextControllerLifecycle(t *testing.T) {
 	if _, err := os.Lstat(socket); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("unexpected unlock socket: %v", err)
 	}
-	maintenance := newServer(cfg, "test")
+	maintenance := newServer(cfg)
 	input := passphraseInput(t, "provisioning request\n")
 	var output bytes.Buffer
 	if err := maintenance.openMaintenanceDatabase(ctx, input, &output); err != nil {

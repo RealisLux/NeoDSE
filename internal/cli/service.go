@@ -56,3 +56,61 @@ func runService(ctx context.Context, name, version string, args []string, output
 	}
 	return nil
 }
+
+// Commands lists the root subcommands in help order.
+type Commands []struct{ Name, Summary string }
+
+func (commands Commands) Contains(name string) bool {
+	for _, cmd := range commands {
+		if cmd.Name == name {
+			return true
+		}
+	}
+	return false
+}
+
+func (commands Commands) Usage(flags *flag.FlagSet) {
+	out, name := flags.Output(), flags.Name()
+	fmt.Fprintf(out, "Usage: %s [--config PATH] [--verbose | --debug]\n       %s COMMAND [OPTIONS]\n\nService options:\n", name, name)
+	flags.PrintDefaults()
+	fmt.Fprintln(out, "\nCommands, run as root:")
+	for _, cmd := range commands {
+		fmt.Fprintf(out, "  %-18s %s\n", cmd.Name, cmd.Summary)
+	}
+	fmt.Fprintf(out, "\nRun %s COMMAND --help for the options of a command.\n", name)
+}
+
+type Options struct {
+	ConfigPath     string
+	Verbose, Debug bool
+}
+
+// LogLevel permits flags to increase the configured verbosity.
+func (o Options) LogLevel(configured string) string {
+	if o.Debug || configured == "debug" {
+		return "debug"
+	}
+	if o.Verbose {
+		return "verbose"
+	}
+	return configured
+}
+
+func Parse(name, path string, args []string, commands Commands) (Options, error) {
+	var opts Options
+	flags := flag.NewFlagSet(name, flag.ContinueOnError)
+	flags.StringVar(&opts.ConfigPath, "config", path, "path to the YAML configuration")
+	flags.BoolVar(&opts.Verbose, "verbose", false, "log operation summaries")
+	flags.BoolVar(&opts.Debug, "debug", false, "enable diagnostic logging")
+	if len(commands) > 0 {
+		flags.Usage = func() { commands.Usage(flags) }
+	}
+	if err := flags.Parse(args); err != nil {
+		return opts, err
+	}
+	// A misplaced positional argument may contain a secret.
+	if flags.NArg() != 0 {
+		return opts, fmt.Errorf("%s does not accept positional arguments; run %s --help", name, name)
+	}
+	return opts, nil
+}

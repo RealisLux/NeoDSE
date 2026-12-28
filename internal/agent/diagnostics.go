@@ -44,7 +44,7 @@ func (a *Agent) verifyDiagnostics(m protocol.Diagnostics) bool {
 		len(m.Entries) != 0 || (m.Action != "start" && m.Action != "stop") {
 		return false
 	}
-	tag, err := protocol.SignDiagnostics(m, a.sessionKeys[keyderivation.TransportDiagnostics])
+	tag, err := protocol.SignDiagnostics(m, a.session.keys[keyderivation.TransportDiagnostics])
 	if err != nil || !protocol.Verify(m.Signature, tag) {
 		return false
 	}
@@ -52,7 +52,7 @@ func (a *Agent) verifyDiagnostics(m protocol.Diagnostics) bool {
 	if err != nil || !replay.Fresh(stamp, time.Now(), wire.MaxClockSkew) {
 		return false
 	}
-	a.lastInboundSequence = m.Sequence
+	a.session.received = m.Sequence
 	return true
 }
 
@@ -66,7 +66,7 @@ func (a *Agent) handleDiagnostics(m protocol.Diagnostics) error {
 	}
 	a.stopDiagnostics("")
 	current := a.live.Load()
-	if current == nil || current.snapshot.Values.DiagnosticsMinutes == 0 {
+	if current == nil || current.Values.DiagnosticsMinutes == 0 {
 		return a.sendDiagnostics(m.StreamID, "disabled", nil)
 	}
 	// Without a persisted assignment boundary expose only this verified session.
@@ -74,7 +74,7 @@ func (a *Agent) handleDiagnostics(m protocol.Diagnostics) error {
 	if a.cache != nil && a.cache.agentID == a.config.Agent.ID && a.cache.since > 0 {
 		since = a.cache.since
 	}
-	history := time.Duration(current.snapshot.Values.DiagnosticsMinutes) * time.Minute
+	history := time.Duration(current.Values.DiagnosticsMinutes) * time.Minute
 	ctx, cancel := context.WithTimeout(a.ctx, 5*time.Minute)
 	done := make(chan struct{})
 	stream := &diagnosticStream{id: m.StreamID, cancel: cancel, done: done}

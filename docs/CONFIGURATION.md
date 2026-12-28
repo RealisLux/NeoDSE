@@ -673,7 +673,10 @@ consume a socket. The per-display request limit applies after the controller
 authenticates the credentials.
 
 `authorized_networks` accepts private or public IPv4 CIDRs and applies to both
-resolved DNS names and numeric URLs. To permit all otherwise eligible IPv4
+resolved DNS names and numeric URLs. Both the controller proxy and local egress
+reject entries with host bits set. For example, replace `10.0.0.1/24` with
+`10.0.0.1/32` for one host or `10.0.0.0/24` for the entire network.
+To permit all otherwise eligible IPv4
 addresses, use `0.0.0.0/0`. Loopback, link-local, multicast and unspecified
 destinations remain forbidden even when covered by an authorized network. Network
 permission does not replace origin authorization: playlist URLs and `proxy_allow`

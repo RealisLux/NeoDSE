@@ -28,8 +28,7 @@ func TestCancelledCredentialLookupDoesNotRevokeSession(t *testing.T) {
 			t.Run(failure+"/"+change, func(t *testing.T) {
 				s := testServerWithAgents(t, Config{}, "display")
 				old := s.sessions["display"]
-				relay := &displayRelay{agentID: "display", streamID: "viewer", session: old, done: make(chan struct{})}
-				s.displayRelays[relay.agentID] = relay
+				old.display.Store(testDisplayRelay(t, "display", "viewer", old))
 				var ctx context.Context
 				var cancel context.CancelFunc
 				if failure == "cancelled" {
@@ -46,7 +45,7 @@ func TestCancelledCredentialLookupDoesNotRevokeSession(t *testing.T) {
 					t.Fatal("cancelled lookup revoked a valid session")
 				}
 				select {
-				case <-relay.done:
+				case <-old.done:
 					t.Fatal("cancelled lookup closed another client's display relay")
 				default:
 				}
@@ -70,7 +69,7 @@ func TestCancelledCredentialLookupDoesNotRevokeSession(t *testing.T) {
 						t.Fatal("fresh lookup accepted a revoked credential")
 					}
 					select {
-					case <-relay.done:
+					case <-old.done:
 					default:
 						t.Fatal("fresh lookup retained a revoked display relay")
 					}

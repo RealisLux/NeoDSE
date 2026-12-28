@@ -32,6 +32,12 @@ func TestDiagnosticsAccess(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := testBase + "/agents/agent/diagnostics"
+	// A relay that stops before the journal is ready must not return 200.
+	session := s.sessions["agent"]
+	s.sendOverride = func(_ string, _ protocol.Frame) error {
+		session.diagnostics.Load().cancel()
+		return nil
+	}
 	for _, tc := range []struct {
 		path, token string
 		want        int
@@ -39,6 +45,7 @@ func TestDiagnosticsAccess(t *testing.T) {
 		{path, "", 401}, {path, viewer, 403}, {path + "?unit=other", admin, 400},
 		{"/api/v1/tenants/" + other + "/agents/agent/diagnostics", admin, 404},
 		{testBase + "/agents/broadcast/diagnostics", admin, 404},
+		{path, admin, 503},
 	} {
 		request := httptest.NewRequest("GET", tc.path, nil)
 		request.Header.Set("Authorization", "Bearer "+tc.token)
@@ -47,6 +54,9 @@ func TestDiagnosticsAccess(t *testing.T) {
 		if response.Code != tc.want {
 			t.Errorf("%s got %d want %d", tc.path, response.Code, tc.want)
 		}
+	}
+	if session.diagnostics.Load() != nil {
+		t.Fatal("failed startup retained the diagnostics slot")
 	}
 }
 

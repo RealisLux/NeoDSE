@@ -19,11 +19,27 @@ import (
 	"github.com/RealisLux/NeoDSE/internal/settings"
 )
 
+func TestOperationalSettingsDefaultsAndBounds(t *testing.T) {
+	a := &Agent{}
+	a.config.Agent.FriendlyName = "Lobby"
+	s := a.operational()
+	if s.Name != "Lobby" || s.Values.LogLevel != "info" || s.Values.CEC || s.Values.Adapter != "cec0" || s.Values.Serial {
+		t.Fatalf("unsafe startup settings: %+v", s)
+	}
+	for rate, valid := range map[int]bool{-1: false, 0: false, 1: true, 9600: true, 115200: true, 115201: false} {
+		v := s.Values
+		v.Baud = rate
+		if v.Valid() != valid {
+			t.Errorf("baud rate %d: want valid=%t", rate, valid)
+		}
+	}
+}
+
 func TestSettingsRequireFreshAuthenticatedSnapshot(t *testing.T) {
 	a, key := newSessionAgent(t)
 	valid := settings.Snapshot{Schema: 1, Values: settings.Defaults(), Name: "Lobby"}
 	valid.Revision = valid.Fingerprint()
-	m := protocol.Settings{Protocol: protocol.Version, AgentID: a.config.Agent.ID, SessionID: a.sessionID, Sequence: 1, Snapshot: valid, Timestamp: time.Now().UTC().Format(time.RFC3339Nano)}
+	m := protocol.Settings{Protocol: protocol.Version, AgentID: a.config.Agent.ID, SessionID: a.session.id, Sequence: 1, Snapshot: valid, Timestamp: time.Now().UTC().Format(time.RFC3339Nano)}
 	sign := func(v protocol.Settings) protocol.Settings {
 		var err error
 		v.Signature, err = protocol.SignSettings(v, key)
@@ -43,12 +59,12 @@ func TestSettingsRequireFreshAuthenticatedSnapshot(t *testing.T) {
 	wrong := m
 	wrong.SessionID = "another-session"
 	for _, v := range []protocol.Settings{changed, sign(stale), sign(invalid), sign(wrong)} {
-		if a.handleSettings(v) == nil || a.live.Load() != nil || a.lastInboundSequence != 0 {
+		if a.handleSettings(v) == nil || a.live.Load() != nil || a.session.received != 0 {
 			t.Fatal("invalid settings advanced the session")
 		}
 	}
 	// The fixture has session keys but no socket for the status reply.
-	if err := a.handleSettings(sign(m)); !errors.Is(err, os.ErrNotExist) || a.operational().Agent.FriendlyName != "Lobby" {
+	if err := a.handleSettings(sign(m)); !errors.Is(err, os.ErrNotExist) || a.operational().Name != "Lobby" {
 		t.Fatal("valid update not applied", err)
 	}
 	applied := a.live.Load()
@@ -81,7 +97,7 @@ func TestCustomAudioIntegrity(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			a, _ := newSessionAgent(t)
 			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Header.Get("X-NeoDSE-Session") != a.sessionID || r.URL.Path != "/v2/sounds/display-01/"+tc.digest {
+				if r.Header.Get("X-NeoDSE-Session") != a.session.id || r.URL.Path != "/v2/sounds/display-01/"+tc.digest {
 					t.Error("invalid request")
 				}
 				w.Header().Set("Content-Type", tc.mime)
@@ -90,7 +106,7 @@ func TestCustomAudioIntegrity(t *testing.T) {
 			defer server.Close()
 			a.client = server.Client()
 			a.config.Transport.URL = "wss" + strings.TrimPrefix(server.URL, "https")
-			got := a.fetchSound(t.Context(), tc.digest, len(wav))
+			got := a.fetchSound(tc.digest, len(wav))
 			if tc.name == "valid" {
 				if !bytes.Equal(got, wav) {
 					t.Fatal("valid data rejected")

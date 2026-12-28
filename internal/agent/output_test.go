@@ -32,7 +32,7 @@ func TestOutputReconciliation(t *testing.T) {
 	v := settings.Defaults()
 	apply := func(scale float64, transform string) {
 		v.WestonScale, v.WestonTransform = scale, transform
-		a.live.Store(&liveSettings{snapshot: settings.Snapshot{Values: v}})
+		a.live.Store(&settings.Snapshot{Values: v})
 	}
 	apply(1.3, "normal")
 	if a.outputChangeNeeded() || a.stageOutput() || a.outputIssue(v) != "" {

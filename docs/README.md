@@ -32,7 +32,7 @@ For more symptoms and journal commands, see [troubleshooting](DEPLOYMENT.md#trou
 
 - [Configuration files and ownership](CONFIGURATION.md) cover [sign-in](CONFIGURATION.md#dashboard-authentication), [display settings](CONFIGURATION.md#controller-managed-settings), [sound and peripherals](CONFIGURATION.md#sound-and-peripherals) and [proxy settings](CONFIGURATION.md#proxy).
 - [Security model](../SECURITY.md#security-model) and [network isolation](FIREWALL.md) explain trust boundaries, firewall rules and residual risks.
-- [Upgrade NeoDSE](OPERATIONS.md#upgrade-neodse) or [back up and restore](OPERATIONS.md#backup-and-recovery).
+- Check the [1.1.0 release notes](1.1.0.md), [upgrade NeoDSE](OPERATIONS.md#upgrade-neodse) or [back up and restore](OPERATIONS.md#backup-and-recovery).
 - [Renew certificates](OPERATIONS.md#certificate-renewal) or [rotate secrets](../SECURITY.md#secrets-and-rotation).
 
 ## API reference
@@ -43,7 +43,7 @@ offline, or download the specification at `https://127.0.0.1:9000/openapi.yaml` 
 
 ## Develop and release
 
-Read the [architecture](ARCHITECTURE.md) and [pre-production review](REVIEW.md),
+Read the [architecture](ARCHITECTURE.md),
 [build and test](DEVELOPMENT.md#prerequisites) locally or [build packages](DEVELOPMENT.md#build-packages). Maintainers can use the
 [release checklist](RELEASE.md) and [security exceptions](SECURITY_EXCEPTIONS.md).
 See [contributing](../CONTRIBUTING.md) and [private security reporting](../SECURITY.md#reporting-and-support).

@@ -21,7 +21,7 @@ import (
 // handleDesiredState authenticates one complete state and reports application failures to the controller.
 func (a *Agent) handleDesiredState(message protocol.DesiredState) error {
 	if !a.verifyDesiredState(message) {
-		a.infof("! Rejected desired state id=%s", message.EventID)
+		a.infof("! Rejected desired state")
 		return errors.New("desired state authentication or validation failed")
 	}
 	a.rememberEvent(message.EventID)
@@ -197,7 +197,7 @@ func (a *Agent) handleCommand(message protocol.Command) error {
 	operation := string(message.Command.Type())
 	switch a.verifyCommand(message) {
 	case commandRejected:
-		a.infof("! Rejected transient command id=%s", message.EventID)
+		a.infof("! Rejected transient command")
 		return errors.New("command authentication or validation failed")
 	case commandExpired:
 		// A late action is never executed, but it is authentic: report it and

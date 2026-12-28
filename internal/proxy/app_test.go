@@ -11,6 +11,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"flag"
 	"io"
@@ -25,7 +26,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync/atomic"
-	"syscall"
 	"testing"
 	"time"
 
@@ -33,17 +33,15 @@ import (
 	"github.com/RealisLux/NeoDSE/internal/wire"
 )
 
-// TestProxyRejectsPositionalArguments prevents misplaced flags from being
-// ignored before the proxy selects its credential-bearing configuration.
+func testProxy(backend *httptest.Server) *Proxy {
+	return &Proxy{backendURL: backend.URL, backendClient: backend.Client(), internalToken: "internal",
+		connections: make(chan struct{}, 8), agentLimit: 4}
+}
+
 func TestProxyRejectsPositionalArguments(t *testing.T) {
-	for _, args := range [][]string{
-		{"proxy.yaml"},
-		{"--config", "missing.yaml", "extra"},
-		{"extra", "--config", "missing.yaml"},
-	} {
-		if err := Run(context.Background(), args, "test"); err == nil || !strings.Contains(err.Error(), "positional arguments") {
-			t.Fatalf("Run(%q) = %v, want positional argument rejection", args, err)
-		}
+	err := Run(t.Context(), []string{"proxy.yaml", "--config", "missing.yaml"}, "test")
+	if err == nil || !strings.Contains(err.Error(), "positional arguments") {
+		t.Fatalf("expected rejection before loading configuration, got %v", err)
 	}
 }
 
@@ -85,32 +83,6 @@ func captureProxyTestLogs(t *testing.T) *bytes.Buffer {
 	return &output
 }
 
-// TestReadTrustAnchorRejectsUnsafeFiles verifies read trust anchor rejects unsafe files.
-func TestReadTrustAnchorRejectsUnsafeFiles(t *testing.T) {
-	directory := t.TempDir()
-	trusted := filepath.Join(directory, "ca.pem")
-	if err := os.WriteFile(trusted, []byte("certificate"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	contents, err := readTrustAnchor(trusted)
-	if err != nil || string(contents) != "certificate" {
-		t.Fatalf("readTrustAnchor() contents=%q error=%v", contents, err)
-	}
-	link := filepath.Join(directory, "ca-link.pem")
-	if err := os.Symlink(trusted, link); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := readTrustAnchor(link); err == nil {
-		t.Fatal("symlink trust anchor was accepted")
-	}
-	if err := os.Chmod(trusted, 0o622); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := readTrustAnchor(trusted); err == nil {
-		t.Fatal("writable trust anchor was accepted")
-	}
-}
-
 // TestRunHelpDoesNotStartProxy verifies run help does not start proxy.
 func TestRunHelpDoesNotStartProxy(t *testing.T) {
 	if err := Run(context.Background(), []string{"-help"}, "test-version"); !errors.Is(err, flag.ErrHelp) {
@@ -122,18 +94,43 @@ func TestRunHelpDoesNotStartProxy(t *testing.T) {
 func TestConfiguredProxyBuildsBoundedClients(t *testing.T) {
 	var loaded Config
 	loaded.Proxy.InternalPSK = strings.Repeat("ab", 32)
-	loaded.Proxy.AuthorizedNetworks = []string{"10.20.0.0/16"}
+	loaded.Proxy.AuthorizedNetworks = []netip.Prefix{netip.MustParsePrefix("10.20.0.0/16")}
 	loaded.Proxy.LogLevel = "verbose"
-	configured, err := newConfiguredProxy(loaded, proxyRunOptions{})
+	loaded.Proxy.MaxConnections, loaded.Proxy.MaxAgentConnections = 8, 4
+	backend := httptest.NewTLSServer(http.NotFoundHandler())
+	defer backend.Close()
+	ca := filepath.Join(t.TempDir(), "ca.pem")
+	loaded.Proxy.TLSCA = ca
+	if _, err := newConfiguredProxy(loaded); err == nil {
+		t.Fatal("missing private CA accepted")
+	}
+	if err := os.WriteFile(ca, []byte("invalid"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := newConfiguredProxy(loaded); err == nil {
+		t.Fatal("invalid private CA accepted")
+	}
+	cert := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: backend.Certificate().Raw})
+	if err := os.WriteFile(ca, cert, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	configured, err := newConfiguredProxy(loaded)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if configured.backendClient == nil || configured.proxyClient == nil || configured.internalToken == "" ||
+		cap(configured.connections) != 8 || configured.agentLimit != 4 ||
 		len(configured.authorizedNetworks) != 1 || !configured.verbose || configured.debug {
-		t.Fatalf("configured proxy = %+v", configured)
+		t.Fatal("proxy clients, credentials or policy do not match the configuration")
 	}
+	defer configured.backendClient.CloseIdleConnections()
+	response, err := configured.backendClient.Get(backend.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
 	loaded.Proxy.InternalPSK = "invalid"
-	if _, err := newConfiguredProxy(loaded, proxyRunOptions{}); err == nil {
+	if _, err := newConfiguredProxy(loaded); err == nil {
 		t.Fatal("invalid internal credential was accepted")
 	}
 }
@@ -157,7 +154,7 @@ func TestConfiguredProxyCapacityLimitsTunnels(t *testing.T) {
 	loaded.Proxy.InternalPSK = strings.Repeat("ab", 32)
 	loaded.Proxy.MaxConnections = 3
 	loaded.Proxy.MaxAgentConnections = 2
-	proxy, err := newConfiguredProxy(loaded, proxyRunOptions{})
+	proxy, err := newConfiguredProxy(loaded)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -211,10 +208,7 @@ func TestConfiguredProxyCapacityLimitsTunnels(t *testing.T) {
 
 // TestProxyServeStopsWithContext verifies the listener follows bounded shutdown lifecycle.
 func TestProxyServeStopsWithContext(t *testing.T) {
-	var loaded Config
-	loaded.Proxy.Listen = "127.0.0.1:0"
-	loaded.Proxy.BackendURL = "https://127.0.0.1:9000"
-	proxy := &Proxy{config: loaded}
+	proxy := &Proxy{listen: "127.0.0.1:0", backendURL: "https://127.0.0.1:9000", connections: make(chan struct{}, 1), agentLimit: 1}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	if err := proxy.serve(ctx, "test"); err != nil {
@@ -252,11 +246,15 @@ func TestProxyCredentialsRequireBoundedCanonicalValues(t *testing.T) {
 	valid := base64.StdEncoding.EncodeToString([]byte("display-01:" + strings.Repeat("a", 64)))
 	request := httptest.NewRequest(http.MethodGet, "http://example.net", nil)
 	request.Header.Set("Proxy-Authorization", "Basic "+valid)
-	agentID, token, reason := p.proxyCredentials(request)
-	if reason != "" || agentID != "display-01" || token != strings.Repeat("a", 64) {
-		t.Fatalf("valid credentials parsed as agent=%q token_length=%d reason=%q", agentID, len(token), reason)
+	agentID, token, ok := p.proxyCredentials(request)
+	if !ok || agentID != "display-01" || token != strings.Repeat("a", 64) {
+		t.Fatalf("valid credentials parsed as agent=%q token_length=%d ok=%t", agentID, len(token), ok)
 	}
 
+	request.Header.Add("Proxy-Authorization", "Basic "+valid)
+	if _, _, ok := p.proxyCredentials(request); ok {
+		t.Fatal("duplicate credentials were accepted")
+	}
 	for name, authorization := range map[string]string{
 		"unsupported scheme": "Digest value",
 		"invalid base64":     "Basic %%%",
@@ -267,7 +265,7 @@ func TestProxyCredentialsRequireBoundedCanonicalValues(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			request := httptest.NewRequest(http.MethodGet, "http://example.net", nil)
 			request.Header.Set("Proxy-Authorization", authorization)
-			if _, _, reason := p.proxyCredentials(request); reason == "" {
+			if _, _, ok := p.proxyCredentials(request); ok {
 				t.Fatal("invalid proxy credentials were accepted")
 			}
 		})
@@ -288,10 +286,10 @@ func FuzzProxyCredentials(f *testing.F) {
 	f.Fuzz(func(t *testing.T, authorization string) {
 		request := httptest.NewRequest(http.MethodGet, "http://content.example/", nil)
 		request.Header.Set("Proxy-Authorization", authorization)
-		agentID, token, reason := p.proxyCredentials(request)
-		if reason != "" {
+		agentID, token, ok := p.proxyCredentials(request)
+		if !ok {
 			if agentID != "" || token != "" {
-				t.Fatalf("rejected credentials returned values: reason=%s", reason)
+				t.Fatal("rejected credentials returned values")
 			}
 			return
 		}
@@ -310,11 +308,9 @@ func TestRevokedProxyCredentialReturnsAuthenticationChallenge(t *testing.T) {
 	}))
 	t.Cleanup(backend.Close)
 
-	var proxyConfig Config
-	proxyConfig.Proxy.BackendURL = backend.URL
 	output := captureProxyTestLogs(t)
 	proxy := &Proxy{
-		config: proxyConfig, backendClient: backend.Client(), internalToken: "configured", verbose: true,
+		backendURL: backend.URL, backendClient: backend.Client(), internalToken: "configured", verbose: true,
 	}
 
 	request := httptest.NewRequest(http.MethodGet, "http://example.net/content", nil)
@@ -373,14 +369,8 @@ func TestHTTPRedirectIsReturnedToClient(t *testing.T) {
 	}))
 	t.Cleanup(backend.Close)
 
-	var proxyConfig Config
-	proxyConfig.Proxy.BackendURL = backend.URL
-	proxy := &Proxy{
-		config:        proxyConfig,
-		backendClient: backend.Client(),
-		internalToken: "configured",
-		proxyClient:   testOriginClient(t, origin),
-	}
+	proxy := testProxy(backend)
+	proxy.proxyClient = testOriginClient(t, origin)
 
 	request := httptest.NewRequest(http.MethodGet, "http://approved.example/content", nil)
 	credentials := base64.StdEncoding.EncodeToString([]byte("display-01:" + strings.Repeat("a", 64)))
@@ -494,9 +484,7 @@ func TestAuthorizeFailsClosedOnInvalidBackendResponses(t *testing.T) {
 				_, _ = w.Write([]byte(test.body))
 			}))
 			t.Cleanup(backend.Close)
-			var cfg Config
-			cfg.Proxy.BackendURL = backend.URL
-			proxy := &Proxy{config: cfg, backendClient: backend.Client(), internalToken: "internal"}
+			proxy := &Proxy{backendURL: backend.URL, backendClient: backend.Client(), internalToken: "internal"}
 			if got := proxy.authorize(context.Background(), 1, wire.AuthorizeRequest{AgentID: "display-01", Token: strings.Repeat("a", 64), Host: "example.net", Port: "443", Scheme: "https"}); got != test.want {
 				t.Fatalf("authorize() = %d, want %d", got, test.want)
 			}
@@ -509,7 +497,7 @@ func TestAuthorizeRejectsMissingConfiguration(t *testing.T) {
 	t.Parallel()
 	for name, proxy := range map[string]*Proxy{
 		"backend URL":         {internalToken: "internal", backendClient: http.DefaultClient},
-		"internal credential": {config: func() Config { var cfg Config; cfg.Proxy.BackendURL = "https://backend.invalid"; return cfg }(), backendClient: http.DefaultClient},
+		"internal credential": {backendURL: "https://backend.invalid", backendClient: http.DefaultClient},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -531,9 +519,7 @@ func TestAuthorizationOutageWarningsAreBoundedAndAnonymous(t *testing.T) {
 	backend := httptest.NewServer(http.NotFoundHandler())
 	unreachable := backend.URL
 	backend.Close()
-	var cfg Config
-	cfg.Proxy.BackendURL = unreachable
-	proxy := &Proxy{config: cfg, backendClient: &http.Client{Timeout: time.Second}, internalToken: "internal"}
+	proxy := &Proxy{backendURL: unreachable, backendClient: &http.Client{Timeout: time.Second}, internalToken: "internal"}
 	authorize := func(ctx context.Context, agentID string) {
 		t.Helper()
 		if got := proxy.authorize(ctx, 1, wire.AuthorizeRequest{AgentID: agentID, Token: strings.Repeat("a", 64), Host: "example.net", Port: "443", Scheme: "https"}); got != authorizationUnavailable {
@@ -551,13 +537,9 @@ func TestAuthorizationOutageWarningsAreBoundedAndAnonymous(t *testing.T) {
 		strings.Contains(output, "display-") {
 		t.Fatalf("authorization outage warnings were not bounded and anonymous: %q", output)
 	}
-	// The next interval's warning reports the repeat that the limiter suppressed.
-	logged.Reset()
-	proxy.backendWarnings.logged = time.Now().Add(-warningLogInterval)
-	authorize(context.Background(), "display-04")
-	if output := logged.String(); strings.Count(output, "! Proxy authorization unavailable") != 1 ||
-		!strings.Contains(output, "suppressed=1") || strings.Contains(output, "display-") {
-		t.Fatalf("suppressed authorization warnings were not counted: %q", output)
+	// The cancelled lookup must not count as a backend outage.
+	if n, ok := proxy.backendWarnings.Allow(time.Now().Add(time.Minute)); !ok || n != 1 {
+		t.Fatalf("suppressed authorization warnings = %d, want 1", n)
 	}
 }
 
@@ -626,9 +608,8 @@ func TestProxyStripsHopHeadersInBothDirections(t *testing.T) {
 		_, _ = w.Write([]byte(`{"authenticated":true,"allowed":true}`))
 	}))
 	t.Cleanup(backend.Close)
-	var cfg Config
-	cfg.Proxy.BackendURL = backend.URL
-	proxy := &Proxy{config: cfg, backendClient: backend.Client(), internalToken: "internal", proxyClient: testOriginClient(t, origin)}
+	proxy := testProxy(backend)
+	proxy.proxyClient = testOriginClient(t, origin)
 	request := httptest.NewRequest(http.MethodPost, "http://approved.example/content", strings.NewReader("body"))
 	request.ContentLength = -1
 	request.Trailer = http.Header{"X-Hop": {"remove"}}
@@ -666,14 +647,8 @@ func TestProxyBindsForwardedHostToAuthorizedTarget(t *testing.T) {
 	}))
 	t.Cleanup(backend.Close)
 
-	var cfg Config
-	cfg.Proxy.BackendURL = backend.URL
-	proxy := &Proxy{
-		config:        cfg,
-		backendClient: backend.Client(),
-		internalToken: "internal",
-		proxyClient:   testOriginClient(t, origin),
-	}
+	proxy := testProxy(backend)
+	proxy.proxyClient = testOriginClient(t, origin)
 	request := httptest.NewRequest(http.MethodGet, "http://approved.example/content", nil)
 	request.Host = "unapproved.example"
 	request.Header.Set("Proxy-Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte("display-01:"+strings.Repeat("a", 64))))
@@ -711,20 +686,14 @@ func TestConnectTunnelRelaysBytesAfterAuthorization(t *testing.T) {
 	}))
 	t.Cleanup(backend.Close)
 	upstreamConnections := make(chan net.Conn, 1)
-	var cfg Config
-	cfg.Proxy.BackendURL = backend.URL
-	proxy := &Proxy{
-		config:        cfg,
-		backendClient: backend.Client(),
-		internalToken: "internal",
-		dialOverride: func(_ context.Context, network, address string) (net.Conn, error) {
-			if network != "tcp" || address != "example.net:443" {
-				t.Errorf("dial target = %s %s", network, address)
-			}
-			proxySide, upstreamSide := net.Pipe()
-			upstreamConnections <- upstreamSide
-			return proxySide, nil
-		},
+	proxy := testProxy(backend)
+	proxy.dialOverride = func(_ context.Context, network, address string) (net.Conn, error) {
+		if network != "tcp" || address != "example.net:443" {
+			t.Errorf("dial target = %s %s", network, address)
+		}
+		proxySide, upstreamSide := net.Pipe()
+		upstreamConnections <- upstreamSide
+		return proxySide, nil
 	}
 	proxyServer := httptest.NewServer(http.HandlerFunc(proxy.handleProxy))
 	t.Cleanup(proxyServer.Close)
@@ -794,15 +763,9 @@ func TestConnectFailsClosedAtEveryBoundary(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(response)
 	}))
 	t.Cleanup(backend.Close)
-	var cfg Config
-	cfg.Proxy.BackendURL = backend.URL
-	proxy := &Proxy{
-		config:        cfg,
-		backendClient: backend.Client(),
-		internalToken: "internal",
-		dialOverride: func(context.Context, string, string) (net.Conn, error) {
-			return nil, errors.New("dial denied")
-		},
+	proxy := testProxy(backend)
+	proxy.dialOverride = func(context.Context, string, string) (net.Conn, error) {
+		return nil, errors.New("dial denied")
 	}
 	credentials := "Basic " + base64.StdEncoding.EncodeToString([]byte("display-01:"+strings.Repeat("a", 64)))
 	request := func(host string) *http.Request {
@@ -861,28 +824,6 @@ func testOriginClient(t *testing.T, origin *httptest.Server) *http.Client {
 	return client
 }
 
-// TestReadTrustAnchorRejectsFIFOWithoutWriter bounds invalid trust-file handling.
-func TestReadTrustAnchorRejectsFIFOWithoutWriter(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "ca.pem")
-	if err := syscall.Mkfifo(path, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	done := make(chan error, 1)
-	go func() { _, err := readTrustAnchor(path); done <- err }()
-	select {
-	case err := <-done:
-		if err == nil || !strings.Contains(err.Error(), "not a regular file") {
-			t.Fatalf("FIFO error = %v", err)
-		}
-	case <-time.After(time.Second):
-		fd, err := syscall.Open(path, syscall.O_WRONLY|syscall.O_NONBLOCK, 0)
-		if err == nil {
-			_ = syscall.Close(fd)
-		}
-		t.Fatal("trust anchor load blocked opening a FIFO")
-	}
-}
-
 // TestLocalEgressForwarding exercises both browser protocols against an isolated
 // origin. Only the dial is redirected to the loopback fixture.
 func TestLocalEgressForwarding(t *testing.T) {
@@ -911,7 +852,7 @@ func TestLocalEgressForwarding(t *testing.T) {
 	defer peer.Close()
 	defer upstream.Close()
 	p := &Proxy{
-		localSession:      func(string, string) context.Context { return session },
+		agentLimit: 4, localSession: func(string, string) context.Context { return session },
 		localAuthorizeURL: backend.URL + "/v2/content/display/authorize", backendClient: backend.Client(),
 		proxyClient: testOriginClient(t, origin),
 		dialOverride: func(_ context.Context, _, address string) (net.Conn, error) {

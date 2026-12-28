@@ -105,7 +105,7 @@ func TestProvisioningDatabaseOpenPreservesLiveDeliveries(t *testing.T) {
 	if _, err := controller.store.CreateCommand(ctx, testTenant, "live-event", "test", []string{"display"}, instruction.NewCommand(instruction.RebootCommand{}), now, now.Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
-	maintenance := newServer(controller.config, "provisioning")
+	maintenance := newServer(controller.config)
 	if err := maintenance.openDatabase(ctx, testDatabaseKey, true); err != nil {
 		t.Fatal(err)
 	}
@@ -321,7 +321,7 @@ func TestDispatchReturnsBeforeSlowPeersAndOrdersEachDisplay(t *testing.T) {
 
 // Closing admission and queue saturation must fail before a transaction starts.
 func TestDispatchAdmissionRejectsBeforeCommit(t *testing.T) {
-	s := newServer(Config{}, "test")
+	s := newServer(Config{})
 	run := func() error { t.Fatal("committed a command without capacity"); return nil }
 	s.dispatch.pending = maxDispatchTargets
 	if err := s.admit("screen", run); !errors.Is(err, errDispatchBusy) {

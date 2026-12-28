@@ -91,30 +91,6 @@ transport:
 	}
 }
 
-// TestLoadAgentLogLevel verifies load agent log level.
-func TestLoadAgentLogLevel(t *testing.T) {
-	base := `
-agent:
-  tls_cert: /agent.crt
-  tls_key: /agent.key
-transport:
-  url: wss://127.0.0.1:8081
-`
-
-	cfg, err := LoadAgent(writeConfig(t, base))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cfg.Agent.LogLevel != "info" {
-		t.Fatalf("default agent log level = %q, want info", cfg.Agent.LogLevel)
-	}
-
-	invalid := strings.Replace(base, "  tls_cert:", "  log_level: trace\n  tls_cert:", 1)
-	if _, err := LoadAgent(writeConfig(t, invalid)); err == nil {
-		t.Fatal("unsupported agent log level was accepted")
-	}
-}
-
 // TestLoadAgentValidationMatrix verifies load agent validation matrix.
 func TestLoadAgentValidationMatrix(t *testing.T) {
 	base := `
@@ -137,8 +113,12 @@ transport:
 		"UI path":                       strings.Replace(base, "/run/neodse/ui.sock", "relative.sock", 1),
 		"UI oversized path":             strings.Replace(base, "/run/neodse/ui.sock", "/run/neodse/"+strings.Repeat("s", 97), 1),
 
-		"sound path":      base + "sound:\n  info: /a.wav\n",
-		"serial settings": base + "serial:\n  enabled: true\n",
+		"log level":           strings.Replace(base, "  tls_cert:", "  log_level: info\n  tls_cert:", 1),
+		"CEC device":          base + "cec:\n  device: /dev/cec0\n",
+		"CEC logical address": base + "cec:\n  logical_address: 0\n",
+		"CEC audio address":   base + "cec:\n  audio_address: 5\n",
+		"sound path":          base + "sound:\n  info: /a.wav\n",
+		"serial settings":     base + "serial:\n  enabled: true\n",
 	}
 	for name, contents := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -148,55 +128,6 @@ transport:
 			}
 			if name != "valid" && err == nil {
 				t.Fatal("invalid agent configuration was accepted")
-			}
-		})
-	}
-}
-
-// TestAgentSerialBaudRateBounds enforces the supported peripheral link speeds.
-func TestAgentSerialBaudRateBounds(t *testing.T) {
-	base := Agent{
-		Agent:     AgentSettings{ID: "display-01", TLSCert: "/agent.crt", TLSKey: "/agent.key"},
-		Transport: Endpoint{URL: "wss://127.0.0.1:8081"},
-
-		CEC:    CECSettings{Device: "/dev/cec0"},
-		Serial: SerialSettings{Enabled: true, Port: "/dev/ttyUSB0", ResponseTimeoutMS: 1000},
-	}
-	for _, test := range []struct {
-		rate  int
-		valid bool
-	}{{1, true}, {9600, true}, {115200, true}, {0, false}, {-1, false}, {115201, false}} {
-		base.Serial.Baudrate = test.rate
-		if _, err := ValidateAgent(base); (err == nil) != test.valid {
-			t.Fatalf("baud rate %d: valid=%t error=%v", test.rate, test.valid, err)
-		}
-	}
-}
-
-// TestLoadAgentCECDefaultsAndValidation covers default CEC behavior and rejected overrides.
-func TestLoadAgentCECDefaultsAndValidation(t *testing.T) {
-	base := `
-agent:
-  tls_cert: /agent.crt
-  tls_key: /agent.key
-transport:
-  url: wss://127.0.0.1:8081
-`
-	cfg, err := LoadAgent(writeConfig(t, base))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cfg.CEC.Enabled || cfg.CEC.Device != "/dev/cec0" {
-		t.Fatalf("CEC defaults=%+v", cfg.CEC)
-	}
-	for name, section := range map[string]string{
-		"device":          "cec:\n  device: /dev/video0\n",
-		"logical address": "cec:\n  logical_address: 0\n",
-		"audio address":   "cec:\n  audio_address: 5\n",
-	} {
-		t.Run(name, func(t *testing.T) {
-			if _, loadErr := LoadAgent(writeConfig(t, base+section)); loadErr == nil {
-				t.Fatal("invalid CEC configuration was accepted")
 			}
 		})
 	}
@@ -425,6 +356,8 @@ proxy:
 		{name: "TLS CA", listen: "127.0.0.1:3128", backend: "https://127.0.0.1:9000", psk: validPSK, tlsCA: "relative", networks: "[]"},
 		{name: "PSK", listen: "127.0.0.1:3128", backend: "https://127.0.0.1:9000", psk: "invalid", networks: "[]"},
 		{name: "CIDR", listen: "127.0.0.1:3128", backend: "https://127.0.0.1:9000", psk: validPSK, networks: "[invalid]"},
+		{name: "host bits", listen: "127.0.0.1:3128", backend: "https://127.0.0.1:9000", psk: validPSK, networks: "[10.0.0.1/24]"},
+		{name: "single host", listen: "127.0.0.1:3128", backend: "https://127.0.0.1:9000", psk: validPSK, networks: "[10.0.0.1/32]", valid: true},
 		{name: "IPv6 CIDR", listen: "127.0.0.1:3128", backend: "https://127.0.0.1:9000", psk: validPSK, networks: "[fd00::/8]"},
 	}
 	for _, test := range tests {

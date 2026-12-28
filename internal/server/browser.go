@@ -19,7 +19,10 @@ import (
 	"github.com/RealisLux/NeoDSE/internal/store"
 )
 
-const browserCookie = "__Host-neodse"
+const (
+	browserCookie = "__Host-neodse"
+	challengeTTL  = 5 * time.Minute
+)
 
 type sessionKey [32]byte
 
@@ -139,8 +142,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request, b *browserSession
 		Challenge       string `json:"challenge"`
 		Code            string `json:"code"`
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
-	if !decodeJSONBody(w, r, &input) {
+	if !decodeLimitedBody(w, r, &input, 16<<10) {
 		return
 	}
 	select {
@@ -150,7 +152,8 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request, b *browserSession
 		writeAPIError(w, 429, "login busy")
 		return
 	}
-	if input.NewPassword != "" || input.CurrentPassword != "" {
+	switch {
+	case input.NewPassword != "" || input.CurrentPassword != "":
 		if input.Credentials != (auth.Credentials{}) || input.Code != "" || input.Action != "" {
 			writeAPIError(w, 400, "invalid password change fields")
 			return
@@ -171,16 +174,18 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request, b *browserSession
 		default:
 			writeAPIError(w, 400, "invalid password change fields")
 		}
-		return
-	}
-	if input.Challenge != "" || input.Code != "" {
+	case input.Challenge != "" || input.Code != "":
 		if input.Credentials != (auth.Credentials{}) || input.Action != "" || !validHexBytes(input.Challenge, 32) || input.Code == "" || len(input.Code) > 32 {
 			writeAPIError(w, 400, "invalid challenge fields")
 			return
 		}
 		s.completeTOTP(w, r, input.Challenge, input.Code)
-		return
+	default:
+		s.passwordLogin(w, r, b, input.Credentials, input.Action)
 	}
+}
+
+func (s *Server) passwordLogin(w http.ResponseWriter, r *http.Request, b *browserSession, input auth.Credentials, action string) {
 	input.Username = strings.TrimSpace(input.Username)
 	var provider auth.Provider
 	for _, p := range s.providers {
@@ -194,39 +199,34 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request, b *browserSession
 		return
 	}
 
-	validAction := input.Action == "enroll" || (input.Action == "disable" && !s.config.Authentication.RequireTOTP)
-	if input.Action != "" && !validAction {
+	if action != "" && action != "enroll" && (action != "disable" || s.config.Authentication.RequireTOTP) {
 		writeAPIError(w, 400, "invalid authenticator action")
 		return
 	}
 	// A profile change reauthenticates the same account, even if another
 	// tab has replaced the browser cookie since the dialog was opened.
 	var profileCSRF, profileAccount string
-	if input.Action != "" && (b != nil || r.Header.Get("X-NeoDSE-CSRF") != "") {
+	if action != "" && (b != nil || r.Header.Get("X-NeoDSE-CSRF") != "") {
 		current, err := s.authenticateRequest(r)
 		if err != nil || current.profile == nil || current.profile.Provider != input.Provider || current.profile.Username != input.Username {
 			writeAPIError(w, 401, "session changed, sign in again")
 			return
 		}
-		profileCSRF, profileAccount = r.Header.Get("X-NeoDSE-CSRF"), current.ServiceAccountID
+		profileCSRF, profileAccount = r.Header.Get("X-NeoDSE-CSRF"), current.AccountID
 	}
 	if input.Username == "" || len(input.Username) > 128 || input.Password == "" || len(input.Password) > 1024 || strings.ContainsAny(input.Username, "\r\n\x00") || strings.ContainsRune(input.Password, 0) {
 		writeAPIError(w, 400, "invalid login fields")
 		return
 	}
 	now := s.now()
-	session, err := provider.Login(r.Context(), input.Credentials, now)
+	session, err := provider.Login(r.Context(), input, now)
 	if profileCSRF == "" && input.Provider == "local" && errors.Is(err, store.ErrNotFound) {
 		digest := sha256.Sum256([]byte(input.Password))
 		version, e := s.store.PendingLocal(r.Context(), input.Username, digest, now)
 		if e == nil {
-			challenge := identity.RandomHex(32)
-			p := &pendingLogin{username: input.Username, provider: "local", action: input.Action, expires: now.Add(5 * time.Minute), setupVersion: version, setupDigest: digest}
-			if !s.keepChallenge(sha256.Sum256([]byte(challenge)), p) {
-				writeAPIError(w, 503, "sign in again")
-				return
-			}
-			writeJSON(w, 202, map[string]any{"challenge": challenge, "password_change_required": true})
+			p := &pendingLogin{username: input.Username, provider: "local", action: action,
+				expires: now.Add(challengeTTL), setupVersion: version, setupDigest: digest}
+			s.issueChallenge(w, p, map[string]any{"password_change_required": true})
 			return
 		}
 		err = e
@@ -248,7 +248,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request, b *browserSession
 	}
 	s.startTOTP(w, r, &pendingLogin{
 		authority: session, id: user.AccountID, provider: input.Provider,
-		username: input.Username, action: input.Action, profileCSRF: profileCSRF, expires: s.now().Add(5 * time.Minute),
+		username: input.Username, action: action, profileCSRF: profileCSRF, expires: s.now().Add(challengeTTL),
 	})
 }
 
@@ -263,7 +263,7 @@ func (s *Server) changePassword(w http.ResponseWriter, r *http.Request, current,
 		writeAPIError(w, 401, "session expired, sign in again")
 		return
 	}
-	browserAudit(w, p.ServiceAccountID, "change_password")
+	browserAudit(w, p.AccountID, "change_password")
 	if p.profile.Provider != "local" {
 		writeAPIError(w, 403, "change your password through your directory service")
 		return
@@ -283,7 +283,7 @@ func (s *Server) changePassword(w http.ResponseWriter, r *http.Request, current,
 		_, err = p.authority(ctx, s.now())
 	}
 	if err == nil {
-		err = s.store.ChangeLocalPassword(ctx, p.ServiceAccountID, version, next, s.now())
+		err = s.store.ChangeLocalPassword(ctx, p.AccountID, version, next, s.now())
 	}
 	if errors.Is(err, store.ErrNotFound) {
 		writeAPIError(w, 401, "session changed, sign in again")
@@ -293,19 +293,14 @@ func (s *Server) changePassword(w http.ResponseWriter, r *http.Request, current,
 		writeAPIError(w, 503, "password change unavailable")
 		return
 	}
-	s.retireLogins(p.ServiceAccountID)
+	s.retireLogins(p.AccountID)
 	setBrowserCookie(w, "", -1)
 	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *Server) completePassword(w http.ResponseWriter, r *http.Request, challenge, password string) {
-	key := sha256.Sum256([]byte(challenge))
-	s.browserMu.Lock()
-	p := s.pendingLogins[key]
-	delete(s.pendingLogins, key)
-	s.browserMu.Unlock()
-	now := s.now()
-	if p == nil || p.setupVersion == "" || !now.Before(p.expires) {
+	p, now := s.takeChallenge(sha256.Sum256([]byte(challenge)))
+	if p == nil || p.setupVersion == "" {
 		writeAPIError(w, 401, "password challenge expired, sign in again")
 		return
 	}
@@ -331,7 +326,7 @@ func (s *Server) completePassword(w http.ResponseWriter, r *http.Request, challe
 	}
 	p.id = user.AccountID
 	browserAudit(w, p.id, "set_password")
-	p.expires = now.Add(5 * time.Minute)
+	p.expires = now.Add(challengeTTL)
 	s.startTOTP(w, r, p)
 }
 

@@ -27,7 +27,7 @@ func TestOpenAPISpecificationParses(t *testing.T) {
 	if err := yaml.Unmarshal(openAPISpec, &document); err != nil {
 		t.Fatalf("parse embedded OpenAPI specification: %v", err)
 	}
-	if document.OpenAPI != "3.0.3" || document.Info.Version != "1.0.0" {
+	if document.OpenAPI != "3.0.3" || document.Info.Version != "1.1.0" {
 		t.Fatalf("unexpected OpenAPI metadata: format=%q version=%q", document.OpenAPI, document.Info.Version)
 	}
 	for _, path := range []string{

@@ -23,8 +23,8 @@ func TestProxyRequestSummaryFields(t *testing.T) {
 	proxy := &Proxy{verbose: true}
 	request := &proxyRequest{
 		id: 474, started: time.Now().Add(-3 * time.Millisecond), outcome: "authorization_denied",
-		agentID: "claimed-agent", token: "secret-token", loggedAgentID: "display-001",
-		destinationHost: "www.example.com", destinationPort: "443", protocol: "https",
+		loggedAgentID:      "display-001",
+		target:             proxyTarget{host: "www.example.com", port: "443", scheme: "https"},
 		bytesToDestination: 123, bytesToClient: 456,
 	}
 	proxy.logRequestSummary(request)
@@ -38,7 +38,7 @@ func TestProxyRequestSummaryFields(t *testing.T) {
 			t.Fatalf("proxy summary missing %q: %s", required, logged)
 		}
 	}
-	for _, forbidden := range []string{"claimed-agent", "secret-token", "source_address", "method=", "url="} {
+	for _, forbidden := range []string{"source_address", "method=", "url="} {
 		if strings.Contains(logged, forbidden) {
 			t.Fatalf("proxy summary contains forbidden value %q: %s", forbidden, logged)
 		}
@@ -96,12 +96,11 @@ func TestDebugLogsOmitClaimedIdentity(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(wire.AuthorizeResponse{Authenticated: false})
 	}))
 	t.Cleanup(backend.Close)
-	var proxyConfig Config
-	proxyConfig.Proxy.BackendURL = backend.URL
 	output := captureProxyTestLogs(t)
-	proxy := &Proxy{config: proxyConfig, backendClient: backend.Client(), internalToken: "configured", debug: true}
+	proxy := &Proxy{backendURL: backend.URL, backendClient: backend.Client(), internalToken: "configured", debug: true}
 	request := httptest.NewRequest(http.MethodGet, "http://example.net/content", nil)
-	credentials := base64.StdEncoding.EncodeToString([]byte("claimed-display:" + strings.Repeat("c", 64)))
+	token := strings.Repeat("c", 64)
+	credentials := base64.StdEncoding.EncodeToString([]byte("claimed-display:" + token))
 	request.Header.Set("Proxy-Authorization", "Basic "+credentials)
 	recorder := httptest.NewRecorder()
 	proxy.handleProxy(recorder, request)
@@ -112,19 +111,19 @@ func TestDebugLogsOmitClaimedIdentity(t *testing.T) {
 	if !strings.Contains(logged, "outcome=authentication_required") {
 		t.Fatalf("debug output has no request summary: %s", logged)
 	}
-	if strings.Contains(logged, "claimed-display") {
-		t.Fatalf("debug output contains the unauthenticated agent ID: %s", logged)
+	if strings.Contains(logged, "claimed-display") || strings.Contains(logged, token) || strings.Contains(logged, credentials) {
+		t.Fatal("debug output contains rejected credentials")
 	}
 }
 
 func TestDefaultProxyWarning(t *testing.T) {
 	output := captureProxyTestLogs(t)
 	proxy := new(Proxy)
-	request := &proxyRequest{outcome: upstreamOutcome(errAddressDenied), loggedAgentID: "lobby", token: "secret", destinationHost: "private.example"}
+	request := &proxyRequest{outcome: upstreamOutcome(errAddressDenied), loggedAgentID: "lobby", target: proxyTarget{host: "private.example"}}
 	proxy.logRequestSummary(request)
 	proxy.logRequestSummary(request)
 	got := output.String()
-	if strings.Count(got, "network_denied") != 1 || !strings.Contains(got, "lobby") || strings.Contains(got, "private.example") || strings.Contains(got, "secret") {
+	if strings.Count(got, "network_denied") != 1 || !strings.Contains(got, "lobby") || strings.Contains(got, "private.example") {
 		t.Fatal(got)
 	}
 }

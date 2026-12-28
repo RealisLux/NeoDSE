@@ -38,7 +38,8 @@ especially for an Internet-facing controller.
 
 **[Install NeoDSE and show your first page](docs/DEPLOYMENT.md)**. Use the
 same build on both hosts. For an existing controller, [back up before upgrading](docs/OPERATIONS.md#upgrade-neodse).
-Only databases from before the refactor (`NDSG`) require a fresh installation.
+The [1.1.0 release notes](docs/1.1.0.md) cover fresh installs for 1.0.x
+and the stricter network checks for existing development deployments.
 
 For an enrolled display, go straight to [publishing content](docs/OPERATIONS.md#content-and-schedules)
 or [troubleshooting](docs/DEPLOYMENT.md#troubleshooting).

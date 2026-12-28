@@ -67,9 +67,21 @@ func (s *Server) keepChallenge(key sessionKey, p *pendingLogin) bool {
 	return true
 }
 
+// Take ownership before verifying a response. A failed TOTP attempt can only
+// requeue this challenge within its original deadline and account rate limit.
+func (s *Server) takeChallenge(key sessionKey) (*pendingLogin, time.Time) {
+	s.browserMu.Lock()
+	defer s.browserMu.Unlock()
+	p, now := s.pendingLogins[key], s.now()
+	delete(s.pendingLogins, key)
+	if p == nil || !now.Before(p.expires) {
+		return nil, now
+	}
+	return p, now
+}
+
 func (s *Server) challengeTOTP(w http.ResponseWriter, p *pendingLogin, enroll bool) {
-	challenge := identity.RandomHex(32)
-	result := map[string]string{"challenge": challenge}
+	result := map[string]any{}
 	if enroll {
 		secret, qr, err := auth.NewTOTP(p.username)
 		if err != nil {
@@ -79,23 +91,23 @@ func (s *Server) challengeTOTP(w http.ResponseWriter, p *pendingLogin, enroll bo
 		p.newSecret = secret
 		result["totp_secret"], result["qr"] = secret, qr
 	}
+	s.issueChallenge(w, p, result)
+}
+
+func (s *Server) issueChallenge(w http.ResponseWriter, p *pendingLogin, result map[string]any) {
+	challenge := identity.RandomHex(32)
 	if !s.keepChallenge(sha256.Sum256([]byte(challenge)), p) {
 		writeAPIError(w, 503, "sign in again")
 		return
 	}
+	result["challenge"] = challenge
 	writeJSON(w, 202, result)
 }
 
 func (s *Server) completeTOTP(w http.ResponseWriter, r *http.Request, challenge, code string) {
-	// Only one request owns a challenge. An incorrect code can be retried
-	// within the original deadline and account-wide rate limit.
 	key := sha256.Sum256([]byte(challenge))
-	s.browserMu.Lock()
-	p := s.pendingLogins[key]
-	delete(s.pendingLogins, key)
-	s.browserMu.Unlock()
-	now := s.now()
-	if p == nil || p.setupVersion != "" || !now.Before(p.expires) {
+	p, now := s.takeChallenge(key)
+	if p == nil || p.setupVersion != "" {
 		writeAPIError(w, 401, "challenge expired, sign in again")
 		return
 	}

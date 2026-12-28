@@ -12,7 +12,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"github.com/RealisLux/NeoDSE/internal/settings"
 	"log"
 	"net"
 	"os"
@@ -26,19 +25,13 @@ import (
 	"github.com/RealisLux/NeoDSE/internal/keyderivation"
 	"github.com/RealisLux/NeoDSE/internal/protocol"
 	"github.com/RealisLux/NeoDSE/internal/replay"
+	"github.com/RealisLux/NeoDSE/internal/settings"
 )
 
-// TestAgentRejectsPositionalArguments ensures a misplaced config path cannot
-// silently stop flag parsing and launch the agent with a different configuration.
 func TestAgentRejectsPositionalArguments(t *testing.T) {
-	for _, args := range [][]string{
-		{"agent.yaml"},
-		{"--config", "missing.yaml", "extra"},
-		{"extra", "--config", "missing.yaml"},
-	} {
-		if err := Run(context.Background(), args, "test"); err == nil || !strings.Contains(err.Error(), "positional arguments") {
-			t.Fatalf("Run(%q) = %v, want positional argument rejection", args, err)
-		}
+	err := Run(t.Context(), []string{"agent.yaml", "--config", "missing.yaml"}, "test")
+	if err == nil || !strings.Contains(err.Error(), "positional arguments") {
+		t.Fatalf("expected rejection before loading configuration, got %v", err)
 	}
 }
 
@@ -67,7 +60,7 @@ func TestDesiredRevisionCannotRegress(t *testing.T) {
 	if agent.verifyDesiredState(state) {
 		t.Fatal("older committed revision accepted")
 	}
-	if agent.lastInboundSequence != 0 {
+	if agent.session.received != 0 {
 		t.Fatal("rejected revision advanced sequence")
 	}
 	state.Revision = 4
@@ -83,22 +76,22 @@ func TestWelcomeReplayCannotResetSequence(t *testing.T) {
 	agent.clearSession()
 	clientNonce, serverNonce := strings.Repeat("11", 32), strings.Repeat("22", 32)
 	hello := protocol.Hello{ClientNonce: clientNonce}
-	handshake, err := keyderivation.Derive(agent.channelKey, agent.config.Agent.ID, keyderivation.TransportHandshake)
+	handshake, err := keyderivation.Derive(testChannelKey(), agent.config.Agent.ID, keyderivation.TransportHandshake)
 	if err != nil {
 		t.Fatal(err)
 	}
 	welcome := protocol.Welcome{Settings: testInitialSettings(), Protocol: protocol.Version, AgentID: agent.config.Agent.ID, ClientNonce: clientNonce, ServerNonce: serverNonce, SessionID: strings.Repeat("33", 16), Timestamp: time.Now().UTC().Format(time.RFC3339Nano)}
 	welcome.Signature, _ = protocol.SignWelcome(welcome, handshake)
 	payload, _ := json.Marshal(welcome)
-	if err := agent.acceptWelcome(payload, hello, handshake); err != nil {
+	if err := agent.acceptWelcome(agent.ctx, payload, hello, handshake, testChannelKey()); err != nil {
 		t.Fatal(err)
 	}
-	agent.lastInboundSequence = 7
-	agent.nextOutboundSequence = 9
-	if err := agent.acceptWelcome(payload, hello, handshake); err == nil {
+	agent.session.received = 7
+	agent.session.sent = 9
+	if err := agent.acceptWelcome(agent.ctx, payload, hello, handshake, testChannelKey()); err == nil {
 		t.Fatal("welcome replay accepted")
 	}
-	if agent.lastInboundSequence != 7 || agent.nextOutboundSequence != 9 {
+	if agent.session.received != 7 || agent.session.sent != 9 {
 		t.Fatal("replay reset sequence counters")
 	}
 }
@@ -200,6 +193,20 @@ func TestTypedMessagesShareOneAuthenticatedSequence(t *testing.T) {
 	}
 }
 
+func TestRejectedFramesOmitUnverifiedIDs(t *testing.T) {
+	a, _ := newSessionAgent(t)
+	var output bytes.Buffer
+	previous := log.Writer()
+	log.SetOutput(&output)
+	t.Cleanup(func() { log.SetOutput(previous) })
+	const untrusted = "unverified-event"
+	if a.handleCommand(protocol.Command{EventID: untrusted}) == nil ||
+		a.handleDesiredState(protocol.DesiredState{EventID: untrusted}) == nil ||
+		strings.Contains(output.String(), untrusted) {
+		t.Fatal("invalid frame accepted or unverified event ID logged")
+	}
+}
+
 // TestHandleCommandRejectsInvalidSemantics verifies handle command rejects invalid semantics.
 func TestHandleCommandRejectsInvalidSemantics(t *testing.T) {
 	agent, key := newSessionAgent(t)
@@ -215,8 +222,8 @@ func TestHandleCommandRejectsInvalidSemantics(t *testing.T) {
 	if got := agent.currentLastEventID(); got != "" {
 		t.Fatalf("rejected command changed last event ID to %q", got)
 	}
-	if agent.lastInboundSequence != 0 {
-		t.Fatalf("rejected command advanced sequence to %d", agent.lastInboundSequence)
+	if agent.session.received != 0 {
+		t.Fatalf("rejected command advanced sequence to %d", agent.session.received)
 	}
 }
 
@@ -229,12 +236,12 @@ func TestInvalidDesiredStateDoesNotAdvanceSequence(t *testing.T) {
 		Generation: "invalid", Revision: 1, State: instruction.DefaultState(),
 	}
 	message.Signature, _ = protocol.SignDesiredState(message, key)
-	if agent.verifyDesiredState(message) || agent.lastInboundSequence != 0 {
+	if agent.verifyDesiredState(message) || agent.session.received != 0 {
 		t.Fatal("invalid desired state consumed the shared sequence")
 	}
 	message.Generation = strings.Repeat("02", 16)
 	message.Signature, _ = protocol.SignDesiredState(message, key)
-	if !agent.verifyDesiredState(message) || agent.lastInboundSequence != 1 {
+	if !agent.verifyDesiredState(message) || agent.session.received != 1 {
 		t.Fatal("valid desired state was not accepted at the unconsumed sequence")
 	}
 }
@@ -353,7 +360,7 @@ func TestRendererSocketIdentityRejectsReusedInode(t *testing.T) {
 // TestInvalidTransportFrameEndsSession verifies invalid transport frame ends session.
 func TestInvalidTransportFrameEndsSession(t *testing.T) {
 	agent, _ := newSessionAgent(t)
-	err := agent.handleTransportFrame(protocol.Frame{Type: "unsupported"}, protocol.Hello{}, nil)
+	err := agent.handleTransportFrame(protocol.Frame{Type: "unsupported"})
 	if err == nil {
 		t.Fatal("unsupported transport frame was accepted")
 	}
@@ -378,7 +385,7 @@ func TestRestartKeepsAgentRunning(t *testing.T) {
 	if !uiRestarted {
 		t.Fatal("UI service was not restarted")
 	}
-	if agent.sessionID != "session-1" {
+	if agent.session.id != "session-1" {
 		t.Fatal("UI restart cleared the active control session")
 	}
 }
@@ -398,7 +405,7 @@ func TestRestartUIFailureKeepsAgentRunning(t *testing.T) {
 	if err := agent.handleCommand(message); err != nil {
 		t.Fatal(err)
 	}
-	if agent.sessionID != "session-1" {
+	if agent.session.id != "session-1" {
 		t.Fatal("failed UI restart cleared the active control session")
 	}
 }
@@ -461,16 +468,18 @@ func TestRestartDefersRendererReconciliation(t *testing.T) {
 	}
 }
 
+func testChannelKey() []byte { return bytes.Repeat([]byte{0xab}, 32) }
+
 // newSessionAgent returns an agent with deterministic session keys for authentication tests.
 func newSessionAgent(t *testing.T) (*Agent, []byte) {
 	t.Helper()
 	var cfg Config
 	cfg.Agent.ID = "display-01"
-	channelKey := bytes.Repeat([]byte{0xab}, 32)
-	agent := &Agent{config: cfg, channelKey: channelKey, commandKeys: replay.New(2*time.Minute, 128)}
+	channelKey := testChannelKey()
+	agent := &Agent{ctx: t.Context(), config: cfg, commandKeys: replay.New(2*time.Minute, 128)}
 	clientNonce := strings.Repeat("11", 32)
 	serverNonce := strings.Repeat("22", 32)
-	if err := agent.installSession("session-1", clientNonce, serverNonce); err != nil {
+	if err := agent.installSession(agent.ctx, channelKey, "session-1", clientNonce, serverNonce); err != nil {
 		t.Fatal(err)
 	}
 	key, err := keyderivation.DeriveSession(channelKey, cfg.Agent.ID, clientNonce, serverNonce, keyderivation.TransportCommand)

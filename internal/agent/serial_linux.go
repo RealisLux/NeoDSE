@@ -12,7 +12,7 @@ import (
 	"os"
 	"time"
 
-	"github.com/RealisLux/NeoDSE/internal/config"
+	"github.com/RealisLux/NeoDSE/internal/settings"
 	"golang.org/x/sys/unix"
 )
 
@@ -24,7 +24,7 @@ type serialPort struct {
 
 // openSerialPort configures raw 8N1 I/O with one deadline for the whole exchange.
 func openSerialPort(ctx context.Context, path string, baudrate int, timeout time.Duration) (*serialPort, error) {
-	if baudrate <= 0 || baudrate > config.MaxSerialBaudRate || timeout <= 0 {
+	if baudrate <= 0 || baudrate > settings.MaxSerialBaudRate || timeout <= 0 {
 		return nil, errors.New("invalid serial baud rate or exchange timeout")
 	}
 	if err := ctx.Err(); err != nil {

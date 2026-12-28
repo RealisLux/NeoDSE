@@ -45,7 +45,7 @@ func (a *Agent) heartbeat(ctx context.Context) {
 		if err := a.sendStatus(); err != nil {
 			a.verbosef("! Transport status update failed: %v", err)
 		}
-		a.probeProxyRelayRecovery(ctx)
+		a.probeProxyRelayRecovery()
 	}
 }
 
@@ -64,10 +64,17 @@ func (a *Agent) sendTransportPing(ctx context.Context) error {
 
 // sendStatus signs and sends one status message for the active session.
 func (a *Agent) sendStatus() error {
-	report := a.settingsReport()
+	active, report := a.settingsReport()
 	return a.submit(keyderivation.TransportStatus, "", func(msg outbound) error {
 		cecPower, cecOutput, cecCheckedAt := a.currentCECStatus()
-		st := protocol.Status{Settings: report, Protocol: protocol.Version, SessionID: msg.session, Sequence: msg.sequence, AgentID: a.config.Agent.ID, FriendlyName: a.operational().Agent.FriendlyName, Hostname: hostname(), Version: a.version, Status: "online", StartedAt: a.started.UTC().Format(time.RFC3339), UptimeSeconds: uint64(time.Since(a.started).Seconds()), LastEventID: a.currentLastEventID(), CECEnabled: a.operational().CEC.Enabled, CECPower: cecPower, CECOutput: cecOutput, CECCheckedAt: formatCECCheckedAt(cecCheckedAt), Timestamp: time.Now().UTC().Format(time.RFC3339Nano)}
+		st := protocol.Status{
+			Protocol: protocol.Version, SessionID: msg.session, Sequence: msg.sequence,
+			AgentID: a.config.Agent.ID, FriendlyName: active.Name, Hostname: hostname(),
+			Version: a.version, Status: "online", Settings: report, LastEventID: a.currentLastEventID(),
+			StartedAt: a.started.UTC().Format(time.RFC3339), UptimeSeconds: uint64(time.Since(a.started).Seconds()),
+			CECEnabled: active.Values.CEC, CECPower: cecPower, CECOutput: cecOutput,
+			CECCheckedAt: formatCECCheckedAt(cecCheckedAt), Timestamp: time.Now().UTC().Format(time.RFC3339Nano),
+		}
 		sig, err := protocol.SignStatus(st, msg.key)
 		if err != nil {
 			return err
@@ -80,7 +87,7 @@ func (a *Agent) sendStatus() error {
 // refreshCECStatusIfDue refreshes the local CEC observation at a slower cadence
 // than the heartbeat, preventing a hardware timeout from dominating transport work.
 func (a *Agent) refreshCECStatusIfDue() {
-	if !a.operational().CEC.Enabled {
+	if !a.operational().Values.CEC {
 		return
 	}
 	previous, _, checkedAt := a.currentCECStatus()
@@ -89,7 +96,7 @@ func (a *Agent) refreshCECStatusIfDue() {
 	}
 	power, output, err := a.cecPowerStatus()
 	if err != nil {
-		a.verbosef("! HDMI-CEC status probe failed device=%s error=%v", a.operational().CEC.Device, err)
+		a.verbosef("! HDMI-CEC status probe failed device=%s error=%v", "/dev/"+a.operational().Values.Adapter, err)
 	} else if checkedAt.IsZero() || power != previous {
 		a.verbosef("| HDMI-CEC power status previous=%s current=%s details=%q", previous, power, output)
 	} else {
@@ -167,7 +174,7 @@ func (a *Agent) sendCommandReceipt(eventID, status, operation, errorMessage, det
 // Only a selected frame gets a sequence. The writer waits for the current
 // message boundary, then drains waiting control work ahead of live images.
 func newAgentConnection(ctx context.Context, ws *websocket.Conn) *agentConnection {
-	c := &agentConnection{ws: ws, control: make(chan func() error), preview: make(chan func() error, 1), done: make(chan struct{})}
+	c := &agentConnection{ctx: ctx, ws: ws, control: make(chan func() error), preview: make(chan func() error, 1), done: make(chan struct{})}
 	go func() {
 		defer close(c.done)
 		for ctx.Err() == nil {
@@ -210,7 +217,7 @@ func (a *Agent) submit(purpose keyderivation.Purpose, previewID string, send fun
 		timeout := transportWriteTimeout
 		if previewID != "" {
 			a.displayMu.Lock()
-			_, active := a.displayStreams[previewID]
+			active := a.display.id == previewID && a.display.conn != nil
 			a.displayMu.Unlock()
 			if !active {
 				return nil
@@ -218,8 +225,8 @@ func (a *Agent) submit(purpose keyderivation.Purpose, previewID string, send fun
 			timeout = 3 * time.Second
 		}
 		a.sessionMu.Lock()
-		a.nextOutboundSequence++
-		msg := outbound{c, a.sessionID, a.nextOutboundSequence, a.sessionKeys[purpose], timeout}
+		a.session.sent++
+		msg := outbound{c, a.session.id, a.session.sent, a.session.keys[purpose], timeout}
 		a.sessionMu.Unlock()
 		if msg.session == "" {
 			return net.ErrClosed
@@ -257,7 +264,7 @@ func (conn *agentConnection) send(kind string, value any, timeout time.Duration)
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	ctx, cancel := context.WithTimeout(conn.ctx, timeout)
 	defer cancel()
 	return wsconn.WriteJSON(ctx, conn.ws, protocol.Frame{Type: kind, Payload: payload})
 }

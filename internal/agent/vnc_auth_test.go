@@ -6,7 +6,6 @@
 package agent
 
 import (
-	"crypto/sha256"
 	"net"
 	"os"
 	"path/filepath"
@@ -15,64 +14,64 @@ import (
 	"time"
 )
 
-// TestVNCCredentialIsOneUse proves a consumed capability cannot be replayed.
-func TestVNCCredentialIsOneUse(t *testing.T) {
-	const streamID = "0123456789abcdef0123456789abcdef"
-	local, remote := net.Pipe()
-	defer local.Close()
-	defer remote.Close()
-	agent := &Agent{displayStreams: map[string]net.Conn{streamID: local}, vncAuthListener: &testVNCListener{}}
-	token, err := agent.prepareVNCCredential(streamID)
+func TestVNCCredentialLifecycle(t *testing.T) {
+	a := &Agent{}
+	if _, err := a.prepareVNCCredential("stream"); err == nil {
+		t.Fatal("credential issued without PAM authority")
+	}
+	a.vncAuthReady = true
+	old, err := a.prepareVNCCredential("old")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !agent.consumeVNCCredential(token) {
-		t.Fatal("fresh credential was rejected")
+	token, err := a.prepareVNCCredential("stream")
+	if err != nil || a.consumeVNCCredential(token) {
+		t.Fatal("credential requires an open viewer", err)
 	}
-	if agent.consumeVNCCredential(token) {
-		t.Fatal("credential was accepted twice")
+	local, remote := net.Pipe()
+	defer local.Close()
+	defer remote.Close()
+	a.display.conn = local
+	if _, err := a.prepareVNCCredential("other"); err == nil {
+		t.Fatal("prepared another viewer during capture")
+	}
+	a.closeDisplayStream("old", nil)
+	a.closeDisplayStream("stream", remote)
+	if a.consumeVNCCredential(old) || !a.consumeVNCCredential(token) || a.consumeVNCCredential(token) {
+		t.Fatal("credential must belong to the current stream and work exactly once")
+	}
+	a.closeDisplayStream("stream", local)
+	if a.display != (displayStream{}) {
+		t.Fatal("stream retained after close")
 	}
 }
 
-// TestVNCCredentialExpiryAndRevocation rejects stale and explicitly revoked capabilities.
 func TestVNCCredentialExpiryAndRevocation(t *testing.T) {
-	local, remote := net.Pipe()
-	defer local.Close()
-	defer remote.Close()
-	agent := &Agent{vncCredentials: make(map[[sha256.Size]byte]vncCredential), displayStreams: map[string]net.Conn{"expired": local, "stream-to-revoke": local}, vncAuthListener: &testVNCListener{}}
-	expired := "expired-credential-that-is-long-enough"
-	agent.vncCredentials[sha256.Sum256([]byte(expired))] = vncCredential{streamID: "expired", token: expired, expiresAt: time.Now().Add(-time.Second)}
-	if agent.consumeVNCCredential(expired) {
-		t.Fatal("expired credential was accepted")
-	}
-	token, err := agent.prepareVNCCredential("stream-to-revoke")
-	if err != nil {
-		t.Fatal(err)
-	}
-	agent.revokeVNCCredentials("stream-to-revoke")
-	if agent.consumeVNCCredential(token) {
-		t.Fatal("revoked credential was accepted")
+	for _, reason := range []string{"expiry", "revocation", "disconnect"} {
+		t.Run(reason, func(t *testing.T) {
+			a := &Agent{vncAuthReady: true}
+			token, err := a.prepareVNCCredential("stream")
+			if err != nil {
+				t.Fatal(err)
+			}
+			local, remote := net.Pipe()
+			defer local.Close()
+			defer remote.Close()
+			a.display.conn = local
+			switch reason {
+			case "expiry":
+				a.display.expires = time.Now().Add(-time.Second)
+			case "revocation":
+				a.closeDisplayStream("stream", nil)
+			case "disconnect":
+				a.clearSession()
+			}
+			if a.consumeVNCCredential(token) {
+				t.Fatal("invalid token accepted")
+			}
+		})
 	}
 }
-
-// TestVNCCredentialRequiresAuthenticationService fails issuance without a local authority.
-func TestVNCCredentialRequiresAuthenticationService(t *testing.T) {
-	agent := &Agent{}
-	if _, err := agent.prepareVNCCredential("stream"); err == nil {
-		t.Fatal("credential was issued without a PAM authority listener")
-	}
-}
-
-type testVNCListener struct{}
-
-// Accept implements the listener contract for credential issuance tests.
-func (*testVNCListener) Accept() (net.Conn, error) { return nil, net.ErrClosed }
-
-// Close implements the listener contract for credential issuance tests.
-func (*testVNCListener) Close() error { return nil }
-
-// Addr implements the listener contract for credential issuance tests.
-func (*testVNCListener) Addr() net.Addr { return &net.UnixAddr{Name: "test", Net: "unix"} }
 
 // TestVNCAuthRejectsOversizedUnterminatedToken bounds reads before a peer sends EOF.
 func TestVNCAuthRejectsOversizedUnterminatedToken(t *testing.T) {
@@ -111,11 +110,12 @@ func TestVNCAuthConnectionRejectsWrongUIDAndConsumesCredential(t *testing.T) {
 	local, remote := net.Pipe()
 	defer local.Close()
 	defer remote.Close()
-	a := &Agent{displayStreams: map[string]net.Conn{"stream": local}, vncAuthListener: &testVNCListener{}}
+	a := &Agent{vncAuthReady: true}
 	token, err := a.prepareVNCCredential("stream")
 	if err != nil {
 		t.Fatal(err)
 	}
+	a.display.conn = local
 	listener, err := net.Listen("unix", filepath.Join(t.TempDir(), "auth.sock"))
 	if err != nil {
 		t.Fatal(err)

@@ -13,6 +13,8 @@ import (
 	"net/netip"
 	"sync"
 	"time"
+
+	"github.com/RealisLux/NeoDSE/internal/logging"
 )
 
 // Pool shares total and per-source connection capacity between listeners.
@@ -24,8 +26,7 @@ type Pool struct {
 	perSourceLimit int
 	active         int
 	sources        map[netip.Addr]int
-	logged         time.Time
-	suppressed     uint64
+	warnings       logging.WarningLimiter
 }
 
 // New constructs a connection pool with positive total and per-source limits.
@@ -73,17 +74,9 @@ func (l *limitedListener) Accept() (net.Conn, error) {
 // logRejection reports overload without repeating attacker-controlled addresses
 // or allowing a connection flood to produce an unbounded diagnostic stream.
 func (p *Pool) logRejection() {
-	now := time.Now()
-	p.mu.Lock()
-	if !p.logged.IsZero() && now.Sub(p.logged) < 30*time.Second {
-		p.suppressed++
-		p.mu.Unlock()
-		return
+	if suppressed, ok := p.warnings.Allow(time.Now()); ok {
+		log.Printf("! TCP connection rejected total_limit=%d per_source_limit=%d suppressed=%d", p.limit, p.perSourceLimit, suppressed)
 	}
-	suppressed := p.suppressed
-	p.logged, p.suppressed = now, 0
-	p.mu.Unlock()
-	log.Printf("! TCP connection rejected total_limit=%d per_source_limit=%d suppressed=%d", p.limit, p.perSourceLimit, suppressed)
 }
 
 // acquire uses only the network address supplied by the accepted connection;

@@ -27,28 +27,26 @@ var proxyTokenPattern = regexp.MustCompile(`^[a-f0-9]{64}$`)
 
 // proxyCredentials strictly parses bounded Basic credentials. The agent ID is
 // only a claim until the controller authenticates it, so it is not logged.
-func (p *Proxy) proxyCredentials(r *http.Request) (string, string, string) {
-	value := r.Header.Get("Proxy-Authorization")
-	if value == "" {
-		return "", "", "header_missing"
+func (p *Proxy) proxyCredentials(r *http.Request) (string, string, bool) {
+	values := r.Header.Values("Proxy-Authorization")
+	if len(values) != 1 {
+		return "", "", false
 	}
-	if !strings.HasPrefix(strings.ToLower(value), "basic ") {
-		return "", "", "unsupported_scheme"
-	}
-	encoded := strings.TrimSpace(value[len("basic "):])
-	if len(encoded) > 256 {
-		return "", "", "credential_too_large"
+	scheme, encoded, ok := strings.Cut(values[0], " ")
+	encoded = strings.TrimSpace(encoded)
+	if !ok || !strings.EqualFold(scheme, "Basic") || len(encoded) > 256 {
+		return "", "", false
 	}
 	decoded, err := base64.StdEncoding.DecodeString(encoded)
 	if err != nil {
-		return "", "", "invalid_base64"
+		return "", "", false
 	}
 	agentID, token, ok := strings.Cut(string(decoded), ":")
 	if !ok || !identity.ValidAgentID(agentID) || !proxyTokenPattern.MatchString(token) {
-		return "", "", "invalid_basic_format"
+		return "", "", false
 	}
 	p.debugLog("proxy authentication parsed")
-	return agentID, token, ""
+	return agentID, token, true
 }
 
 // authorize queries the controller with stream and service cancellation.
@@ -90,7 +88,7 @@ func (p *Proxy) authorize(ctx context.Context, requestID uint64, grant wire.Auth
 func (p *Proxy) newAuthorizationRequest(ctx context.Context, grant wire.AuthorizeRequest) (*http.Request, error) {
 	endpoint := p.localAuthorizeURL
 	if endpoint == "" {
-		base := strings.TrimRight(p.config.Proxy.BackendURL, "/")
+		base := strings.TrimRight(p.backendURL, "/")
 		if base == "" || p.internalToken == "" {
 			return nil, errors.New("authorization backend is not configured")
 		}

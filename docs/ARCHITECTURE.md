@@ -123,6 +123,13 @@ batch. An incompatible format, a gap in the history or a newer schema stops
 startup. Maintenance commands cannot run migrations. See the
 [upgrade procedure](OPERATIONS.md#upgrade-neodse).
 
+The agent reads local connection and trust settings at startup. A single validated
+settings snapshot supplies display and hardware preferences, including during
+offline startup. Each authenticated session owns its sequence counters and
+outbound requests. Disconnecting cancels those requests and closes capture
+and diagnostics. The agent retains the applied playlist revision and renderer
+socket identity across reconnects so it can reconcile playback.
+
 Agents manage sessions, hardware and the UI relay. The renderer keeps temporary
 GTK/WebKit state under private `/run/neodse-ui`. Weston and the renderer share
 the PAM-managed `/run/user/<uid>` runtime directory and user bus; `/run/neodse`

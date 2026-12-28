@@ -229,10 +229,6 @@ func (a *Agent) reconcileEnrollment(reply protocol.PairingReply) error {
 	if reply.AgentID != "" {
 		a.config.Agent.ID = reply.AgentID
 		a.config.Agent.FriendlyName = reply.FriendlyName
-		if old := a.live.Load(); old != nil {
-			// Rebuild the restored runtime config with the verified ID.
-			a.publishSettings(old.snapshot, false)
-		}
 	}
 	return nil
 }

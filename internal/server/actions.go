@@ -7,6 +7,7 @@ package server
 
 import (
 	"bytes"
+	"cmp"
 	"errors"
 	"io"
 	"maps"
@@ -23,7 +24,7 @@ import (
 const broadcastTarget = "*"
 
 // handlePlaylist replaces or clears durable content without a hardware operation.
-func (s *Server) handlePlaylist(w http.ResponseWriter, r *http.Request, target string) {
+func (s *Server) handlePlaylist(w http.ResponseWriter, r *http.Request) {
 	content := instruction.ContentState{Mode: instruction.ContentDefault}
 	if r.Method == http.MethodPut {
 		var request playlistRequest
@@ -47,11 +48,11 @@ func (s *Server) handlePlaylist(w http.ResponseWriter, r *http.Request, target s
 			return
 		}
 	}
-	s.dispatchDesiredChange(w, r, target, store.DesiredChange{Content: &content})
+	s.dispatchDesiredChange(w, r, store.DesiredChange{Content: &content})
 }
 
 // handlePlaylistReconciliation updates only playlist timing from SQLite authority.
-func (s *Server) handlePlaylistReconciliation(w http.ResponseWriter, r *http.Request, target string) {
+func (s *Server) handlePlaylistReconciliation(w http.ResponseWriter, r *http.Request) {
 	var request syncRequest
 	if !decodeJSONBody(w, r, &request) {
 		return
@@ -66,16 +67,16 @@ func (s *Server) handlePlaylistReconciliation(w http.ResponseWriter, r *http.Req
 		writeAPIError(w, http.StatusBadRequest, "playlist start time is outside supported bounds")
 		return
 	}
-	s.dispatchDesiredChange(w, r, target, store.DesiredChange{StartAt: &startAt})
+	s.dispatchDesiredChange(w, r, store.DesiredChange{StartAt: &startAt})
 }
 
 // handleDisplay dispatches one transient HDMI-CEC display command.
-func (s *Server) handleDisplay(w http.ResponseWriter, r *http.Request, target string) {
-	s.handleValueCommand(w, r, target, instruction.NewCommand(instruction.DisplayCommand{Operation: instruction.DisplayOperation(r.PathValue("operation"))}))
+func (s *Server) handleDisplay(w http.ResponseWriter, r *http.Request) {
+	s.handleValueCommand(w, r, instruction.NewCommand(instruction.DisplayCommand{Operation: instruction.DisplayOperation(r.PathValue("operation"))}))
 }
 
 // handleDisplayVolume validates and dispatches one absolute CEC audio level.
-func (s *Server) handleDisplayVolume(w http.ResponseWriter, r *http.Request, target string) {
+func (s *Server) handleDisplayVolume(w http.ResponseWriter, r *http.Request) {
 	var request displayVolumeRequest
 	if !decodeJSONBody(w, r, &request) {
 		return
@@ -84,20 +85,20 @@ func (s *Server) handleDisplayVolume(w http.ResponseWriter, r *http.Request, tar
 		writeAPIError(w, http.StatusBadRequest, "volume level must be between 0 and 100")
 		return
 	}
-	s.handleValueCommand(w, r, target, instruction.NewCommand(instruction.DisplayVolumeCommand{Level: *request.Level}))
+	s.handleValueCommand(w, r, instruction.NewCommand(instruction.DisplayVolumeCommand{Level: *request.Level}))
 }
 
 // handleValueCommand validates a path-derived command before durable dispatch.
-func (s *Server) handleValueCommand(w http.ResponseWriter, r *http.Request, target string, command instruction.Command) {
+func (s *Server) handleValueCommand(w http.ResponseWriter, r *http.Request, command instruction.Command) {
 	if err := command.Validate(); err != nil {
 		writeAPIError(w, http.StatusBadRequest, "invalid command")
 		return
 	}
-	s.dispatchCommand(w, r, target, command)
+	s.dispatchCommand(w, r, command)
 }
 
 // handleSerial strictly decodes and validates a structured peripheral action.
-func (s *Server) handleSerial(w http.ResponseWriter, r *http.Request, target string) {
+func (s *Server) handleSerial(w http.ResponseWriter, r *http.Request) {
 	var request instruction.SerialCommand
 	if !decodeJSONBody(w, r, &request) {
 		return
@@ -107,11 +108,11 @@ func (s *Server) handleSerial(w http.ResponseWriter, r *http.Request, target str
 		writeAPIError(w, http.StatusBadRequest, "invalid serial action")
 		return
 	}
-	s.dispatchCommand(w, r, target, command)
+	s.dispatchCommand(w, r, command)
 }
 
 // handleBanner validates and dispatches one transient GTK overlay message.
-func (s *Server) handleBanner(w http.ResponseWriter, r *http.Request, target string) {
+func (s *Server) handleBanner(w http.ResponseWriter, r *http.Request) {
 	var request instruction.BannerCommand
 	if !decodeJSONBody(w, r, &request) {
 		return
@@ -121,11 +122,11 @@ func (s *Server) handleBanner(w http.ResponseWriter, r *http.Request, target str
 		writeAPIError(w, http.StatusBadRequest, "invalid banner")
 		return
 	}
-	s.dispatchCommand(w, r, target, command)
+	s.dispatchCommand(w, r, command)
 }
 
 // handleBorder validates and dispatches one transient screen border.
-func (s *Server) handleBorder(w http.ResponseWriter, r *http.Request, target string) {
+func (s *Server) handleBorder(w http.ResponseWriter, r *http.Request) {
 	payload := instruction.BorderCommand{DurationSeconds: 5}
 	if !decodeJSONBody(w, r, &payload) {
 		return
@@ -134,19 +135,19 @@ func (s *Server) handleBorder(w http.ResponseWriter, r *http.Request, target str
 		writeAPIError(w, http.StatusBadRequest, "invalid border")
 		return
 	}
-	s.dispatchCommand(w, r, target, instruction.NewCommand(payload))
+	s.dispatchCommand(w, r, instruction.NewCommand(payload))
 }
 
-func (s *Server) handleReload(w http.ResponseWriter, r *http.Request, target string) {
-	s.dispatchCommand(w, r, target, instruction.NewCommand(instruction.ReloadCommand{}))
+func (s *Server) handleReload(w http.ResponseWriter, r *http.Request) {
+	s.dispatchCommand(w, r, instruction.NewCommand(instruction.ReloadCommand{}))
 }
 
-func (s *Server) handleSound(w http.ResponseWriter, r *http.Request, target string) {
-	s.handleValueCommand(w, r, target, instruction.NewCommand(instruction.SoundCommand{Profile: instruction.SoundProfile(r.PathValue("profile"))}))
+func (s *Server) handleSound(w http.ResponseWriter, r *http.Request) {
+	s.handleValueCommand(w, r, instruction.NewCommand(instruction.SoundCommand{Profile: instruction.SoundProfile(r.PathValue("profile"))}))
 }
 
 // dispatchSystemOperation maps one allowlisted route operation to an agent command.
-func (s *Server) dispatchSystemOperation(w http.ResponseWriter, r *http.Request, target string) {
+func (s *Server) dispatchSystemOperation(w http.ResponseWriter, r *http.Request) {
 	commands := map[string]instruction.Command{
 		"restart":  instruction.NewCommand(instruction.RestartCommand{}),
 		"reboot":   instruction.NewCommand(instruction.RebootCommand{}),
@@ -157,15 +158,16 @@ func (s *Server) dispatchSystemOperation(w http.ResponseWriter, r *http.Request,
 		writeAPIError(w, http.StatusNotFound, "resource not found")
 		return
 	}
-	s.handleValueCommand(w, r, target, command)
+	s.handleValueCommand(w, r, command)
 }
 
 // dispatchDesiredChange commits state and event metadata before attempting delivery.
-func (s *Server) dispatchDesiredChange(w http.ResponseWriter, r *http.Request, target string, change store.DesiredChange) {
+func (s *Server) dispatchDesiredChange(w http.ResponseWriter, r *http.Request, change store.DesiredChange) {
 	change.Version = r.Header.Get("X-NeoDSE-Version")
 	eventID := generateEventID()
 	tenant := r.PathValue("tenantId")
 	var records []store.DesiredRecord
+	target := cmp.Or(r.PathValue("agentId"), broadcastTarget)
 	err := s.admit(target, func() error {
 		var err error
 		if target == broadcastTarget {
@@ -189,8 +191,9 @@ func (s *Server) dispatchDesiredChange(w http.ResponseWriter, r *http.Request, t
 }
 
 // dispatchCommand binds each transient action to the session at admission.
-func (s *Server) dispatchCommand(w http.ResponseWriter, r *http.Request, target string, command instruction.Command) {
+func (s *Server) dispatchCommand(w http.ResponseWriter, r *http.Request, command instruction.Command) {
 	tenant, eventID := r.PathValue("tenantId"), generateEventID()
+	target := cmp.Or(r.PathValue("agentId"), broadcastTarget)
 	err := s.admit(target, func() error {
 		now := s.now().UTC()
 		var records []store.PendingCommand
@@ -231,20 +234,24 @@ func (s *Server) dispatchCommand(w http.ResponseWriter, r *http.Request, target 
 
 // decodeJSONBody enforces one strict, bounded application/json value.
 func decodeJSONBody(w http.ResponseWriter, r *http.Request, destination any) bool {
-	return decodeLimitedBody(w, r, destination, 1)
+	return decodeLimitedBody(w, r, destination, 1<<20)
 }
 
-func decodeLimitedBody(w http.ResponseWriter, r *http.Request, destination any, mib int64) bool {
+func decodeLimitedBody(w http.ResponseWriter, r *http.Request, destination any, limit int64) bool {
 	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || mediaType != "application/json" {
 		writeAPIError(w, http.StatusUnsupportedMediaType, "content type must be application/json")
 		return false
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, mib<<20)
+	r.Body = http.MaxBytesReader(w, r.Body, limit)
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
 		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
-			writeAPIError(w, http.StatusRequestEntityTooLarge, "request body exceeds "+strconv.FormatInt(mib, 10)+" MiB")
+			size := strconv.FormatInt(limit>>10, 10) + " KiB"
+			if limit%(1<<20) == 0 {
+				size = strconv.FormatInt(limit>>20, 10) + " MiB"
+			}
+			writeAPIError(w, http.StatusRequestEntityTooLarge, "request body exceeds "+size)
 		} else {
 			writeAPIError(w, http.StatusBadRequest, "could not read request body")
 		}

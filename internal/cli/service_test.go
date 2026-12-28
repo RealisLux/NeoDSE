@@ -12,10 +12,34 @@ import (
 	"flag"
 	"fmt"
 	"slices"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
 )
+
+func TestServiceOptions(t *testing.T) {
+	commands := Commands{{"bootstrap", "initialize controller"}}
+	if !commands.Contains("bootstrap") || commands.Contains("boot") {
+		t.Fatal("command names require an exact match")
+	}
+	if _, err := Parse("test", "default", []string{"--help"}, commands); !errors.Is(err, flag.ErrHelp) {
+		t.Fatal("missing service help", err)
+	}
+	for _, args := range [][]string{{"private"}, {"--config", "file", "private"}, {"private", "--debug"}} {
+		if _, err := Parse("test", "default", args, nil); err == nil || strings.Contains(err.Error(), "private") {
+			t.Fatalf("positional argument accepted or disclosed: %v", err)
+		}
+	}
+	opts, err := Parse("test", "default", []string{"--config", "file", "--verbose"}, commands)
+	if err != nil || opts.ConfigPath != "file" || opts.LogLevel("info") != "verbose" || opts.LogLevel("debug") != "debug" {
+		t.Fatal(opts, err)
+	}
+	opts, err = Parse("test", "default", nil, nil)
+	if err != nil || opts.ConfigPath != "default" || opts.LogLevel("info") != "info" {
+		t.Fatal(opts, err)
+	}
+}
 
 // TestRunServiceAnswersVersionWithoutStarting keeps --version free of service side effects.
 func TestRunServiceAnswersVersionWithoutStarting(t *testing.T) {

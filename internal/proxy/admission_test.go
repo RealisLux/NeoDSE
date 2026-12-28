@@ -23,7 +23,7 @@ import (
 // TestProxyListenerBoundsIncompleteHeaders reproduces the pre-authentication
 // socket exhaustion path without reaching the HTTP request limiter.
 func TestProxyListenerBoundsIncompleteHeaders(t *testing.T) {
-	p := &Proxy{connections: make(chan struct{}, 1)}
+	p := &Proxy{connections: make(chan struct{}, 1), agentLimit: 1}
 	address := serveAdmissionProxy(t, p)
 	first := openPartialProxyRequest(t, address)
 	openPartialProxyRequest(t, address)
@@ -53,8 +53,8 @@ func TestProxyListenerCountsConnectLifetime(t *testing.T) {
 		defer upstreamServer.Close()
 		_, _ = io.Copy(upstreamServer, upstreamServer)
 	}()
-	p := &Proxy{connections: make(chan struct{}, 1), backendClient: backend.Client(), internalToken: "test"}
-	p.config.Proxy.BackendURL = backend.URL
+	p := &Proxy{connections: make(chan struct{}, 1), agentLimit: 1, backendClient: backend.Client(), internalToken: "test"}
+	p.backendURL = backend.URL
 	p.dialOverride = func(context.Context, string, string) (net.Conn, error) { return upstreamClient, nil }
 	address := serveAdmissionProxy(t, p)
 	tunnel := dialAdmissionProxy(t, address)
@@ -120,7 +120,7 @@ func TestRejectedCredentialsDoNotSelectAgentQuota(t *testing.T) {
 		backendClient: backend.Client(), internalToken: "test", agentLimit: 1,
 		agentConnections: map[string]int{"display": 1},
 	}
-	p.config.Proxy.BackendURL = backend.URL
+	p.backendURL = backend.URL
 	request := httptest.NewRequest(http.MethodGet, "http://content.example/", nil)
 	credentials := base64.StdEncoding.EncodeToString([]byte("display:" + strings.Repeat("ab", 32)))
 	request.Header.Set("Proxy-Authorization", "Basic "+credentials)
@@ -145,7 +145,7 @@ func serveAdmissionProxy(t *testing.T, p *Proxy) string {
 	if err := reservation.Close(); err != nil {
 		t.Fatal(err)
 	}
-	p.config.Proxy.Listen = address
+	p.listen = address
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	var runErr error

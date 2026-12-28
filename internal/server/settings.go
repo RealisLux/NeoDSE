@@ -169,7 +169,7 @@ func (s *Server) soundLibrary(w http.ResponseWriter, r *http.Request) {
 		Name string `json:"name"`
 		WAV  []byte `json:"wav"`
 	}
-	if !decodeLimitedBody(w, r, &req, 3) {
+	if !decodeLimitedBody(w, r, &req, 3<<20) {
 		return
 	}
 	req.Name = strings.TrimSpace(req.Name)

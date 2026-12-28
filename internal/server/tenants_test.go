@@ -258,7 +258,7 @@ func TestDisplayPairing(t *testing.T) {
 	if !validHexBytes(result.AgentID, 16) || result.FriendlyName != "Lobby" || requestTestPairing(t, client, url) != result {
 		t.Fatal("identity recovery failed")
 	}
-	closed := newServer(s.config, "closed")
+	closed := newServer(s.config)
 	closed.config.Server.DisablePairing = true
 	closed.store = s.store
 	closed.pairingRequests.total = 6000

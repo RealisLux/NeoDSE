@@ -140,7 +140,7 @@ func (s *Store) ApprovePairing(ctx context.Context, a Approval, now time.Time) e
 		return mapSQLError(err)
 	}
 	if !a.Replace && a.Group.GroupID != "" {
-		if _, err = a.Group.targets(ctx, tx, a.TenantID); err != nil {
+		if err := a.Group.checkRevision(ctx, tx, a.TenantID); err != nil {
 			return err
 		}
 		if _, err = joinGroup(ctx, tx, a.TenantID, a.Group.GroupID, []string{a.AgentID}, "evt-"+identity.RandomHex(16), now); err != nil {

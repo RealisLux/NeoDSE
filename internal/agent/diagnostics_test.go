@@ -52,8 +52,8 @@ func TestJournalAudioFailure(t *testing.T) {
 
 func TestDiagnosticsControl(t *testing.T) {
 	a, _ := newSessionAgent(t)
-	key := a.sessionKeys[keyderivation.TransportDiagnostics]
-	m := protocol.Diagnostics{Protocol: protocol.Version, AgentID: a.config.Agent.ID, SessionID: a.sessionID, Sequence: 1, Action: "start", StreamID: strings.Repeat("c", 32), Timestamp: time.Now().UTC().Format(time.RFC3339Nano)}
+	key := a.session.keys[keyderivation.TransportDiagnostics]
+	m := protocol.Diagnostics{Protocol: protocol.Version, AgentID: a.config.Agent.ID, SessionID: a.session.id, Sequence: 1, Action: "start", StreamID: strings.Repeat("c", 32), Timestamp: time.Now().UTC().Format(time.RFC3339Nano)}
 	m.Signature, _ = protocol.SignDiagnostics(m, key)
 	bad := m
 	bad.Action = "stop"
@@ -152,7 +152,7 @@ func TestDiagnosticsStream(t *testing.T) {
 			if f.Type != "diagnostics" || protocol.Decode(f.Payload, &m) != nil {
 				t.Fatal("bad diagnostics frame")
 			}
-			sig, err := protocol.SignDiagnostics(m, a.sessionKeys[keyderivation.TransportDiagnostics])
+			sig, err := protocol.SignDiagnostics(m, a.session.keys[keyderivation.TransportDiagnostics])
 			if err != nil || !protocol.Verify(m.Signature, sig) || m.StreamID != id || m.Action != action || m.Sequence != uint64(i+1) {
 				t.Fatalf("bad signed frame: %+v", m)
 			}

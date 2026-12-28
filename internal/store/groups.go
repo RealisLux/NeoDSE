@@ -28,26 +28,17 @@ type Group struct {
 }
 
 func (s *Store) Groups(ctx context.Context, tenant string) ([]Group, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id,name,revision,(SELECT json_group_array(agent_id ORDER BY agent_id)
+	return queryList(ctx, s.db, func(row rowScanner) (Group, error) {
+		var g Group
+		var members []byte
+		if err := row.Scan(&g.ID, &g.Name, &g.Revision, &members); err != nil {
+			return g, err
+		}
+		err := json.Unmarshal(members, &g.Members)
+		return g, err
+	}, `SELECT id,name,revision,(SELECT json_group_array(agent_id ORDER BY agent_id)
  FROM group_members WHERE tenant_id=g.tenant_id AND group_id=g.id)
  FROM display_groups g WHERE tenant_id=? ORDER BY name`, tenant)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []Group{}
-	for rows.Next() {
-		var g Group
-		var raw string
-		if err = rows.Scan(&g.ID, &g.Name, &g.Revision, &raw); err != nil {
-			return nil, err
-		}
-		if err = json.Unmarshal([]byte(raw), &g.Members); err != nil {
-			return nil, err
-		}
-		out = append(out, g)
-	}
-	return out, rows.Err()
 }
 
 // Scope selects one group at a reviewed membership revision, or the entire tenant.
@@ -60,14 +51,21 @@ func (q Scope) targets(ctx context.Context, tx *sql.Tx, tenant string) ([]string
 	if q.GroupID == "" {
 		return collectStrings(tx.QueryContext(ctx, "SELECT agent_id FROM agent_credentials WHERE tenant_id=? ORDER BY agent_id", tenant))
 	}
-	var rev int64
-	if err := tx.QueryRowContext(ctx, "SELECT revision FROM display_groups WHERE tenant_id=? AND id=?", tenant, q.GroupID).Scan(&rev); err != nil {
-		return nil, mapSQLError(err)
-	}
-	if rev != q.Revision {
-		return nil, ErrConflict
+	if err := q.checkRevision(ctx, tx, tenant); err != nil {
+		return nil, err
 	}
 	return collectStrings(tx.QueryContext(ctx, "SELECT agent_id FROM group_members WHERE tenant_id=? AND group_id=? ORDER BY agent_id", tenant, q.GroupID))
+}
+
+func (q Scope) checkRevision(ctx context.Context, tx *sql.Tx, tenant string) error {
+	var rev int64
+	if err := tx.QueryRowContext(ctx, "SELECT revision FROM display_groups WHERE tenant_id=? AND id=?", tenant, q.GroupID).Scan(&rev); err != nil {
+		return mapSQLError(err)
+	}
+	if rev != q.Revision {
+		return ErrConflict
+	}
+	return nil
 }
 
 func (s *Store) DeleteGroup(ctx context.Context, tenant string, q Scope) error {
@@ -76,7 +74,7 @@ func (s *Store) DeleteGroup(ctx context.Context, tenant string, q Scope) error {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err = q.targets(ctx, tx, tenant); err != nil {
+	if err := q.checkRevision(ctx, tx, tenant); err != nil {
 		return err
 	}
 	if _, err = tx.ExecContext(ctx, "DELETE FROM display_groups WHERE tenant_id=? AND id=?", tenant, q.GroupID); err != nil {
@@ -238,75 +236,53 @@ func (s *Store) SetSchedule(ctx context.Context, tenant string, q Scope, agent s
 // PublishScope saves the default and the current recipients in the same transaction.
 // Synchronization requests never recreate revoked proxy grants.
 func (s *Store) PublishScope(ctx context.Context, tenant, event string, q Scope, change DesiredChange, now time.Time) ([]DesiredRecord, error) {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback()
-	ids, err := q.targets(ctx, tx, tenant)
-	if err != nil {
-		return nil, err
-	}
-	if change.Version != "" {
-		if err = checkVersion(ctx, tx, tenant, q, "", change.Version, false); err != nil {
-			return nil, err
-		}
-	}
-	if change.Content != nil {
-		raw, e := json.Marshal(change.Content)
-		if e != nil {
-			return nil, e
-		}
-		if change.Content.Validate() != nil {
-			return nil, ErrInvalidState
-		}
-		_, err = tx.ExecContext(ctx, "UPDATE display_groups SET content=?"+scopeWhere, string(raw), tenant, q.GroupID, q.GroupID)
-	} else if change.StartAt != nil {
-		var result sql.Result
-		result, err = tx.ExecContext(ctx, `UPDATE display_groups SET content=json_set(content,'$.start_at',?)`+scopeWhere+` AND json_extract(content,'$.mode')='playlist'`, *change.StartAt, tenant, q.GroupID, q.GroupID)
-		if err == nil && len(ids) == 0 {
-			n, e := result.RowsAffected()
-			if e != nil {
-				return nil, e
-			}
-			if n == 0 {
-				return nil, ErrConflict
-			}
-		}
-	} else {
-		return nil, ErrInvalidState
-	}
-	if err != nil {
-		return nil, err
-	}
-	var records []DesiredRecord
-	if len(ids) > 0 {
-		records, err = updateDesired(ctx, tx, tenant, event, "http-api", ids, change, now)
+	return inTx(ctx, s.db, func(tx *sql.Tx) ([]DesiredRecord, error) {
+		ids, err := q.targets(ctx, tx, tenant)
 		if err != nil {
 			return nil, err
 		}
-	}
-	return records, tx.Commit()
+		if change.Version != "" {
+			if err = checkVersion(ctx, tx, tenant, q, "", change.Version, false); err != nil {
+				return nil, err
+			}
+		}
+		if change.Content != nil {
+			raw, e := json.Marshal(change.Content)
+			if e != nil {
+				return nil, e
+			}
+			_, err = tx.ExecContext(ctx, "UPDATE display_groups SET content=?"+scopeWhere, string(raw), tenant, q.GroupID, q.GroupID)
+		} else if change.StartAt != nil {
+			var result sql.Result
+			result, err = tx.ExecContext(ctx, `UPDATE display_groups SET content=json_set(content,'$.start_at',?)`+
+				scopeWhere+` AND json_extract(content,'$.mode')='playlist'`, *change.StartAt, tenant, q.GroupID, q.GroupID)
+			if err == nil && len(ids) == 0 {
+				n, e := result.RowsAffected()
+				if e != nil {
+					return nil, e
+				}
+				if n == 0 {
+					return nil, ErrConflict
+				}
+			}
+		} else {
+			return nil, ErrInvalidState
+		}
+		if err != nil {
+			return nil, err
+		}
+		return updateDesired(ctx, tx, tenant, event, "http-api", ids, change, now)
+	})
 }
 
 func (s *Store) ScopeCommand(ctx context.Context, tenant, event string, q Scope, command instruction.Command, now time.Time, online func(string) bool) ([]PendingCommand, error) {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback()
-	ids, err := q.targets(ctx, tx, tenant)
-	if err != nil {
-		return nil, err
-	}
-	if len(ids) == 0 {
-		return nil, ErrInvalidState
-	}
-	records, err := queueCommands(ctx, tx, tenant, event, "http-api", ids, command, now, now.Add(5*time.Minute), online)
-	if err != nil {
-		return nil, err
-	}
-	return records, tx.Commit()
+	return inTx(ctx, s.db, func(tx *sql.Tx) ([]PendingCommand, error) {
+		ids, err := q.targets(ctx, tx, tenant)
+		if err != nil {
+			return nil, err
+		}
+		return queueCommands(ctx, tx, tenant, event, "http-api", ids, command, now, now.Add(5*time.Minute), online)
+	})
 }
 
 // ScopeState exposes only one editable template and whether recipients differ.
@@ -322,17 +298,9 @@ type ScopeState struct {
 }
 
 func (s *Store) ScopeState(ctx context.Context, tenant string, q Scope) (ScopeState, error) {
-	var out ScopeState
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return out, err
-	}
-	defer tx.Rollback()
-	out, err = readScope(ctx, tx, tenant, q)
-	if err != nil {
-		return out, err
-	}
-	return out, tx.Commit()
+	return inTx(ctx, s.db, func(tx *sql.Tx) (ScopeState, error) {
+		return readScope(ctx, tx, tenant, q)
+	})
 }
 
 // checkVersion runs inside the writer's transaction. API clients may explicitly
@@ -377,13 +345,6 @@ func readScope(ctx context.Context, tx *sql.Tx, tenant string, q Scope) (ScopeSt
 	var firstContent, firstSchedule string
 	compare := func(c *instruction.ContentState, j *Schedule, scheduleSet bool) error {
 		if c != nil {
-			// Stored pages omit overrides when every page inherits the interval.
-			if !slices.ContainsFunc(c.Durations, func(v int) bool { return v != 0 }) {
-				c.Durations = nil
-			}
-			if c.Validate() != nil {
-				return ErrInvalidState
-			}
 			raw, e := json.Marshal(c)
 			if e != nil {
 				return e
@@ -431,6 +392,11 @@ func readScope(ctx context.Context, tx *sql.Tx, tenant string, q Scope) (ScopeSt
 				return out, err
 			}
 		}
+		if content != nil {
+			if err := normalizeContent(content); err != nil {
+				return out, err
+			}
+		}
 		if j.Valid {
 			if err = json.Unmarshal([]byte(j.String), &job); err != nil {
 				return out, err
@@ -450,13 +416,8 @@ func readScope(ctx context.Context, tx *sql.Tx, tenant string, q Scope) (ScopeSt
 	// members differ. Never pick an arbitrary member to overwrite the rest.
 	defaultContent := q.GroupID != "" && firstContent != ""
 	defaultSchedule := q.GroupID != "" && firstSchedule != ""
-	members, err := tx.QueryContext(ctx, `
- SELECT c.agent_id,d.generation,d.revision,d.content_mode,d.interval_seconds,d.start_at,d.overlays,
-   (SELECT json_group_array(url ORDER BY position) FROM desired_playlist_items WHERE agent_id=c.agent_id),
-   (SELECT json_group_array(duration_seconds ORDER BY position) FROM desired_playlist_items WHERE agent_id=c.agent_id),
-   (SELECT json_group_array(url ORDER BY position) FROM desired_proxy_items WHERE agent_id=c.agent_id),
-   s.version,s.days,coalesce(s.power_on,''),coalesce(s.power_off,''),coalesce(s.enabled,0),coalesce(s.reminder_enabled,0)
- FROM agent_credentials c JOIN desired_states d USING(agent_id)
+	members, err := tx.QueryContext(ctx, desiredColumns+`,
+ s.version,s.days,coalesce(s.power_on,''),coalesce(s.power_off,''),coalesce(s.enabled,0),coalesce(s.reminder_enabled,0)`+desiredFrom+`
  LEFT JOIN schedules s USING(tenant_id,agent_id)
  LEFT JOIN group_members m USING(tenant_id,agent_id)
  WHERE c.tenant_id=? AND (?='' OR m.group_id=?) ORDER BY c.agent_id`, tenant, q.GroupID, q.GroupID)
@@ -465,20 +426,15 @@ func readScope(ctx context.Context, tx *sql.Tx, tenant string, q Scope) (ScopeSt
 	}
 	defer members.Close()
 	for members.Next() {
-		var c instruction.ContentState
 		var j Schedule
-		var id, gen, overlays, urls, durations, origins string
-		var rev int64
 		var version, days sql.NullString
-		if err = members.Scan(&id, &gen, &rev, &c.Mode, &c.Interval, &c.StartAt, &overlays, &urls, &durations, &origins, &version, &days, &j.PowerOn, &j.PowerOff, &j.Enabled, &j.ReminderEnabled); err != nil {
+		r, err := scanDesired(members, tenant, &version, &days, &j.PowerOn, &j.PowerOff, &j.Enabled, &j.ReminderEnabled)
+		if err != nil {
 			return out, err
 		}
 		out.Displays++
-		_ = ce.Encode([]any{id, gen, rev})
-		_ = se.Encode([]any{id, gen, version})
-		if json.Unmarshal([]byte(overlays), &c.Overlays) != nil || json.Unmarshal([]byte(urls), &c.URLs) != nil || json.Unmarshal([]byte(durations), &c.Durations) != nil || json.Unmarshal([]byte(origins), &c.ProxyAllow) != nil {
-			return out, ErrInvalidState
-		}
+		_ = ce.Encode([]any{r.AgentID, r.Generation, r.Revision})
+		_ = se.Encode([]any{r.AgentID, r.Generation, version})
 		var job *Schedule
 		if days.Valid {
 			if err = json.Unmarshal([]byte(days.String), &j.Days); err != nil {
@@ -486,7 +442,7 @@ func readScope(ctx context.Context, tx *sql.Tx, tenant string, q Scope) (ScopeSt
 			}
 			job = &j
 		}
-		if err = compare(&c, job, true); err != nil {
+		if err = compare(&r.State.Content, job, true); err != nil {
 			return out, err
 		}
 	}

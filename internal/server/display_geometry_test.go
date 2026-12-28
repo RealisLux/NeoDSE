@@ -55,8 +55,8 @@ func TestAuthenticatedDisplayFrameGeometry(t *testing.T) {
 		t.Run(scenario.name, func(t *testing.T) {
 			server := testServerWithAgents(t, Config{}, "display")
 			session := server.sessions["display"]
-			relay := newDisplayRelay("display", strings.Repeat("a", 32), session)
-			server.displayRelays[relay.agentID] = relay
+			relay := testDisplayRelay(t, "display", strings.Repeat("a", 32), session)
+			session.display.Store(relay)
 			message := protocol.Display{Protocol: protocol.Version, AgentID: "display", SessionID: session.id,
 				Sequence: 1, StreamID: relay.streamID, Action: "data", Data: scenario.data(t),
 				Timestamp: time.Now().UTC().Format(time.RFC3339Nano)}

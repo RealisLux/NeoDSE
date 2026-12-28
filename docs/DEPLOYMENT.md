@@ -9,7 +9,7 @@ No API token, LDAP server or HDMI-CEC hardware is needed.
 
 **Use the same build on both hosts.** For an existing controller, follow
 [Upgrade NeoDSE](OPERATIONS.md#upgrade-neodse) or [restore a backup](OPERATIONS.md#restore-after-failure).
-Pre-refactor databases (`NDSG`) cannot be upgraded. Keep their data and
+Unmarked 1.0.x databases and pre-refactor `NDSG` databases cannot be upgraded. Keep their data and
 credentials separate and follow the fresh installation steps below.
 
 | Step | Where | What you should see |
@@ -60,7 +60,7 @@ the manifest. Stop if any check fails.
 ```bash
 (
   set -eu
-  version=1.0.0
+  version=1.1.0
   directory="neodse-$version"
   mkdir "$directory"
   cd "$directory"
@@ -94,7 +94,7 @@ package. Substitute the exact filename you verified.
 
 ```bash
 sudo apt update
-sudo apt install ./NeoDSE-server_1.0.0_debian13_amd64.deb
+sudo apt install ./NeoDSE-server_1.1.0_debian13_amd64.deb
 ```
 
 <details>
@@ -103,7 +103,7 @@ sudo apt install ./NeoDSE-server_1.0.0_debian13_amd64.deb
 Use the matching RPM and check the installed SELinux policy.
 
 ```bash
-sudo dnf install ./NeoDSE-server_1.0.0_el9_amd64.rpm
+sudo dnf install ./NeoDSE-server_1.1.0_el9_amd64.rpm
 rpm -q neodse-server
 sudo semodule -l | grep '^neodse'
 getenforce
@@ -115,7 +115,7 @@ getenforce
 
 ```bash
 sudo apt update
-sudo apt install ./NeoDSE-client_1.0.0_debian13_amd64.deb
+sudo apt install ./NeoDSE-client_1.1.0_debian13_amd64.deb
 ```
 
 The waiting screen should say **Enrollment required**. On a headless host,

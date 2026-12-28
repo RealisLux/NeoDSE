@@ -10,7 +10,6 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
-	"flag"
 	"fmt"
 	"log"
 	"net"
@@ -18,18 +17,13 @@ import (
 	"time"
 
 	"github.com/RealisLux/NeoDSE/internal/auth"
+	"github.com/RealisLux/NeoDSE/internal/cli"
 	"github.com/RealisLux/NeoDSE/internal/config"
 	"github.com/RealisLux/NeoDSE/internal/dashboard"
 	"github.com/RealisLux/NeoDSE/internal/netlimit"
 	"github.com/RealisLux/NeoDSE/internal/swagger"
 	"github.com/RealisLux/NeoDSE/internal/wire"
 )
-
-type serverRunOptions struct {
-	configPath string
-	verbose    bool
-	debug      bool
-}
 
 const (
 	// Management clients must not occupy the local proxy's authorization budget.
@@ -39,19 +33,20 @@ const (
 )
 
 // Run loads the controller configuration and serves requests until ctx is cancelled.
-func Run(ctx context.Context, args []string, buildVersion string) error {
-	if len(args) > 0 && isProvisionCommand(args[0]) {
+func Run(ctx context.Context, args []string, _ string) error {
+	if len(args) > 0 && maintenanceCommands.Contains(args[0]) {
 		return runProvisionCommand(ctx, args)
 	}
 	options, err := parseServerRunOptions(args)
 	if err != nil {
 		return err
 	}
-	loaded, err := config.LoadServer(options.configPath)
+	loaded, err := config.LoadServer(options.ConfigPath)
 	if err != nil {
 		return fmt.Errorf("load server configuration: %w", err)
 	}
-	controller := newConfiguredServer(loaded, buildVersion, options)
+	loaded.Server.LogLevel = options.LogLevel(loaded.Server.LogLevel)
+	controller := newServer(loaded)
 	if err := controller.openStartupDatabase(ctx, unlockSocketPath, 0); err != nil {
 		if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
 			return nil
@@ -66,54 +61,14 @@ func Run(ctx context.Context, args []string, buildVersion string) error {
 	runContext, cancel := context.WithCancel(ctx)
 	controller.link = newDirectLink()
 	controller.startBackgroundServices(runContext)
-	err = controller.serveHTTPS(runContext, options.configPath)
+	err = controller.serveHTTPS(runContext, options.ConfigPath)
 	cancel()
 	controller.workers.Wait()
 	return err
 }
 
-// parseServerRunOptions parses controller flags without opening external resources.
-func parseServerRunOptions(args []string) (serverRunOptions, error) {
-	options := serverRunOptions{configPath: config.DefaultServerPath}
-	flags := flag.NewFlagSet("neodse-server", flag.ContinueOnError)
-	flags.StringVar(&options.configPath, "config", config.DefaultServerPath, "path to the server YAML configuration")
-	flags.BoolVar(&options.verbose, "verbose", false, "log one summary for each server operation")
-	flags.BoolVar(&options.debug, "debug", false, "log server operation summaries (same as --verbose)")
-	flags.Usage = func() { writeServerUsage(flags) }
-	if err := flags.Parse(args); err != nil {
-		return options, err
-	}
-	// The argument is not echoed: it may be a secret pasted in the wrong place.
-	if flags.NArg() != 0 {
-		return options, errors.New("neodse-server does not accept positional arguments; run neodse-server --help for the commands")
-	}
-	return options, nil
-}
-
-// writeServerUsage describes the service flags and the root maintenance commands.
-func writeServerUsage(flags *flag.FlagSet) {
-	output := flags.Output()
-	fmt.Fprintln(output, "Usage: neodse-server [--config PATH] [--verbose | --debug]")
-	fmt.Fprintln(output, "       neodse-server COMMAND [OPTIONS]")
-	fmt.Fprintln(output, "\nService options:")
-	flags.PrintDefaults()
-	fmt.Fprintln(output, "\nCommands, run as root:")
-	for _, command := range maintenanceCommands {
-		fmt.Fprintf(output, "  %-18s %s\n", command.name, command.summary)
-	}
-	fmt.Fprintln(output, "\nRun neodse-server COMMAND --help for the options of a command.")
-}
-
-// newConfiguredServer applies run options to a controller whose database is still locked.
-func newConfiguredServer(loaded Config, buildVersion string, options serverRunOptions) *Server {
-	version := buildVersion
-	if version == "" {
-		version = "dev"
-	}
-	controller := newServer(loaded, version)
-	controller.verbose = controller.verbose || options.verbose
-	controller.debug = controller.debug || options.debug
-	return controller
+func parseServerRunOptions(args []string) (cli.Options, error) {
+	return cli.Parse("neodse-server", config.DefaultServerPath, args, maintenanceCommands)
 }
 
 // startBackgroundServices starts schedule and retention loops owned by ctx.

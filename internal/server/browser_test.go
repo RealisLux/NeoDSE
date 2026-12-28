@@ -78,6 +78,15 @@ func (b *testBrowser) change(name, code, password string) string {
 	return `{"challenge":"` + step.Challenge + `","new_password":"` + password + `"}`
 }
 
+func TestLoginBodyLimit(t *testing.T) {
+	b := testBrowser{t: t, mux: testServerWithAgents(t, Config{}).controllerHandler()}
+	body := "{}" + strings.Repeat(" ", (16<<10)-2)
+	b.call("POST", authPath, body, 401)
+	if reply := b.call("POST", authPath, body+" ", 413); !strings.Contains(reply, "16 KiB") {
+		t.Fatal(reply)
+	}
+}
+
 func TestLocalBrowserSession(t *testing.T) {
 	s := testServerWithAgents(t, Config{}, "screen")
 	admin, request := tenantAPI(t, s)

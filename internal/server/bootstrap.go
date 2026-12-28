@@ -353,7 +353,7 @@ func initializeBootstrapAuthority(ctx context.Context, options bootstrapOptions,
 	if err != nil {
 		return fmt.Errorf("create controller database: %w", err)
 	}
-	controller := newServer(serverConfig, "bootstrap")
+	controller := newServer(serverConfig)
 	controller.store = database
 	_, code, err := controller.createServiceAccount(ctx, serviceAccountInput{Local: true, Name: options.adminName, GlobalRoles: globalRoles(true)}, true)
 	closeProvisioningDatabase(controller)

@@ -34,21 +34,54 @@ type DesiredChange struct {
 	StartAt *int64
 }
 
-// DesiredState loads metadata, playlist, and policy from one committed snapshot.
+// The same ordered projection serves a single display and a whole scope.
+// A single SELECT also keeps standalone reads within one SQLite snapshot.
+const desiredColumns = `SELECT c.agent_id,d.generation,d.revision,d.updated_at,d.content_mode,d.interval_seconds,d.start_at,d.overlays,
+ (SELECT json_group_array(url ORDER BY position) FROM desired_playlist_items WHERE agent_id=c.agent_id),
+ (SELECT json_group_array(duration_seconds ORDER BY position) FROM desired_playlist_items WHERE agent_id=c.agent_id),
+ (SELECT json_group_array(url ORDER BY position) FROM desired_proxy_items WHERE agent_id=c.agent_id)`
+
+const desiredFrom = ` FROM agent_credentials c JOIN desired_states d USING(agent_id)`
+const desiredByID = desiredColumns + desiredFrom + ` WHERE c.tenant_id=? AND c.agent_id=?`
+
 func (store *Store) DesiredState(ctx context.Context, tenant, agentID string) (DesiredRecord, error) {
-	tx, err := store.db.BeginTx(ctx, nil)
-	if err != nil {
+	return scanDesired(store.db.QueryRowContext(ctx, desiredByID, tenant, agentID), tenant)
+}
+
+func scanDesired(row rowScanner, tenant string, extra ...any) (DesiredRecord, error) {
+	record := DesiredRecord{TenantID: tenant}
+	c := &record.State.Content
+	var updated string
+	var overlays, urls, durations, origins []byte
+	fields := []any{&record.AgentID, &record.Generation, &record.Revision, &updated,
+		&c.Mode, &c.Interval, &c.StartAt, &overlays, &urls, &durations, &origins}
+	if err := row.Scan(append(fields, extra...)...); err != nil {
 		return DesiredRecord{}, mapSQLError(err)
 	}
-	defer tx.Rollback()
-	record, err := loadDesired(ctx, tx, tenant, agentID)
-	if err != nil {
+	if json.Unmarshal(overlays, &c.Overlays) != nil || json.Unmarshal(urls, &c.URLs) != nil ||
+		json.Unmarshal(durations, &c.Durations) != nil || json.Unmarshal(origins, &c.ProxyAllow) != nil {
+		return DesiredRecord{}, ErrInvalidState
+	}
+	if err := normalizeContent(c); err != nil {
 		return DesiredRecord{}, err
 	}
-	if err := tx.Commit(); err != nil {
-		return DesiredRecord{}, mapSQLError(err)
+	stamp, err := time.Parse(time.RFC3339Nano, updated)
+	if err != nil {
+		return DesiredRecord{}, fmt.Errorf("decode desired-state timestamp: %w", err)
 	}
+	record.UpdatedAt = stamp
 	return record, nil
+}
+
+// All-zero page durations mean every page inherits the playlist interval.
+func normalizeContent(c *instruction.ContentState) error {
+	if !slices.ContainsFunc(c.Durations, func(v int) bool { return v != 0 }) {
+		c.Durations = nil
+	}
+	if err := c.Validate(); err != nil {
+		return errorsInvalid(err.Error())
+	}
+	return nil
 }
 
 // UpdateDesiredStates records an event and applies one typed state change to every target atomically.
@@ -56,38 +89,43 @@ func (store *Store) UpdateDesiredStates(ctx context.Context, tenant, eventID, so
 	if len(targets) == 0 {
 		return nil, errorsInvalid("desired-state update has no targets")
 	}
-	tx, err := store.db.BeginTx(ctx, nil)
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback()
-	if change.Version != "" {
-		if len(targets) != 1 {
-			return nil, ErrInvalidState
+	return inTx(ctx, store.db, func(tx *sql.Tx) ([]DesiredRecord, error) {
+		if change.Version != "" {
+			if len(targets) != 1 {
+				return nil, ErrInvalidState
+			}
+			if err := checkVersion(ctx, tx, tenant, Scope{}, targets[0], change.Version, false); err != nil {
+				return nil, err
+			}
 		}
-		if err := checkVersion(ctx, tx, tenant, Scope{}, targets[0], change.Version, false); err != nil {
-			return nil, err
-		}
-	}
-	records, err := updateDesired(ctx, tx, tenant, eventID, source, targets, change, now)
-	if err != nil {
-		return nil, err
-	}
-	if err := tx.Commit(); err != nil {
-		return nil, err
-	}
-	return records, nil
+		return updateDesired(ctx, tx, tenant, eventID, source, targets, change, now)
+	})
 }
 
 func updateDesired(ctx context.Context, tx *sql.Tx, tenant, eventID, source string, targets []string, change DesiredChange, now time.Time) ([]DesiredRecord, error) {
+	// A publication has one set of grants, even when it targets the whole fleet.
+	var grants []string
+	if change.Content != nil {
+		var err error
+		grants, err = change.Content.ProxyTargets()
+		if err != nil {
+			return nil, errorsInvalid(err.Error())
+		}
+	}
+	if change.StartAt != nil && (*change.StartAt < 0 || *change.StartAt > instruction.MaxPlaylistStartAt) {
+		return nil, ErrInvalidState
+	}
+	if len(targets) == 0 {
+		return nil, nil // Only the group defaults changed.
+	}
 	if err := insertEvent(ctx, tx, tenant, eventID, source, storeTimestamp(now)); err != nil {
 		return nil, err
 	}
 	records := make([]DesiredRecord, 0, len(targets))
 	for _, agentID := range targets {
-		record, loadErr := loadDesired(ctx, tx, tenant, agentID)
-		if loadErr != nil {
-			return nil, loadErr
+		record, err := scanDesired(tx.QueryRowContext(ctx, desiredByID, tenant, agentID), tenant)
+		if err != nil {
+			return nil, err
 		}
 		if change.Content != nil {
 			record.PlaybackOnly = onlyOverlayChanged(record.State.Content, *change.Content)
@@ -101,18 +139,12 @@ func updateDesired(ctx context.Context, tx *sql.Tx, tenant, eventID, source stri
 			}
 			record.State.Content.StartAt = *change.StartAt
 		}
-		if err := record.State.Validate(); err != nil {
-			return nil, errorsInvalid(err.Error())
-		}
 		record.Revision++
 		record.UpdatedAt = now.UTC()
-		// The target records the revision it delivers so a later acceptance of
-		// this or a newer revision can resolve it after reconnection.
-		if _, err := tx.ExecContext(ctx, `INSERT INTO event_targets(tenant_id,event_id,agent_id,operation,desired_generation,desired_revision) VALUES(?,?,?,'desired_state',?,?)`,
-			tenant, eventID, agentID, record.Generation, record.Revision); err != nil {
+		if err := insertDesiredTarget(ctx, tx, eventID, record); err != nil {
 			return nil, err
 		}
-		if err := replaceDesired(ctx, tx, record, change.Content != nil); err != nil {
+		if err := replaceDesired(ctx, tx, record, change.Content != nil, grants); err != nil {
 			return nil, err
 		}
 		records = append(records, record)
@@ -132,59 +164,14 @@ func onlyOverlayChanged(old, next instruction.ContentState) bool {
 		slices.Equal(old.Durations, next.Durations) && slices.Equal(old.ProxyAllow, next.ProxyAllow)
 }
 
-// loadDesired reads the complete state from the caller's transaction.
-func loadDesired(ctx context.Context, tx *sql.Tx, tenant, agentID string) (DesiredRecord, error) {
-	record := DesiredRecord{TenantID: tenant}
-	var updated, overlays string
-	err := tx.QueryRowContext(ctx, `SELECT agent_id,generation,revision,content_mode,interval_seconds,start_at,overlays,updated_at FROM desired_states WHERE agent_id=? AND EXISTS(SELECT 1 FROM agent_credentials c WHERE c.agent_id=desired_states.agent_id AND c.tenant_id=?)`, agentID, tenant).Scan(
-		&record.AgentID, &record.Generation, &record.Revision, &record.State.Content.Mode,
-		&record.State.Content.Interval, &record.State.Content.StartAt, &overlays, &updated,
-	)
-	if err != nil {
-		return record, mapSQLError(err)
-	}
-	if err := json.Unmarshal([]byte(overlays), &record.State.Content.Overlays); err != nil {
-		return record, fmt.Errorf("decode playlist overlays: %w", err)
-	}
-	record.UpdatedAt, err = time.Parse(time.RFC3339Nano, updated)
-	if err != nil {
-		return record, fmt.Errorf("decode desired-state timestamp: %w", err)
-	}
-	rows, err := tx.QueryContext(ctx, `SELECT url,duration_seconds FROM desired_playlist_items WHERE agent_id=? ORDER BY position`, agentID)
-	if err != nil {
-		return record, err
-	}
-	defer rows.Close()
-	var durations []int
-	custom := false
-	for rows.Next() {
-		var url string
-		var duration int
-		if err := rows.Scan(&url, &duration); err != nil {
-			return record, err
-		}
-		record.State.Content.URLs = append(record.State.Content.URLs, url)
-		durations = append(durations, duration)
-		custom = custom || duration != 0
-	}
-	if err := rows.Err(); err != nil {
-		return record, err
-	}
-	if custom {
-		record.State.Content.Durations = durations
-	}
-	record.State.Content.ProxyAllow, err = collectStrings(tx.QueryContext(ctx, `SELECT url FROM desired_proxy_items WHERE agent_id=? ORDER BY position`, agentID))
-	if err != nil {
-		return record, err
-	}
-	if err := record.State.Validate(); err != nil {
-		return record, fmt.Errorf("stored desired state is invalid: %w", err)
-	}
-	return record, nil
+// Bind the target to its revision so a later reconciliation can resolve it.
+func insertDesiredTarget(ctx context.Context, tx *sql.Tx, eventID string, r DesiredRecord) error {
+	_, err := tx.ExecContext(ctx, `INSERT INTO event_targets(tenant_id,event_id,agent_id,operation,desired_generation,desired_revision) VALUES(?,?,?,'desired_state',?,?)`,
+		r.TenantID, eventID, r.AgentID, r.Generation, r.Revision)
+	return err
 }
 
-// replaceDesired updates metadata and replaces content grants only for an explicit publication.
-func replaceDesired(ctx context.Context, tx *sql.Tx, record DesiredRecord, replaceContent bool) error {
+func replaceDesired(ctx context.Context, tx *sql.Tx, record DesiredRecord, replaceContent bool, grants []string) error {
 	overlays, err := json.Marshal(record.State.Content.Overlays)
 	if err != nil {
 		return err
@@ -200,14 +187,14 @@ func replaceDesired(ctx context.Context, tx *sql.Tx, record DesiredRecord, repla
 	if !replaceContent {
 		return nil
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM desired_playlist_items WHERE agent_id=?`, record.AgentID); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM desired_proxy_items WHERE agent_id=?`, record.AgentID); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM proxy_policies WHERE agent_id=?`, record.AgentID); err != nil {
-		return err
+	for _, query := range []string{
+		"DELETE FROM desired_playlist_items WHERE agent_id=?",
+		"DELETE FROM desired_proxy_items WHERE agent_id=?",
+		"DELETE FROM proxy_policies WHERE agent_id=?",
+	} {
+		if _, err := tx.ExecContext(ctx, query, record.AgentID); err != nil {
+			return err
+		}
 	}
 	for position, value := range record.State.Content.URLs {
 		duration := 0
@@ -223,11 +210,7 @@ func replaceDesired(ctx context.Context, tx *sql.Tx, record DesiredRecord, repla
 			return err
 		}
 	}
-	targets, err := record.State.Content.ProxyTargets()
-	if err != nil {
-		return err
-	}
-	for _, target := range targets {
+	for _, target := range grants {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO proxy_policies(agent_id,target) VALUES(?,?)`, record.AgentID, target); err != nil {
 			return err
 		}

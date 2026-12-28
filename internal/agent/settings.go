@@ -15,7 +15,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/RealisLux/NeoDSE/internal/config"
 	"github.com/RealisLux/NeoDSE/internal/keyderivation"
 	"github.com/RealisLux/NeoDSE/internal/protocol"
 	"github.com/RealisLux/NeoDSE/internal/replay"
@@ -23,22 +22,16 @@ import (
 	"github.com/RealisLux/NeoDSE/internal/wire"
 )
 
-type liveSettings struct {
-	cfg      Config
-	snapshot settings.Snapshot
-}
-
 type soundCache struct {
 	clips map[string][]byte
 }
 
-// The bootstrap config is never mutated after pairing. Each published
-// operational config is immutable across transport and heartbeat workers.
-func (a *Agent) operational() Config {
-	if active := a.live.Load(); active != nil {
-		return active.cfg
+// Use safe defaults until a verified snapshot is restored or received.
+func (a *Agent) operational() *settings.Snapshot {
+	if current := a.live.Load(); current != nil {
+		return current
 	}
-	return a.config
+	return &settings.Snapshot{Name: a.config.Agent.FriendlyName, Values: settings.Defaults()}
 }
 
 func (a *Agent) handleSettings(m protocol.Settings) error {
@@ -47,7 +40,7 @@ func (a *Agent) handleSettings(m protocol.Settings) error {
 		a.sessionMu.Unlock()
 		return errors.New("invalid settings sequence")
 	}
-	expected, err := protocol.SignSettings(m, a.sessionKeys[keyderivation.TransportCommand])
+	expected, err := protocol.SignSettings(m, a.session.keys[keyderivation.TransportCommand])
 	ts, timeErr := time.Parse(time.RFC3339Nano, m.Timestamp)
 	if err != nil || !protocol.Verify(m.Signature, expected) || timeErr != nil || !replay.Fresh(ts, time.Now(), wire.MaxClockSkew) {
 		a.sessionMu.Unlock()
@@ -57,7 +50,7 @@ func (a *Agent) handleSettings(m protocol.Settings) error {
 		a.sessionMu.Unlock()
 		return errors.New("invalid settings snapshot")
 	}
-	a.lastInboundSequence = m.Sequence
+	a.session.received = m.Sequence
 	a.sessionMu.Unlock()
 	a.applySettings(m.Snapshot)
 	a.updateControlConnectionStatus()
@@ -66,7 +59,7 @@ func (a *Agent) handleSettings(m protocol.Settings) error {
 
 // applySettings publishes a previously authenticated and validated snapshot.
 func (a *Agent) applySettings(s settings.Snapshot) {
-	if old := a.live.Load(); old != nil && old.snapshot.Values.DiagnosticsMinutes != s.Values.DiagnosticsMinutes {
+	if old := a.live.Load(); old != nil && old.Values.DiagnosticsMinutes != s.Values.DiagnosticsMinutes {
 		a.stopDiagnostics("")
 	}
 	a.publishSettings(s, true)
@@ -76,18 +69,13 @@ func (a *Agent) applySettings(s settings.Snapshot) {
 // Only the authenticated welcome and settings handlers may update the cache.
 func (a *Agent) publishSettings(s settings.Snapshot, persist bool) {
 	v := s.Values
-	next := a.config
-	next.Agent.FriendlyName = s.Name
-	next.Agent.LogLevel = v.LogLevel
-	next.CEC = config.CECSettings{Enabled: v.CEC, Device: "/dev/" + v.Adapter}
-	next.Serial = config.SerialSettings{Enabled: v.Serial, Port: "/dev/" + v.Port, Baudrate: v.Baud, ResponseTimeoutMS: v.Timeout}
 	a.settingsMu.Lock()
 	old := a.live.Load()
-	if old == nil || old.snapshot.Values.Appearance != v.Appearance || old.snapshot.Values.WestonScale != v.WestonScale {
+	if old == nil || old.Values.Appearance != v.Appearance || old.Values.WestonScale != v.WestonScale {
 		a.settingsSocket = nil
 	}
 	a.cecMu.Lock()
-	if a.operational().CEC != next.CEC {
+	if old == nil || old.Values.CEC != v.CEC || old.Values.Adapter != v.Adapter {
 		if a.cecDevice != nil {
 			_ = a.cecDevice.Close()
 			a.cecDevice = nil
@@ -97,7 +85,7 @@ func (a *Agent) publishSettings(s settings.Snapshot, persist bool) {
 		a.cecPower, a.cecOutput, a.cecCheckedAt = "", "", time.Time{}
 		a.stateMu.Unlock()
 	}
-	a.live.Store(&liveSettings{cfg: next, snapshot: s})
+	a.live.Store(&s)
 	a.cecMu.Unlock()
 	if persist && a.cache != nil {
 		err := a.cache.save(a.config.Agent.ID, s)
@@ -133,12 +121,12 @@ func (a *Agent) refreshSettingsContext(ctx context.Context) {
 	if sameRendererSocket(a.settingsSocket, socket) {
 		return
 	}
-	_, factor := current.snapshot.Values.OutputScale()
+	_, factor := current.Values.OutputScale()
 	err = a.sendUICommandContext(ctx, struct {
 		Command string  `json:"cmd"`
 		Scale   float64 `json:"output_factor"`
 		settings.Appearance
-	}{"settings", factor, current.snapshot.Values.Appearance})
+	}{"settings", factor, current.Values.Appearance})
 	if err == nil {
 		a.settingsSocket = socket
 	} else {
@@ -146,14 +134,14 @@ func (a *Agent) refreshSettingsContext(ctx context.Context) {
 	}
 }
 
-func (a *Agent) settingsReport() *settings.Report {
+func (a *Agent) settingsReport() (*settings.Snapshot, *settings.Report) {
 	a.settingsMu.Lock()
 	defer a.settingsMu.Unlock()
 	active := a.live.Load()
 	if active == nil {
-		return nil
+		return a.operational(), nil
 	}
-	report := &settings.Report{Revision: active.snapshot.Revision}
+	report := &settings.Report{Revision: active.Revision}
 	devices, _ := os.ReadDir("/dev")
 	for _, d := range devices {
 		if len(report.Devices) < 64 && d.Type()&os.ModeCharDevice != 0 && settings.ValidDevice(d.Name()) {
@@ -164,13 +152,13 @@ func (a *Agent) settingsReport() *settings.Report {
 	if a.cacheFailed.Load() {
 		issues = append(issues, "Local configuration cache unavailable")
 	}
-	if issue := a.outputIssue(active.snapshot.Values); issue != "" {
+	if issue := a.outputIssue(active.Values); issue != "" {
 		issues = append(issues, issue)
 	}
 	if a.settingsSocket == nil {
 		issues = append(issues, "Waiting for GTK")
 	}
-	v := active.snapshot.Values
+	v := active.Values
 	if v.CEC && !slices.Contains(report.Devices, v.Adapter) {
 		issues = append(issues, "CEC adapter missing")
 	}
@@ -178,7 +166,7 @@ func (a *Agent) settingsReport() *settings.Report {
 		issues = append(issues, "Serial device missing")
 	}
 	cache := a.sounds.Load()
-	for key := range active.snapshot.Sizes {
+	for key := range active.Sizes {
 		if cache == nil || cache.clips[key] == nil {
 			issues = append(issues, "Using packaged audio until download succeeds")
 			break
@@ -188,7 +176,7 @@ func (a *Agent) settingsReport() *settings.Report {
 	if len(issues) == 0 {
 		report.Applied = report.Revision
 	}
-	return report
+	return active, report
 }
 
 // Downloads never block ordered transport frames or playback. Retain only
@@ -206,7 +194,7 @@ func (a *Agent) soundWorker(ctx context.Context) {
 		}
 		next := &soundCache{clips: make(map[string][]byte)}
 		previous := a.sounds.Load()
-		for id, n := range current.snapshot.Sizes {
+		for id, n := range current.Sizes {
 			if previous != nil && previous.clips[id] != nil {
 				next.clips[id] = previous.clips[id]
 				continue
@@ -219,7 +207,7 @@ func (a *Agent) soundWorker(ctx context.Context) {
 			if current != a.live.Load() {
 				break
 			}
-			if data := a.fetchSound(ctx, id, n); data != nil {
+			if data := a.fetchSound(id, n); data != nil {
 				next.clips[id] = data
 				// Serialize disk publication with manifest changes and pruning.
 				a.settingsMu.Lock()
@@ -238,10 +226,8 @@ func (a *Agent) soundWorker(ctx context.Context) {
 	}
 }
 
-func (a *Agent) fetchSound(ctx context.Context, id string, n int) []byte {
-	a.sessionMu.Lock()
-	session := a.sessionID
-	a.sessionMu.Unlock()
+func (a *Agent) fetchSound(id string, n int) []byte {
+	ctx, session := a.sessionContext()
 	if session == "" || !settings.Custom(id) || n <= 0 || n > settings.MaxWAV {
 		return nil
 	}

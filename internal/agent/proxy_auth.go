@@ -20,18 +20,18 @@ import (
 func (a *Agent) localEgressSession(agentID, token string) context.Context {
 	a.sessionMu.Lock()
 	defer a.sessionMu.Unlock()
-	key := a.sessionKeys[keyderivation.ProxyClient]
-	if a.sessionID == "" || agentID != a.config.Agent.ID || len(key) != keyderivation.KeyBytes ||
+	key := a.session.keys[keyderivation.ProxyClient]
+	if !a.config.LocalEgress.Enabled || a.session.id == "" || agentID != a.config.Agent.ID || len(key) != keyderivation.KeyBytes ||
 		!hmac.Equal([]byte(token), []byte(hex.EncodeToString(key))) {
 		return nil
 	}
-	return a.egressSession
+	return a.session.ctx
 }
 
 // sendProxyAuthToUI replaces volatile WebKit proxy authentication data.
 func (a *Agent) sendProxyAuthToUI() error {
 	a.sessionMu.Lock()
-	key := a.sessionKeys[keyderivation.ProxyClient]
+	key := a.session.keys[keyderivation.ProxyClient]
 	token := hex.EncodeToString(key)
 	a.sessionMu.Unlock()
 	if len(key) != keyderivation.KeyBytes {

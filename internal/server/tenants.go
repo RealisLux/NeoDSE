@@ -6,6 +6,7 @@
 package server
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strings"
@@ -27,24 +28,24 @@ func writeTenantError(w http.ResponseWriter, err error) {
 	}
 }
 
-func (s *Server) visibleTenants(r *http.Request, p Principal, id string) ([]store.Tenant, error) {
-	if p.grants != nil {
-		rows, err := s.store.DirectoryTenants(r.Context(), p.ControllerAdmin, p.grants, id)
+func (s *Server) visibleTenants(ctx context.Context, p Principal, id string) ([]store.Tenant, error) {
+	if p.Grants != nil {
+		rows, err := s.store.DirectoryTenants(ctx, p.ControllerAdmin, p.Grants, id)
 		if err == nil && id != "" && len(rows) == 0 {
 			return nil, store.ErrNotFound
 		}
 		return rows, err
 	}
 	if id == "" {
-		return s.store.Tenants(r.Context(), p.ServiceAccountID)
+		return s.store.Tenants(ctx, p.AccountID)
 	}
-	t, err := s.store.Tenant(r.Context(), p.ServiceAccountID, id)
+	t, err := s.store.Tenant(ctx, p.AccountID, id)
 	return []store.Tenant{t}, err
 }
 
 func (s *Server) sessionRoute(w http.ResponseWriter, r *http.Request) {
 	p, _ := principalFor(r)
-	tenants, err := s.visibleTenants(r, p, "")
+	tenants, err := s.visibleTenants(r.Context(), p, "")
 	if err != nil {
 		writeTenantError(w, err)
 		return
@@ -64,7 +65,7 @@ func (s *Server) sessionRoute(w http.ResponseWriter, r *http.Request) {
 		}
 		visible = append(visible, entry)
 	}
-	result := map[string]any{"service_account_id": p.ServiceAccountID, "global_roles": globalRoles(p.ControllerAdmin), "tenants": visible}
+	result := map[string]any{"service_account_id": p.AccountID, "global_roles": globalRoles(p.ControllerAdmin), "tenants": visible}
 	if p.profile != nil {
 		result["profile"] = p.profile
 	}
@@ -73,7 +74,7 @@ func (s *Server) sessionRoute(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) listTenants(w http.ResponseWriter, r *http.Request) {
 	p, _ := principalFor(r)
-	tenants, err := s.visibleTenants(r, p, "")
+	tenants, err := s.visibleTenants(r.Context(), p, "")
 	if err != nil {
 		writeTenantError(w, err)
 		return
@@ -87,7 +88,7 @@ func (s *Server) getTenant(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) tenantResponse(w http.ResponseWriter, r *http.Request, id string, status int) {
 	p, _ := principalFor(r)
-	tenants, err := s.visibleTenants(r, p, id)
+	tenants, err := s.visibleTenants(r.Context(), p, id)
 	if err != nil {
 		writeTenantError(w, err)
 		return
@@ -175,7 +176,7 @@ func (s *Server) writeMember(w http.ResponseWriter, r *http.Request) {
 	}
 	p, _ := principalFor(r)
 	target := r.PathValue("accountId")
-	self := p.ServiceAccountID == target
+	self := p.AccountID == target
 	if self && !p.ControllerAdmin {
 		writeAPIError(w, http.StatusForbidden, "only controller admins can change their own tenant roles")
 		return

@@ -8,7 +8,7 @@ package agent
 import (
 	"bufio"
 	"context"
-	"crypto/sha256"
+	"crypto/subtle"
 	"errors"
 	"io"
 	"net"
@@ -29,12 +29,6 @@ const (
 	vncTokenMaxBytes  = wire.MaxVNCTokenBytes
 	vncAuthRetryDelay = time.Second
 )
-
-type vncCredential struct {
-	streamID  string
-	token     string
-	expiresAt time.Time
-}
 
 // startVNCAuthSupervisor keeps the local PAM authority available across
 // transient runtime-directory and startup-order failures.
@@ -93,12 +87,15 @@ func (a *Agent) startVNCAuth(ctx context.Context) error {
 		_ = os.Remove(vncAuthSocketPath)
 		return err
 	}
-	a.vncAuthMu.Lock()
-	a.vncCredentials = make(map[[sha256.Size]byte]vncCredential)
-	a.vncAuthListener = listener
-	a.vncAuthMu.Unlock()
+	a.displayMu.Lock()
+	a.vncAuthReady = true
+	a.displayMu.Unlock()
 	a.workers.Go(func() {
 		<-ctx.Done()
+		a.displayMu.Lock()
+		a.vncAuthReady = false
+		a.display.token = ""
+		a.displayMu.Unlock()
 		_ = listener.Close()
 		_ = os.Remove(vncAuthSocketPath)
 	})
@@ -140,71 +137,26 @@ func (a *Agent) handleVNCAuthConnection(connection net.Conn, allowedUID uint32) 
 	_, _ = connection.Write([]byte{0})
 }
 
-// prepareVNCCredential creates one expiring capability bound to a display stream.
+// A new preparation replaces any unused credential, never an active capture.
 func (a *Agent) prepareVNCCredential(streamID string) (string, error) {
-	token := identity.RandomHex(32)
-	hash := sha256.Sum256([]byte(token))
-	now := time.Now().UTC()
-	a.vncAuthMu.Lock()
-	defer a.vncAuthMu.Unlock()
-	if a.vncAuthListener == nil {
-		return "", errors.New("VNC authentication service is not ready")
-	}
-	if a.vncCredentials == nil {
-		a.vncCredentials = make(map[[sha256.Size]byte]vncCredential)
-	}
-	for key, credential := range a.vncCredentials {
-		if !credential.expiresAt.After(now) {
-			delete(a.vncCredentials, key)
-		}
-	}
-	if len(a.vncCredentials) >= 64 {
-		return "", errors.New("VNC credential capacity reached")
-	}
-	a.vncCredentials[hash] = vncCredential{streamID: streamID, token: token, expiresAt: now.Add(vncCredentialTTL)}
-	return token, nil
-}
-
-// vncCredentialForStream retrieves a live capability for the matching prepared stream.
-func (a *Agent) vncCredentialForStream(streamID string) (string, bool) {
-	now := time.Now().UTC()
-	a.vncAuthMu.Lock()
-	defer a.vncAuthMu.Unlock()
-	for _, credential := range a.vncCredentials {
-		if credential.streamID == streamID && credential.expiresAt.After(now) {
-			return credential.token, true
-		}
-	}
-	return "", false
-}
-
-// consumeVNCCredential invalidates a capability before checking its stream binding.
-func (a *Agent) consumeVNCCredential(token string) bool {
-	if len(token) < wire.MinVNCTokenBytes || len(token) > vncTokenMaxBytes {
-		return false
-	}
-	hash := sha256.Sum256([]byte(token))
-	now := time.Now().UTC()
-	a.vncAuthMu.Lock()
-	credential, exists := a.vncCredentials[hash]
-	delete(a.vncCredentials, hash)
-	a.vncAuthMu.Unlock()
-	if !exists || credential.streamID == "" || !credential.expiresAt.After(now) {
-		return false
-	}
 	a.displayMu.Lock()
-	streamOpen := a.displayStreams[credential.streamID] != nil
-	a.displayMu.Unlock()
-	return streamOpen
+	defer a.displayMu.Unlock()
+	if !a.vncAuthReady || a.display.conn != nil || streamID == "" {
+		return "", errors.New("VNC authentication unavailable")
+	}
+	a.display = displayStream{id: streamID, token: identity.RandomHex(32), expires: time.Now().Add(vncCredentialTTL)}
+	return a.display.token, nil
 }
 
-// revokeVNCCredentials invalidates every outstanding capability for a stream.
-func (a *Agent) revokeVNCCredentials(streamID string) {
-	a.vncAuthMu.Lock()
-	for hash, credential := range a.vncCredentials {
-		if credential.streamID == streamID {
-			delete(a.vncCredentials, hash)
-		}
+// Check and consume the one-use token under the lock that owns the viewer.
+func (a *Agent) consumeVNCCredential(token string) bool {
+	a.displayMu.Lock()
+	defer a.displayMu.Unlock()
+	d := &a.display
+	if !a.vncAuthReady || d.conn == nil || d.token == "" || !time.Now().Before(d.expires) ||
+		subtle.ConstantTimeCompare([]byte(token), []byte(d.token)) != 1 {
+		return false
 	}
-	a.vncAuthMu.Unlock()
+	d.token = ""
+	return true
 }

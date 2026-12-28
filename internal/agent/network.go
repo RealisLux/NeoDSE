@@ -42,7 +42,7 @@ func lanAddress() string {
 // connectionStatus keeps the optional corner label separate from the device
 // name shown on the waiting screen, including during cached startup.
 func (a *Agent) connectionStatus(stage, severity, message string) uiStatusRequest {
-	friendly := strings.TrimSpace(a.operational().Agent.FriendlyName)
+	friendly := strings.TrimSpace(a.operational().Name)
 	name := friendly
 	if name == "" {
 		name = hostname()

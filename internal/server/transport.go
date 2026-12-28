@@ -133,13 +133,10 @@ func (s *Server) clearSession(agentID string, expected *agentSession) {
 // removeSessionLocked revokes authority and releases its viewer slot atomically.
 func (s *Server) removeSessionLocked(agentID string) {
 	if sess := s.sessions[agentID]; sess != nil && sess.done != nil {
+		sess.display.Store(nil)
 		close(sess.done)
 	}
 	delete(s.sessions, agentID)
-	if relay := s.displayRelays[agentID]; relay != nil {
-		delete(s.displayRelays, agentID)
-		relay.close()
-	}
 }
 
 // resetAgentConnection clears local authority and requests remote disconnection.

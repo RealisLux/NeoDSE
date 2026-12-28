@@ -51,43 +51,23 @@ func (store *Store) CreateStateEvent(ctx context.Context, tenant, eventID, sourc
 	if eventID == "" || len(eventID) > 128 || source == "" || len(source) > 128 || agentID == "" || len(agentID) > 128 {
 		return DesiredRecord{}, errorsInvalid("desired-state event metadata is incomplete")
 	}
-	tx, err := store.db.BeginTx(ctx, nil)
-	if err != nil {
-		return DesiredRecord{}, err
-	}
-	defer tx.Rollback()
-	record, err := loadDesired(ctx, tx, tenant, agentID)
-	if err != nil {
-		return DesiredRecord{}, err
-	}
-	if err := insertEvent(ctx, tx, tenant, eventID, source, storeTimestamp(now)); err != nil {
-		return DesiredRecord{}, err
-	}
-	if _, err = tx.ExecContext(ctx, `INSERT INTO event_targets(tenant_id,event_id,agent_id,operation,desired_generation,desired_revision) VALUES(?,?,?,'desired_state',?,?)`,
-		tenant, eventID, agentID, record.Generation, record.Revision); err != nil {
-		return DesiredRecord{}, err
-	}
-	if err := tx.Commit(); err != nil {
-		return DesiredRecord{}, err
-	}
-	return record, nil
+	return inTx(ctx, store.db, func(tx *sql.Tx) (DesiredRecord, error) {
+		record, err := scanDesired(tx.QueryRowContext(ctx, desiredByID, tenant, agentID), tenant)
+		if err != nil {
+			return DesiredRecord{}, err
+		}
+		if err := insertEvent(ctx, tx, tenant, eventID, source, storeTimestamp(now)); err != nil {
+			return DesiredRecord{}, err
+		}
+		return record, insertDesiredTarget(ctx, tx, eventID, record)
+	})
 }
 
 // CreateCommand records one transient command for every target before delivery.
 func (store *Store) CreateCommand(ctx context.Context, tenant, eventID, source string, targets []string, command instruction.Command, now, expiresAt time.Time) ([]PendingCommand, error) {
-	tx, err := store.db.BeginTx(ctx, nil)
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback()
-	records, err := queueCommands(ctx, tx, tenant, eventID, source, targets, command, now, expiresAt, nil)
-	if err != nil {
-		return nil, err
-	}
-	if err = tx.Commit(); err != nil {
-		return nil, err
-	}
-	return records, nil
+	return inTx(ctx, store.db, func(tx *sql.Tx) ([]PendingCommand, error) {
+		return queueCommands(ctx, tx, tenant, eventID, source, targets, command, now, expiresAt, nil)
+	})
 }
 
 // queueCommands records only metadata. A broadcast rejects offline targets at admission.

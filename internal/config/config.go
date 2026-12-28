@@ -16,7 +16,6 @@ import (
 	"os"
 	pathpkg "path"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
@@ -37,18 +36,11 @@ const (
 	DefaultRuntimeDir = "/run/neodse"
 )
 
-var (
-	cecDevicePattern = regexp.MustCompile(`^/dev/cec[0-9]+$`)
-)
-
-// Agent is the complete display-agent configuration.
+// Agent holds local connection settings and the resolved enrollment identity.
 type Agent struct {
 	Agent       AgentSettings       `yaml:"agent"`
 	Transport   Endpoint            `yaml:"transport"`
 	LocalEgress LocalEgressSettings `yaml:"local_egress,omitempty"`
-
-	Serial SerialSettings `yaml:"-"`
-	CEC    CECSettings    `yaml:"-"`
 }
 
 // LocalEgressSettings belongs only to the display's trusted bootstrap file.
@@ -67,29 +59,11 @@ type AgentSettings struct {
 	PinnedCertificate string `yaml:"pinned_certificate,omitempty"`
 
 	UISocket string `yaml:"ui_socket,omitempty"`
-	LogLevel string `yaml:"-"`
 }
 
 // Endpoint identifies a service reached by the agent.
 type Endpoint struct {
 	URL string `yaml:"url"`
-}
-
-// SerialSettings configures the optional structured serial peripheral adapter.
-type SerialSettings struct {
-	Enabled           bool   `yaml:"enabled"`
-	Port              string `yaml:"port"`
-	Baudrate          int    `yaml:"baudrate"`
-	ResponseTimeoutMS int    `yaml:"response_timeout_ms"`
-}
-
-// MaxSerialBaudRate limits peripheral command links to 115,200 baud.
-const MaxSerialBaudRate = 115200
-
-// CECSettings configures the HDMI-CEC target connected to this agent.
-type CECSettings struct {
-	Enabled bool   `yaml:"enabled"`
-	Device  string `yaml:"device"`
 }
 
 // Server is the complete control-server configuration.
@@ -154,11 +128,11 @@ type Proxy struct {
 
 // ProxySettings contains private egress listener, backend authentication, and network policy.
 type ProxySettings struct {
-	Listen             string   `yaml:"listen"`
-	BackendURL         string   `yaml:"backend_url"`
-	InternalPSK        string   `yaml:"internal_psk"`
-	TLSCA              string   `yaml:"tls_ca"`
-	AuthorizedNetworks []string `yaml:"authorized_networks"`
+	Listen             string         `yaml:"listen"`
+	BackendURL         string         `yaml:"backend_url"`
+	InternalPSK        string         `yaml:"internal_psk"`
+	TLSCA              string         `yaml:"tls_ca"`
+	AuthorizedNetworks []netip.Prefix `yaml:"authorized_networks"`
 	ConnectionLimits   `yaml:",inline"`
 	LogLevel           string `yaml:"log_level"`
 }
@@ -190,7 +164,7 @@ func AgentIdentityPaths(configPath string) (string, string) {
 
 // LoadAgent strictly decodes and validates an agent configuration file.
 func LoadAgent(path string) (Agent, error) {
-	cfg := Agent{CEC: CECSettings{Device: "/dev/cec0"}}
+	var cfg Agent
 	if err := load(path, &cfg); err != nil {
 		return cfg, err
 	}
@@ -210,12 +184,6 @@ func ValidateAgent(cfg Agent) (Agent, error) {
 	if !identity.ValidFriendlyName(cfg.Agent.FriendlyName) {
 		return cfg, errors.New("agent.friendly_name must be valid UTF-8, at most 32 characters, and contain no NUL")
 	}
-	if err := normalizeLogLevel("agent.log_level", &cfg.Agent.LogLevel); err != nil {
-		return cfg, err
-	}
-	if !cecDevicePattern.MatchString(cfg.CEC.Device) {
-		return cfg, errors.New("cec.device must be an explicit /dev/cecN path")
-	}
 	if cfg.Agent.UISocket == "" {
 		cfg.Agent.UISocket = pathpkg.Join(DefaultRuntimeDir, "ui.sock")
 	}
@@ -229,10 +197,8 @@ func ValidateAgent(cfg Agent) (Agent, error) {
 	if cfg.LocalEgress.Enabled && len(cfg.LocalEgress.AuthorizedNetworks) == 0 {
 		return cfg, errors.New("local_egress.enabled requires local_egress.authorized_networks")
 	}
-	for _, prefix := range cfg.LocalEgress.AuthorizedNetworks {
-		if !prefix.Addr().Is4() || prefix != prefix.Masked() {
-			return cfg, errors.New("local_egress.authorized_networks requires IPv4 CIDRs with no host bits set")
-		}
+	if err := validateNetworks("local_egress", cfg.LocalEgress.AuthorizedNetworks); err != nil {
+		return cfg, err
 	}
 	if !isAbsoluteLinuxPath(cfg.Agent.TLSCert) || !isAbsoluteLinuxPath(cfg.Agent.TLSKey) || cfg.Agent.TLSCert == cfg.Agent.TLSKey {
 		return cfg, errors.New("agent.tls_cert and agent.tls_key require distinct absolute paths")
@@ -242,15 +208,6 @@ func ValidateAgent(cfg Agent) (Agent, error) {
 	}
 	if cfg.Agent.CAFile != "" && cfg.Agent.PinnedCertificate != "" {
 		return cfg, errors.New("configure one source of controller trust")
-	}
-	if cfg.Serial.Enabled && (strings.TrimSpace(cfg.Serial.Port) == "" || cfg.Serial.Baudrate <= 0 || cfg.Serial.Baudrate > MaxSerialBaudRate) {
-		return cfg, fmt.Errorf("serial.port and serial.baudrate from 1 to %d are required when serial is enabled", MaxSerialBaudRate)
-	}
-	if cfg.Serial.Enabled && !isAbsoluteLinuxPath(cfg.Serial.Port) {
-		return cfg, errors.New("serial.port must be an absolute path")
-	}
-	if cfg.Serial.Enabled && (cfg.Serial.ResponseTimeoutMS < 100 || cfg.Serial.ResponseTimeoutMS > 60000) {
-		return cfg, errors.New("serial.response_timeout_ms must be 100-60000 when serial is enabled")
 	}
 	return cfg, nil
 }
@@ -364,17 +321,20 @@ func LoadProxy(path string) (Proxy, error) {
 	if _, err := keyderivation.ParsePSK(cfg.Proxy.InternalPSK); err != nil {
 		return cfg, fmt.Errorf("proxy.internal_psk: %w", err)
 	}
-	for _, value := range cfg.Proxy.AuthorizedNetworks {
-		prefix, err := netip.ParsePrefix(value)
-		if err != nil {
-			return cfg, fmt.Errorf("proxy.authorized_networks contains invalid prefix %q: %w", value, err)
-		}
-		if !prefix.Addr().Is4() {
-			return cfg, fmt.Errorf("proxy.authorized_networks contains non-IPv4 prefix %q", value)
-		}
+	if err := validateNetworks("proxy", cfg.Proxy.AuthorizedNetworks); err != nil {
+		return cfg, err
 	}
 	err := cfg.Proxy.ConnectionLimits.normalize("proxy")
 	return cfg, err
+}
+
+func validateNetworks(section string, networks []netip.Prefix) error {
+	for _, prefix := range networks {
+		if !prefix.Addr().Is4() || prefix != prefix.Masked() {
+			return fmt.Errorf("%s.authorized_networks requires IPv4 CIDRs with no host bits set", section)
+		}
+	}
+	return nil
 }
 
 func (limits *ConnectionLimits) normalize(section string) error {

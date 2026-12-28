@@ -73,23 +73,17 @@ func (s *Server) diagnosticStreamRoute(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, http.StatusConflict, "display disconnected")
 		return
 	case <-ctx.Done():
+		if r.Context().Err() == nil {
+			writeAPIError(w, http.StatusServiceUnavailable, "display journal unavailable")
+		}
 		return
 	}
 	if !authorized() {
 		writeAPIError(w, http.StatusForbidden, "diagnostics access revoked")
 		return
 	}
-	response := http.NewResponseController(w)
-	if response.SetWriteDeadline(time.Now().Add(10*time.Second)) != nil {
-		writeAPIError(w, http.StatusInternalServerError, "streaming unavailable")
-		return
-	}
-	w.Header().Set("Content-Type", "application/x-ndjson")
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("X-Accel-Buffering", "no")
-	w.WriteHeader(http.StatusOK)
-	s.logAPIOutcome(r, p.ServiceAccountID, http.StatusOK)
-	if response.Flush() != nil {
+	response := s.startStream(w, r, "application/x-ndjson", time.Now().Add(10*time.Second))
+	if response == nil {
 		return
 	}
 	encoder := json.NewEncoder(w)

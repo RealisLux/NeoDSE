@@ -13,7 +13,6 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/RealisLux/NeoDSE/internal/config"
 	"github.com/RealisLux/NeoDSE/internal/keyderivation"
 	"github.com/RealisLux/NeoDSE/internal/protocol"
 )
@@ -22,7 +21,7 @@ import (
 func TestDisplayFreshnessAndShape(t *testing.T) {
 	for _, mode := range []string{"stale", "future", "unexpected-data", "unexpected-error", "invalid-action", "bad-signature", "bad-session", "bad-sequence", "bad-time", "bad-protocol", "bad-agent", "bad-stream"} {
 		t.Run(mode, func(t *testing.T) {
-			a := &Agent{sessionID: "session", sessionKeys: map[keyderivation.Purpose][]byte{keyderivation.TransportDisplay: []byte("test-key")}, config: config.Agent{}}
+			a := &Agent{session: transportSession{id: "session", keys: map[keyderivation.Purpose][]byte{keyderivation.TransportDisplay: []byte("test-key")}}}
 			a.config.Agent.ID = "display"
 			m := protocol.Display{Protocol: protocol.Version, AgentID: "display", SessionID: "session", Sequence: 1, StreamID: strings.Repeat("a", 32), Action: "prepare", Timestamp: time.Now().UTC().Format(time.RFC3339Nano)}
 			switch mode {
@@ -49,19 +48,19 @@ func TestDisplayFreshnessAndShape(t *testing.T) {
 			case "invalid-action":
 				m.Action = "invalid"
 			}
-			m.Signature, _ = protocol.SignDisplay(m, a.sessionKeys[keyderivation.TransportDisplay])
+			m.Signature, _ = protocol.SignDisplay(m, a.session.keys[keyderivation.TransportDisplay])
 			if mode == "bad-signature" {
 				m.Signature = "invalid"
 			}
 			if a.verifyDisplay(m) {
-				t.Errorf("accepted %s and advanced inbound sequence=%d", mode, a.lastInboundSequence)
+				t.Errorf("accepted %s and advanced inbound sequence=%d", mode, a.session.received)
 			}
-			if a.lastInboundSequence != 0 {
+			if a.session.received != 0 {
 				t.Fatal("rejected message advanced sequence")
 			}
 			m = protocol.Display{Protocol: protocol.Version, AgentID: "display", SessionID: "session", Sequence: 1, StreamID: strings.Repeat("a", 32), Action: "prepare", Timestamp: time.Now().UTC().Format(time.RFC3339Nano)}
-			m.Signature, _ = protocol.SignDisplay(m, a.sessionKeys[keyderivation.TransportDisplay])
-			if !a.verifyDisplay(m) || a.lastInboundSequence != 1 {
+			m.Signature, _ = protocol.SignDisplay(m, a.session.keys[keyderivation.TransportDisplay])
+			if !a.verifyDisplay(m) || a.session.received != 1 {
 				t.Fatal("valid command rejected after invalid command")
 			}
 		})
@@ -76,7 +75,10 @@ func TestPreviewYieldsToControl(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		a.connection.Store(newAgentConnection(ctx, nil))
-		a.displayStreams = map[string]net.Conn{"stream": nil}
+		local, peer := net.Pipe()
+		defer local.Close()
+		defer peer.Close()
+		a.display = displayStream{id: "stream", conn: local}
 		release := make(chan struct{})
 		var order []string
 		enqueue := func(stream, label string) error {
@@ -116,8 +118,8 @@ func TestPreviewYieldsToControl(t *testing.T) {
 			t.Fatal(err)
 		}
 		synctest.Wait()
-		if got := strings.Join(order, ","); got != "first,control,new" || a.nextOutboundSequence != 3 {
-			t.Fatalf("write order=%s, sequence=%d", got, a.nextOutboundSequence)
+		if got := strings.Join(order, ","); got != "first,control,new" || a.session.sent != 3 {
+			t.Fatalf("write order=%s, sequence=%d", got, a.session.sent)
 		}
 		cancel()
 		<-a.connection.Load().done

@@ -143,13 +143,13 @@ func TestUsageListsProvisionCommands(t *testing.T) {
 	var output strings.Builder
 	flags := flag.NewFlagSet("neodse-agent", flag.ContinueOnError)
 	flags.SetOutput(&output)
-	writeAgentUsage(flags)
+	provisionCommands.Usage(flags)
 	for _, name := range []string{"prepare-identity", "enroll", "trust-server", "remove-config"} {
-		if !isProvisionCommand(name) || !strings.Contains(output.String(), "\n  "+name+" ") {
+		if !provisionCommands.Contains(name) || !strings.Contains(output.String(), "\n  "+name+" ") {
 			t.Errorf("command %s is not dispatched or not listed in:\n%s", name, output.String())
 		}
 	}
-	if isProvisionCommand("--config") {
+	if provisionCommands.Contains("--config") {
 		t.Fatal("a service flag was treated as a provisioning command")
 	}
 }

@@ -30,7 +30,7 @@ func TestStockWestonVNC(t *testing.T) {
 	if err := a.startVNCAuth(ctx); err != nil {
 		t.Fatal(err)
 	}
-	defer func() { cancel(); a.closeDisplayStreams(); a.workers.Wait() }()
+	defer func() { cancel(); a.closeDisplayStream("", nil); a.workers.Wait() }()
 	directory := t.TempDir()
 	config := filepath.Join(directory, "weston.ini")
 	if err := os.WriteFile(config, []byte("[vnc]\nrefresh-rate=10\n[output]\nname=vnc\nmode=320x180\nresizeable=false\n"), 0o600); err != nil {
@@ -102,9 +102,9 @@ func TestStockWestonVNC(t *testing.T) {
 			}
 			defer connection.Close()
 			a.displayMu.Lock()
-			a.displayStreams = map[string]net.Conn{streamID: connection}
+			a.display.id, a.display.conn = streamID, connection
 			a.displayMu.Unlock()
-			defer a.removeDisplayStream(streamID, connection)
+			defer a.closeDisplayStream(streamID, connection)
 			clientTLS := configuration
 			if scenario == "untrusted certificate" {
 				_, clientTLS, _ = rfbTLSFixture(t, nil)
@@ -116,7 +116,10 @@ func TestStockWestonVNC(t *testing.T) {
 					t.Fatal("unauthorized VNC client authenticated")
 				}
 				if scenario == "untrusted certificate" {
-					if _, ok := a.vncCredentialForStream(streamID); !ok {
+					a.displayMu.Lock()
+					unused := a.display.token == token
+					a.displayMu.Unlock()
+					if !unused {
 						t.Fatal("TLS failure consumed PAM token")
 					}
 				}

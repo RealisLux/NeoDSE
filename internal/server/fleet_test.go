@@ -440,7 +440,12 @@ func TestFleetIntegration(t *testing.T) {
 		fleetWait(t, failures, 5*time.Second, func() bool {
 			controller.mu.RLock()
 			defer controller.mu.RUnlock()
-			return len(controller.displayRelays) == 0
+			for _, session := range controller.sessions {
+				if session.display.Load() != nil {
+					return false
+				}
+			}
+			return true
 		})
 		t.Logf("fleet JPEG viewers=99 frame_bytes=%d aggregate_bytes=%d round_duration=%s", encoded.Len(), 99*encoded.Len(), time.Since(displayStarted))
 		cycles++

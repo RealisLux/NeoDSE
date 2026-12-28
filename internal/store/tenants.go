@@ -82,20 +82,7 @@ func (s *Store) Tenant(ctx context.Context, accountID, id string) (Tenant, error
 
 // Tenants returns only discoverable tenants. Roles are local to each row.
 func (s *Store) Tenants(ctx context.Context, accountID string) ([]Tenant, error) {
-	rows, err := s.db.QueryContext(ctx, visibleTenants+` ORDER BY t.name`, accountID)
-	if err != nil {
-		return nil, mapSQLError(err)
-	}
-	defer rows.Close()
-	result := []Tenant{}
-	for rows.Next() {
-		t, err := scanTenant(rows)
-		if err != nil {
-			return nil, err
-		}
-		result = append(result, t)
-	}
-	return result, rows.Err()
+	return queryList(ctx, s.db, scanTenant, visibleTenants+` ORDER BY t.name`, accountID)
 }
 
 // TenantRoles distinguishes global administration from scoped operational roles.
@@ -115,26 +102,17 @@ func (s *Store) TenantRoles(ctx context.Context, account Authentication, tenant 
 
 // Memberships lists explicit grants in this tenant.
 func (s *Store) Memberships(ctx context.Context, tenant string) ([]Membership, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT a.id,a.name,json_group_array(r.role ORDER BY r.role)
-    FROM service_account_tenant_roles r JOIN service_accounts a ON a.id=r.service_account_id
-    WHERE r.tenant_id=? GROUP BY a.id ORDER BY a.name`, tenant)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	result := []Membership{}
-	for rows.Next() {
+	return queryList(ctx, s.db, func(row rowScanner) (Membership, error) {
 		var m Membership
 		var roles []byte
-		if err := rows.Scan(&m.AccountID, &m.Name, &roles); err != nil {
-			return nil, err
+		if err := row.Scan(&m.AccountID, &m.Name, &roles); err != nil {
+			return m, err
 		}
-		if err := json.Unmarshal(roles, &m.Roles); err != nil {
-			return nil, err
-		}
-		result = append(result, m)
-	}
-	return result, rows.Err()
+		err := json.Unmarshal(roles, &m.Roles)
+		return m, err
+	}, `SELECT a.id,a.name,json_group_array(r.role ORDER BY r.role)
+    FROM service_account_tenant_roles r JOIN service_accounts a ON a.id=r.service_account_id
+    WHERE r.tenant_id=? GROUP BY a.id ORDER BY a.name`, tenant)
 }
 
 // MembershipAccess specifies which parts of a grant the caller can change.
@@ -191,21 +169,8 @@ func (s *Store) DirectoryTenants(ctx context.Context, admin bool, grants map[str
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT t.id,t.name,t.description,t.created_at,t.updated_at,
+	return queryList(ctx, s.db, scanTenant, `SELECT t.id,t.name,t.description,t.created_at,t.updated_at,
  (SELECT count(*) FROM agent_credentials WHERE tenant_id=t.id),coalesce(g.value,'[]')
  FROM tenants t LEFT JOIN json_each(?) g ON t.id=g.key
  WHERE (? OR g.key IS NOT NULL) AND (?='' OR t.id=?) ORDER BY t.name`, string(data), admin, id, id)
-	if err != nil {
-		return nil, mapSQLError(err)
-	}
-	defer rows.Close()
-	result := []Tenant{}
-	for rows.Next() {
-		t, err := scanTenant(rows)
-		if err != nil {
-			return nil, err
-		}
-		result = append(result, t)
-	}
-	return result, rows.Err()
 }

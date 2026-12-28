@@ -7,11 +7,11 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"errors"
 	"image/jpeg"
 	"net/http"
-	"sync"
 	"time"
 
 	"github.com/RealisLux/NeoDSE/internal/identity"
@@ -32,18 +32,14 @@ type displayRelay struct {
 	session  *agentSession
 	control  chan protocol.Display
 	frames   chan []byte
-	done     chan struct{}
-	once     sync.Once
+	cancel   context.CancelFunc
 }
 
 // newDisplayRelay allocates the control queue and the single pending frame slot.
-func newDisplayRelay(agentID, streamID string, session *agentSession) *displayRelay {
+func newDisplayRelay(agentID, streamID string, session *agentSession, cancel context.CancelFunc) *displayRelay {
 	return &displayRelay{agentID: agentID, streamID: streamID, session: session,
-		control: make(chan protocol.Display, 2), frames: make(chan []byte, 1), done: make(chan struct{})}
+		control: make(chan protocol.Display, 2), frames: make(chan []byte, 1), cancel: cancel}
 }
-
-// close marks a relay closed exactly once for all concurrent participants.
-func (relay *displayRelay) close() { relay.once.Do(func() { close(relay.done) }) }
 
 // offerFrame keeps only the newest image the viewer has not written yet, so a
 // viewer on a slower link skips intermediate frames instead of losing the
@@ -69,37 +65,38 @@ func (s *Server) displayStreamRoute(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	agentID := r.PathValue("agentId")
-	agentSession := s.sessionFor(agentID)
-	if agentSession == nil || agentSession.tenantID != r.PathValue("tenantId") {
+	session := s.sessionFor(agentID)
+	if session == nil || session.tenantID != r.PathValue("tenantId") {
 		writeAPIError(w, http.StatusConflict, "agent is offline")
 		return
 	}
 	p, _ := principalFor(r)
-	relay := newDisplayRelay(agentID, identity.RandomHex(16), agentSession)
-	relay.viewerID = p.ServiceAccountID
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	relay := newDisplayRelay(agentID, identity.RandomHex(16), session, cancel)
+	relay.viewerID = p.AccountID
 	authorized := func() bool {
-		return s.streamAuthorized(r.Context(), p.authority, agentID, agentSession, capView)
+		return s.streamAuthorized(ctx, p.authority, agentID, session, capView)
 	}
 	if !authorized() {
 		writeAPIError(w, http.StatusForbidden, "display access revoked")
 		return
 	}
 	if !s.installDisplayRelay(relay) {
-		s.mu.RLock()
-		current := s.displayRelays[agentID]
-		s.mu.RUnlock()
-		if current != nil && current.session == agentSession {
+		if current := session.display.Load(); current != nil {
 			writeAPIError(w, http.StatusConflict, "Live preview is in use by account "+current.viewerID)
 		} else {
 			writeAPIError(w, http.StatusConflict, "agent display session changed")
 		}
 		return
 	}
-	defer s.removeDisplayRelay(relay)
+	// Close capture before admitting a replacement on the same session.
+	defer session.display.CompareAndSwap(relay, nil)
+	defer func() { _ = s.sendDisplayFrame(relay, "close") }()
 	for _, step := range []struct {
 		action, reply string
 	}{{"prepare", "ready"}, {"open", "open"}} {
-		if err := s.sendDisplayFrame(relay, step.action, nil); err != nil {
+		if err := s.sendDisplayFrame(relay, step.action); err != nil {
 			writeAPIError(w, http.StatusConflict, "agent display session changed")
 			return
 		}
@@ -109,13 +106,16 @@ func (s *Server) displayStreamRoute(w http.ResponseWriter, r *http.Request) {
 				writeAPIError(w, http.StatusServiceUnavailable, "agent could not start read-only display capture")
 				return
 			}
-		case <-relay.done:
+		case <-session.done:
 			writeAPIError(w, http.StatusServiceUnavailable, "agent display relay closed")
 			return
 		case <-time.After(15 * time.Second):
 			writeAPIError(w, http.StatusGatewayTimeout, "display capture startup timed out")
 			return
-		case <-r.Context().Done():
+		case <-ctx.Done():
+			if r.Context().Err() == nil {
+				writeAPIError(w, http.StatusServiceUnavailable, "agent display relay closed")
+			}
 			return
 		}
 	}
@@ -123,18 +123,9 @@ func (s *Server) displayStreamRoute(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, http.StatusForbidden, "display access revoked")
 		return
 	}
-	response := http.NewResponseController(w)
-	// Idle desktops may stay silent beyond the HTTP server's ordinary write timeout.
-	if err := response.SetWriteDeadline(time.Time{}); err != nil {
-		writeAPIError(w, http.StatusInternalServerError, "display streaming is unavailable")
-		return
-	}
-	w.Header().Set("Content-Type", "application/octet-stream")
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("X-Accel-Buffering", "no")
-	w.WriteHeader(http.StatusOK)
-	s.logAPIOutcome(r, p.ServiceAccountID, http.StatusOK)
-	if err := response.Flush(); err != nil {
+	// Idle desktops may stay silent beyond the server's ordinary write timeout.
+	response := s.startStream(w, r, "application/octet-stream", time.Time{})
+	if response == nil {
 		return
 	}
 	authorizationTicker := time.NewTicker(displayAuthorizationInterval)
@@ -170,54 +161,31 @@ func (s *Server) displayStreamRoute(w http.ResponseWriter, r *http.Request) {
 			if !authorized() {
 				return
 			}
-		case <-relay.done:
+		case <-session.done:
 			return
-		case <-r.Context().Done():
+		case <-ctx.Done():
 			return
 		}
 	}
 }
 
-// installDisplayRelay reserves the single viewer slot for an agent.
+// Install under the sessions lock so a late request cannot reopen a disconnected session.
 func (s *Server) installDisplayRelay(relay *displayRelay) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if relay.session == nil || s.sessions[relay.agentID] != relay.session || s.displayRelays[relay.agentID] != nil {
-		return false
-	}
-	s.displayRelays[relay.agentID] = relay
-	return true
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.sessions[relay.agentID] == relay.session && relay.session.display.CompareAndSwap(nil, relay)
 }
 
-// removeDisplayRelay closes a relay and asks its agent to release local resources.
-func (s *Server) removeDisplayRelay(relay *displayRelay) {
-	relay.close()
-	// Order local close before admitting a replacement capture on the agent channel.
-	_ = s.sendDisplayFrame(relay, "close", nil)
-	s.mu.Lock()
-	if s.displayRelays[relay.agentID] == relay {
-		delete(s.displayRelays, relay.agentID)
-	}
-	s.mu.Unlock()
-}
-
-// sendDisplayFrame signs one server-to-agent display control message.
-func (s *Server) sendDisplayFrame(relay *displayRelay, action string, data []byte) error {
-	session := s.sessionFor(relay.agentID)
-	if session == nil || session != relay.session {
-		return errors.New("agent session changed")
-	}
+func (s *Server) sendDisplayFrame(relay *displayRelay, action string) error {
+	session := relay.session
 	session.sendMu.Lock()
 	defer session.sendMu.Unlock()
-	s.mu.RLock()
-	active := s.sessions[relay.agentID] == session
-	s.mu.RUnlock()
-	if !active || (s.link != nil && !s.link.currentRoute(relay.agentID, session.connectionID)) {
+	if s.sessionFor(relay.agentID) != session {
 		return errors.New("agent session changed")
 	}
 	session.nextSend++
 	message := protocol.Display{Protocol: protocol.Version, SessionID: session.id, Sequence: session.nextSend, AgentID: relay.agentID,
-		StreamID: relay.streamID, Action: action, Data: data, Timestamp: time.Now().UTC().Format(time.RFC3339Nano)}
+		StreamID: relay.streamID, Action: action, Timestamp: time.Now().UTC().Format(time.RFC3339Nano)}
 	var err error
 	message.Signature, err = protocol.SignDisplay(message, session.keys[keyderivation.TransportDisplay])
 	if err != nil {
@@ -263,10 +231,8 @@ func (s *Server) handleDisplayFrame(agentID string, payload []byte) error {
 		}
 	}
 	session.lastReceived = message.Sequence
-	s.mu.RLock()
-	relay := s.displayRelays[agentID]
-	s.mu.RUnlock()
-	if relay == nil || relay.streamID != message.StreamID || relay.session != session {
+	relay := session.display.Load()
+	if relay == nil || relay.streamID != message.StreamID {
 		return nil
 	}
 	if message.Action == "data" {
@@ -276,7 +242,7 @@ func (s *Server) handleDisplayFrame(agentID string, payload []byte) error {
 	select {
 	case relay.control <- message:
 	default:
-		relay.close()
+		relay.cancel()
 	}
 	return nil
 }

@@ -45,7 +45,7 @@ func (a *Agent) outputChangeNeeded() bool {
 		return false
 	}
 	staged, err := a.stagedOutput()
-	return err != nil || staged != outputRequest(a.live.Load().snapshot.Values)
+	return err != nil || staged != outputRequest(a.operational().Values)
 }
 
 // Record the attempt before exiting. The request survives an automatic service
@@ -54,7 +54,7 @@ func (a *Agent) stageOutput() bool {
 	if a.outputDir == "" {
 		return false
 	}
-	target := outputRequest(a.live.Load().snapshot.Values)
+	target := outputRequest(a.operational().Values)
 	staged, err := a.stagedOutput()
 	if err != nil || staged == target {
 		return false

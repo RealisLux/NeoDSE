@@ -12,7 +12,6 @@ package agent
 import (
 	"context"
 	"errors"
-	"flag"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -57,23 +56,14 @@ func Run(ctx context.Context, args []string, buildVersion string) error {
 	if len(args) == 1 && args[0] == "journal-stream" {
 		return streamJournal(ctx)
 	}
-	if len(args) > 0 && isProvisionCommand(args[0]) {
+	if len(args) > 0 && provisionCommands.Contains(args[0]) {
 		return runProvisionCommand(ctx, args, buildVersion)
 	}
-	path := config.DefaultAgentPath
-	var verbose, debug bool
-	flags := flag.NewFlagSet("neodse-agent", flag.ContinueOnError)
-	flags.StringVar(&path, "config", path, "path to agent YAML configuration")
-	flags.BoolVar(&verbose, "verbose", false, "verbose logging")
-	flags.BoolVar(&debug, "debug", false, "debug logging")
-	flags.Usage = func() { writeAgentUsage(flags) }
-	if err := flags.Parse(args); err != nil {
+	opts, err := cli.Parse("neodse-agent", config.DefaultAgentPath, args, provisionCommands)
+	if err != nil {
 		return err
 	}
-	// The argument is not echoed: it may be a secret pasted in the wrong place.
-	if flags.NArg() != 0 {
-		return errors.New("neodse-agent does not accept positional arguments; run neodse-agent --help for the commands")
-	}
+	path := opts.ConfigPath
 	cfg, err := config.LoadAgent(path)
 	if err != nil {
 		return fmt.Errorf("load agent configuration: %w", err)
@@ -84,7 +74,10 @@ func Run(ctx context.Context, args []string, buildVersion string) error {
 	}
 	defer client.CloseIdleConnections()
 	ctx, cancel := context.WithCancel(ctx)
-	a := &Agent{ctx: ctx, config: cfg, client: client, commandKeys: replay.New(commandReplayWindow, 4096), started: time.Now(), version: buildVersion, verbose: verbose || cfg.Agent.LogLevel == "verbose", debug: debug || cfg.Agent.LogLevel == "debug"}
+	a := &Agent{
+		ctx: ctx, config: cfg, client: client, commandKeys: replay.New(commandReplayWindow, 4096),
+		started: time.Now(), version: buildVersion, verbose: opts.Verbose, debug: opts.Debug,
+	}
 	defer func() {
 		cancel()
 		a.cancelReconnectReload()
@@ -122,7 +115,7 @@ func Run(ctx context.Context, args []string, buildVersion string) error {
 	backoff := time.Second
 	for ctx.Err() == nil {
 		started := time.Now()
-		progress := a.sessionProgress.Load()
+		a.sessionProgress = false
 		if err := a.runSession(ctx); err != nil && ctx.Err() == nil {
 			if err == errEnrollmentChanged {
 				if a.discardSettings() {
@@ -137,8 +130,7 @@ func Run(ctx context.Context, args []string, buildVersion string) error {
 			}
 			a.infof("! Transport disconnected: %v", err)
 		}
-		backoff = resetTransportBackoff(backoff, time.Since(started), a.sessionProgress.Load() != progress)
-		a.transportConnected.Store(false)
+		backoff = resetTransportBackoff(backoff, time.Since(started), a.sessionProgress)
 		a.updateControlConnectionStatus()
 		select {
 		case <-ctx.Done():
@@ -172,20 +164,6 @@ func (a *Agent) watchIdentity(ctx context.Context, expires time.Time, managed bo
 	}
 }
 
-// writeAgentUsage describes the service flags and the root provisioning commands.
-func writeAgentUsage(flags *flag.FlagSet) {
-	output := flags.Output()
-	fmt.Fprintln(output, "Usage: neodse-agent [--config PATH] [--verbose | --debug]")
-	fmt.Fprintln(output, "       neodse-agent COMMAND [OPTIONS]")
-	fmt.Fprintln(output, "\nService options:")
-	flags.PrintDefaults()
-	fmt.Fprintln(output, "\nCommands, run as root:")
-	for _, command := range provisionCommands {
-		fmt.Fprintf(output, "  %-14s %s\n", command.name, command.summary)
-	}
-	fmt.Fprintln(output, "\nRun neodse-agent COMMAND --help for the options of a command.")
-}
-
 // resetTransportBackoff restores prompt retries after authenticated application
 // traffic or a stable session; unsuccessful attempts retain bounded backoff.
 func resetTransportBackoff(current, sessionDuration time.Duration, progressed bool) time.Duration {
@@ -197,25 +175,34 @@ func resetTransportBackoff(current, sessionDuration time.Duration, progressed bo
 
 // runSession authenticates one transport connection and processes typed frames until disconnect.
 func (a *Agent) runSession(ctx context.Context) error {
-	connection, cleanup, err := a.openTransportConnection(ctx)
+	ws, channelKey, err := a.openTransportConnection(ctx)
 	if err != nil {
 		return err
 	}
-	defer cleanup()
-	handshakeTimer := time.AfterFunc(transportDialTimeout, func() { _ = connection.ws.CloseNow() })
+	ctx, cancel := context.WithCancelCause(ctx)
+	connection := newAgentConnection(ctx, ws)
+	defer func() {
+		a.connection.Store(nil)
+		cancel(nil)
+		_ = ws.CloseNow()
+		<-connection.done
+		a.clearSession()
+		clear(channelKey)
+	}()
+	handshakeTimer := time.AfterFunc(transportDialTimeout, func() { _ = ws.CloseNow() })
 	defer handshakeTimer.Stop()
-	hello, handshakeKey, err := a.sendHello(connection)
+	hello, handshakeKey, err := a.sendHello(connection, channelKey)
+	defer clear(handshakeKey)
 	if err != nil {
 		return err
 	}
 	frames := make(chan inboundFrame, transportInboundFrames)
-	readErrors := make(chan error, 1)
 	readerDone := make(chan struct{})
 	var queuedBytes atomic.Int64
 	go func() {
 		defer close(readerDone)
 		defer connection.ws.CloseNow()
-		readErrors <- readTransportFrames(ctx, connection.ws, frames, &queuedBytes)
+		cancel(readTransportFrames(ctx, ws, frames, &queuedBytes))
 	}()
 	defer func() {
 		_ = connection.ws.CloseNow()
@@ -226,10 +213,8 @@ func (a *Agent) runSession(ctx context.Context) error {
 	for {
 		var incoming inboundFrame
 		select {
-		case err := <-readErrors:
-			return err
 		case <-ctx.Done():
-			return ctx.Err()
+			return context.Cause(ctx)
 		case <-outputDue:
 			outputDue = nil
 			if ctx.Err() == nil && a.stageOutput() {
@@ -242,30 +227,28 @@ func (a *Agent) runSession(ctx context.Context) error {
 		case incoming = <-frames:
 		}
 		queuedBytes.Add(-incoming.bytes)
-		// Discard pending work after a read failure rather than executing commands
-		// from a connection whose authority is about to be cleared.
-		select {
-		case err := <-readErrors:
+		// A buffered frame may win the select after disconnect.
+		if err := context.Cause(ctx); err != nil {
 			return err
-		default:
 		}
 		frame := incoming.frame
 		if frame.Type == "welcome" {
 			// The bounded welcome handler either authenticates or ends this session.
 			// Its later UI status update must not consume the handshake timeout.
 			handshakeTimer.Stop()
-		}
-		if err := a.handleTransportFrame(frame, hello, handshakeKey); err != nil {
+			if err := a.acceptWelcome(ctx, frame.Payload, hello, handshakeKey, channelKey); err != nil {
+				return err
+			}
+			clear(channelKey)
+			clear(handshakeKey)
+			a.connection.Store(connection)
+		} else if err := a.handleTransportFrame(frame); err != nil {
 			if err == exitReboot || err == exitPowerOff {
 				// The signed acceptance was written. Finish the close handshake
 				// while the reader is still processing control frames.
 				_ = connection.ws.Close(websocket.StatusNormalClosure, "host power requested")
 			}
 			return err
-		}
-		// Keep half-open connections private until the welcome is verified.
-		if frame.Type == "welcome" {
-			a.connection.Store(connection)
 		}
 		if frame.Type == "welcome" || frame.Type == "settings" {
 			outputDue = nil
@@ -274,7 +257,7 @@ func (a *Agent) runSession(ctx context.Context) error {
 			}
 		}
 		if frame.Type != "welcome" {
-			a.sessionProgress.Add(1)
+			a.sessionProgress = true
 		}
 	}
 }
@@ -298,7 +281,7 @@ func readTransportFrames(ctx context.Context, ws *websocket.Conn, frames chan<- 
 		}
 		var frame protocol.Frame
 		if err := protocol.Decode(raw, &frame); err != nil {
-			return fmt.Errorf("decode transport frame: %w", err)
+			return errors.New("invalid transport frame")
 		}
 		size := int64(len(raw))
 		if queuedBytes.Add(size) > transportInboundBytes {
@@ -314,8 +297,8 @@ func readTransportFrames(ctx context.Context, ws *websocket.Conn, frames chan<- 
 	}
 }
 
-// openTransportConnection dials the configured endpoint and returns cleanup that erases session state.
-func (a *Agent) openTransportConnection(ctx context.Context) (*agentConnection, func(), error) {
+// openTransportConnection binds the handshake to this TLS connection.
+func (a *Agent) openTransportConnection(ctx context.Context) (*websocket.Conn, []byte, error) {
 	u, err := url.Parse(a.config.Transport.URL)
 	if err != nil {
 		return nil, nil, err
@@ -329,31 +312,19 @@ func (a *Agent) openTransportConnection(ctx context.Context) (*agentConnection, 
 		}
 		return nil, nil, err
 	}
-	a.channelKey, err = device.ChannelKey(response.TLS)
+	channelKey, err := device.ChannelKey(response.TLS)
 	if err != nil {
 		_ = ws.CloseNow()
 		return nil, nil, err
 	}
 	ws.SetReadLimit(wire.MaxFrameBytes)
-	writerCtx, stopWriter := context.WithCancel(ctx)
-	c := newAgentConnection(writerCtx, ws)
-	stopClose := context.AfterFunc(ctx, func() { _ = ws.CloseNow() })
-	cleanup := func() {
-		a.connection.Store(nil)
-		stopClose()
-		stopWriter()
-		_ = ws.CloseNow()
-		<-c.done
-		a.clearSession()
-		clear(a.channelKey)
-	}
-	return c, cleanup, nil
+	return ws, channelKey, nil
 }
 
 // sendHello creates and sends a fresh signed handshake initiation message.
-func (a *Agent) sendHello(conn *agentConnection) (protocol.Hello, []byte, error) {
+func (a *Agent) sendHello(conn *agentConnection, channelKey []byte) (protocol.Hello, []byte, error) {
 	hello := protocol.Hello{Protocol: protocol.Version, AgentID: a.config.Agent.ID, Version: a.version, ClientNonce: identity.RandomHex(32), Timestamp: time.Now().UTC().Format(time.RFC3339Nano)}
-	handshakeKey, err := a.purposeKey(keyderivation.TransportHandshake)
+	handshakeKey, err := keyderivation.Derive(channelKey, a.config.Agent.ID, keyderivation.TransportHandshake)
 	if err != nil {
 		return protocol.Hello{}, nil, err
 	}
@@ -367,54 +338,34 @@ func (a *Agent) sendHello(conn *agentConnection) (protocol.Hello, []byte, error)
 	return hello, handshakeKey, nil
 }
 
-// handleTransportFrame dispatches one decoded frame and rejects protocol errors by ending the session.
-func (a *Agent) handleTransportFrame(frame protocol.Frame, hello protocol.Hello, handshakeKey []byte) error {
+func (a *Agent) handleTransportFrame(frame protocol.Frame) error {
 	switch frame.Type {
-	case "welcome":
-		return a.acceptWelcome(frame.Payload, hello, handshakeKey)
 	case "settings":
-		var update protocol.Settings
-		if err := protocol.Decode(frame.Payload, &update); err != nil {
-			return err
-		}
-		return a.handleSettings(update)
+		return decodeFrame(frame.Payload, a.handleSettings)
 	case "desired_state":
-		var state protocol.DesiredState
-		if err := protocol.Decode(frame.Payload, &state); err != nil {
-			return fmt.Errorf("decode desired state: %w", err)
-		}
-		return a.handleDesiredState(state)
+		return decodeFrame(frame.Payload, a.handleDesiredState)
 	case "command":
-		var command protocol.Command
-		if err := protocol.Decode(frame.Payload, &command); err != nil {
-			return fmt.Errorf("decode command: %w", err)
-		}
-		return a.handleCommand(command)
+		return decodeFrame(frame.Payload, a.handleCommand)
 	case "diagnostics":
-		var message protocol.Diagnostics
-		if err := protocol.Decode(frame.Payload, &message); err != nil {
-			return err
-		}
-		return a.handleDiagnostics(message)
+		return decodeFrame(frame.Payload, a.handleDiagnostics)
 	case "display":
-		var display protocol.Display
-		if err := protocol.Decode(frame.Payload, &display); err != nil {
-			return fmt.Errorf("decode display relay: %w", err)
-		}
-		return a.handleDisplay(display)
+		return decodeFrame(frame.Payload, a.handleDisplay)
 	default:
 		return errors.New("unsupported transport frame type")
 	}
 }
 
-// acceptWelcome verifies freshness and authentication before installing session authority.
-func (a *Agent) acceptWelcome(payload []byte, hello protocol.Hello, handshakeKey []byte) error {
-	a.sessionMu.Lock()
-	installed := a.sessionID != ""
-	a.sessionMu.Unlock()
-	if installed {
-		return errors.New("welcome cannot replace an active session")
+func decodeFrame[T any](payload []byte, handle func(T) error) error {
+	var message T
+	if protocol.Decode(payload, &message) != nil {
+		// Decoder errors can include untrusted field names.
+		return errors.New("invalid transport payload")
 	}
+	return handle(message)
+}
+
+// acceptWelcome verifies freshness and authentication before installing session authority.
+func (a *Agent) acceptWelcome(ctx context.Context, payload []byte, hello protocol.Hello, handshakeKey, channelKey []byte) error {
 	var welcome protocol.Welcome
 	if protocol.Decode(payload, &welcome) != nil || welcome.Protocol != protocol.Version || welcome.AgentID != a.config.Agent.ID || welcome.ClientNonce != hello.ClientNonce || len(welcome.SessionID) != 32 {
 		return errors.New("invalid welcome message")
@@ -430,7 +381,7 @@ func (a *Agent) acceptWelcome(payload []byte, hello protocol.Hello, handshakeKey
 	if welcome.Settings == nil || !welcome.Settings.Valid() {
 		return errors.New("missing or invalid initial display settings")
 	}
-	if err := a.installSession(welcome.SessionID, welcome.ClientNonce, welcome.ServerNonce); err != nil {
+	if err := a.installSession(ctx, channelKey, welcome.SessionID, welcome.ClientNonce, welcome.ServerNonce); err != nil {
 		return fmt.Errorf("install transport session: %w", err)
 	}
 	a.applySettings(*welcome.Settings)

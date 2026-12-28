@@ -161,19 +161,19 @@ and adds build provenance attestations for public releases. Downloads contain
 packages and checksums only.
 
 ```bash
-make package-local VERSION=1.0.0 COMPONENT=all FORMAT=deb
+make package-local VERSION=1.1.0 COMPONENT=all FORMAT=deb
 ```
 
-Replace `1.0.0` with your version. Run `bash scripts/build-local-packages.sh --help`
+Replace `1.1.0` with your version. Run `bash scripts/build-local-packages.sh --help`
 for options. Filenames include the version, such as
-`NeoDSE-client_1.0.0_debian13_amd64.deb`. Sidecars append `.sha256`, `.spdx.json`
+`NeoDSE-client_1.1.0_debian13_amd64.deb`. Sidecars append `.sha256`, `.spdx.json`
 or `.vulnerabilities.json` to the full package filename.
 
 To produce local SBOM and vulnerability evidence for a Debian 13 client package:
 
 ```bash
 # Install syft and grype using their upstream instructions first.
-package=dist/NeoDSE-client_1.0.0_debian13_amd64.deb
+package=dist/NeoDSE-client_1.1.0_debian13_amd64.deb
 bash scripts/stage-package-sbom.sh build/package-sbom "${package}"
 read -r package_sha256 _ < <(sha256sum "${package}")
 syft scan dir:build/package-sbom --source-name "sha256:${package_sha256}" \
@@ -205,7 +205,7 @@ SELinux policies are compiled against the target's development files.
 sudo dnf install -y git-core ca-certificates make curl python3 tar gzip \
   selinux-policy-devel policycoreutils-devel
 go env GOARCH  # must report amd64
-make package-local VERSION=1.0.0 COMPONENT=server FORMAT=rpm
+make package-local VERSION=1.1.0 COMPONENT=server FORMAT=rpm
 (cd dist && sha256sum --check NeoDSE-server_*.rpm.sha256)
 rpm -qpl dist/NeoDSE-server_*.rpm
 ```

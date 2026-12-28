@@ -84,9 +84,9 @@ func TestCacheOfflineStartup(t *testing.T) {
 	a := &Agent{config: original.config, outputDir: t.TempDir()}
 	a.config.Agent.ID = ""
 	a.restoreCache(dir)
-	if a.live.Load() == nil || a.live.Load().snapshot.Revision != s.Revision ||
-		a.operational().Agent.FriendlyName != "Lobby" || !a.operational().CEC.Enabled || !a.operational().Serial.Enabled ||
-		a.config.Agent.ID != "" || a.sessionID != "" || a.transportConnected.Load() {
+	if a.live.Load() == nil || a.live.Load().Revision != s.Revision ||
+		a.operational().Name != "Lobby" || !a.operational().Values.CEC || !a.operational().Values.Serial ||
+		a.config.Agent.ID != "" || a.session.id != "" || a.transportConnected.Load() {
 		t.Fatal("failed to restore settings without granting access")
 	}
 	data, err := os.ReadFile(filepath.Join(a.outputDir, "request"))

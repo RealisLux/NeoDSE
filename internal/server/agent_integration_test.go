@@ -608,7 +608,7 @@ func unpairedFixture(t *testing.T, h *httptest.Server, id string) (config.Agent,
 	if err = os.WriteFile(certPath, cert, 0644); err != nil {
 		t.Fatal(err)
 	}
-	cfg := config.Agent{Agent: config.AgentSettings{ID: id, TLSCert: certPath, TLSKey: keyPath, PinnedCertificate: string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: h.Certificate().Raw}))}, Transport: config.Endpoint{URL: "wss" + strings.TrimPrefix(h.URL, "https")}, CEC: config.CECSettings{Device: "/dev/cec0"}}
+	cfg := config.Agent{Agent: config.AgentSettings{ID: id, TLSCert: certPath, TLSKey: keyPath, PinnedCertificate: string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: h.Certificate().Raw}))}, Transport: config.Endpoint{URL: "wss" + strings.TrimPrefix(h.URL, "https")}}
 	client, _, err := device.Client(cfg.Agent)
 	if err != nil {
 		t.Fatal(err)

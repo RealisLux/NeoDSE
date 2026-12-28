@@ -146,8 +146,13 @@ func TestListenerClosePreservesAcceptedConnections(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Remove the fixture's terminal error so this Accept blocks until Close.
+	// Even a failed Accept may return a connection that needs closing.
 	<-queued.results
+	partial := newTrackedConn(t, "10.0.0.3:1000")
+	queued.results <- acceptResult{conn: partial, err: errAcceptDone}
+	if _, err := listener.Accept(); !errors.Is(err, errAcceptDone) || partial.closes.Load() != 1 {
+		t.Fatal("failed Accept did not release its connection")
+	}
 	accepted := make(chan error, 1)
 	go func() {
 		_, err := listener.Accept()

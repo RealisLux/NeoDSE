@@ -95,7 +95,8 @@ plaintext and encrypted controllers. Verify that fresh databases run
 `NDSE` databases record that baseline without recreating tables. Check that
 startup or unlock applies pending migrations atomically before serving and
 that a second start preserves data.
-Check rejection of pre-refactor `NDSG` databases and recovery from a failed migration.
+Check rejection of unmarked 1.0.x and pre-refactor `NDSG` databases without
+modifying them. Verify recovery from a failed migration.
 
 On installed clients, check that renderer state stays in the documented volatile
 `/run` directories and browser cookies and cache disappear after restart.
@@ -115,8 +116,8 @@ personal repositories, the workflow skips this gate and attestations.
    an annotated, signed tag; GitHub must verify its signature:
 
    ```bash
-   git tag --sign --file /path/to/release-notes.md v1.0.0 RELEASE_COMMIT
-   git push origin v1.0.0
+   git tag --sign --file docs/1.1.0.md v1.1.0 RELEASE_COMMIT
+   git push origin v1.1.0
    ```
 
    Replace the example version and `RELEASE_COMMIT` with the reviewed values.
@@ -129,7 +130,7 @@ personal repositories, the workflow skips this gate and attestations.
    attestations. Every filename must match the application version in the tag.
 
    ```bash
-   python3 scripts/check-release-assets.py release-assets --version 1.0.0 --manifest
+   python3 scripts/check-release-assets.py release-assets --version 1.1.0 --manifest
    ```
 
    The validator checks exact targets, regular files, complete nonduplicate
@@ -143,7 +144,7 @@ personal repositories, the workflow skips this gate and attestations.
 
    ```bash
    sha256sum --check SHA256SUMS
-   gh attestation verify NeoDSE-server_1.0.0_ubuntu26.04_amd64.deb --repo RealisLux/NeoDSE
+   gh attestation verify NeoDSE-server_1.1.0_ubuntu26.04_amd64.deb --repo RealisLux/NeoDSE
    ```
 
 6. Install verified packages on clean hosts and repeat readiness, enrollment,

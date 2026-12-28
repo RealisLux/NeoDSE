@@ -63,7 +63,8 @@ func TestPlaylistSyncRejectsNonexistentLocalTime(t *testing.T) {
 	r := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"start_at":"2026-03-29T02:30"}`))
 	r.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
-	s.handlePlaylistReconciliation(w, r, "display")
+	r.SetPathValue("agentId", "display")
+	s.handlePlaylistReconciliation(w, r)
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("nonexistent local time returned %d: %s", w.Code, w.Body.String())
 	}

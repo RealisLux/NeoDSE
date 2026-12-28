@@ -10,6 +10,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/RealisLux/NeoDSE/internal/auth"
 	"github.com/RealisLux/NeoDSE/internal/store"
@@ -56,13 +57,11 @@ const (
 
 // Principal is the authenticated identity installed by middleware.
 type Principal struct {
-	authority        auth.Session
-	profile          *browserProfile
-	grants           map[string][]string
-	ServiceAccountID string
-	Roles            map[Role]bool
-	ControllerAdmin  bool
-	TenantID         string
+	authority auth.Session
+	profile   *browserProfile
+	auth.Identity
+	Roles    map[Role]bool
+	TenantID string
 }
 
 // has reports whether assigned roles grant one coarse API capability.
@@ -126,14 +125,13 @@ func (s *Server) authMiddleware(next http.HandlerFunc) http.HandlerFunc {
 			return
 		}
 		if p.TenantID != "" {
-			p, err = s.loadTenant(r, p)
-			if err != nil {
+			if err := s.loadTenant(r.Context(), &p); err != nil {
 				status, message := http.StatusNotFound, "tenant not found"
 				if !errors.Is(err, store.ErrNotFound) {
 					status, message = http.StatusServiceUnavailable, "authorization unavailable"
 				}
 				writeAPIError(w, status, message)
-				s.logAPIOutcome(r, p.ServiceAccountID, status)
+				s.logAPIOutcome(r, p.AccountID, status)
 				return
 			}
 		}
@@ -141,7 +139,7 @@ func (s *Server) authMiddleware(next http.HandlerFunc) http.HandlerFunc {
 		tracked := &statusWriter{ResponseWriter: w, status: http.StatusOK}
 		next(tracked, authorized)
 		if tracked.status >= 400 || (r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions) {
-			s.logAPIOutcome(authorized, p.ServiceAccountID, tracked.status, tracked.fields...)
+			s.logAPIOutcome(authorized, p.AccountID, tracked.status, tracked.fields...)
 		}
 	}
 }
@@ -212,7 +210,7 @@ func (s *Server) authenticateRequest(r *http.Request) (Principal, error) {
 		browser.idle = s.now().Add(s.idleTimeout())
 		s.browserMu.Unlock()
 	}
-	p := Principal{ServiceAccountID: user.AccountID, ControllerAdmin: user.ControllerAdmin, TenantID: r.PathValue("tenantId"), grants: user.Grants, authority: authority}
+	p := Principal{Identity: user, TenantID: r.PathValue("tenantId"), authority: authority}
 	if browser != nil {
 		profile := browser.profile
 		if user.AccountName != "" {
@@ -223,25 +221,26 @@ func (s *Server) authenticateRequest(r *http.Request) (Principal, error) {
 	return p, nil
 }
 
-// loadTenant resolves permissions for exactly the tenant in the path.
-func (s *Server) loadTenant(r *http.Request, p Principal) (Principal, error) {
+// The directory grant map is authoritative even when empty. Both ordinary
+// requests and live streams must recheck access to the selected tenant.
+func (s *Server) loadTenant(ctx context.Context, p *Principal) error {
 	if !validHexBytes(p.TenantID, 16) {
-		return p, store.ErrNotFound
+		return store.ErrNotFound
 	}
-	if p.grants != nil {
-		t, err := s.visibleTenants(r, p, p.TenantID)
+	if p.Grants != nil {
+		tenants, err := s.visibleTenants(ctx, *p, p.TenantID)
 		if err != nil {
-			return p, err
+			return err
 		}
-		p.Roles = tenantRoleSet(t[0].Roles)
-		return p, nil
+		p.Roles = tenantRoleSet(tenants[0].Roles)
+		return nil
 	}
-	roles, err := s.store.TenantRoles(r.Context(), store.Authentication{AccountID: p.ServiceAccountID, ControllerAdmin: p.ControllerAdmin}, p.TenantID)
+	roles, err := s.store.TenantRoles(ctx, p.Authentication, p.TenantID)
 	if err != nil {
-		return p, err
+		return err
 	}
 	p.Roles = tenantRoleSet(roles)
-	return p, nil
+	return nil
 }
 
 func tenantRoleSet(roles []string) map[Role]bool {
@@ -274,13 +273,25 @@ func (s *Server) streamAuthorized(ctx context.Context, authority auth.Session, a
 	if err != nil {
 		return false
 	}
-	tenant := session.tenantID
-	roles := user.Grants[tenant]
-	if user.Grants == nil {
-		roles, err = s.store.TenantRoles(ctx, user.Authentication, tenant)
+	p := Principal{Identity: user, TenantID: session.tenantID}
+	return s.loadTenant(ctx, &p) == nil && p.has(required) && s.authenticatedSession(ctx, agent) == session
+}
+
+// startStream commits the response only after the agent and viewer are authorized.
+func (s *Server) startStream(w http.ResponseWriter, r *http.Request, contentType string, deadline time.Time) *http.ResponseController {
+	response := http.NewResponseController(w)
+	if response.SetWriteDeadline(deadline) != nil {
+		writeAPIError(w, http.StatusInternalServerError, "streaming unavailable")
+		return nil
 	}
-	if err != nil || !(Principal{Roles: tenantRoleSet(roles)}).has(required) {
-		return false
+	w.Header().Set("Content-Type", contentType)
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Accel-Buffering", "no")
+	w.WriteHeader(http.StatusOK)
+	p, _ := principalFor(r)
+	s.logAPIOutcome(r, p.AccountID, http.StatusOK)
+	if response.Flush() != nil {
+		return nil
 	}
-	return s.authenticatedSession(ctx, agent) == session
+	return response
 }

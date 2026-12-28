@@ -35,8 +35,8 @@ func TestConnectRevocationAndShutdown(t *testing.T) {
 				_ = json.NewEncoder(w).Encode(wire.AuthorizeResponse{Authenticated: true, Allowed: !revoked.Load()})
 			}))
 			defer backend.Close()
-			p := &Proxy{backendClient: backend.Client(), internalToken: "test", leaseDuration: 200 * time.Millisecond}
-			p.config.Proxy.BackendURL = backend.URL
+			p := testProxy(backend)
+			p.leaseDuration = 200 * time.Millisecond
 			upstreamClosed := make(chan struct{})
 			p.dialOverride = func(context.Context, string, string) (net.Conn, error) {
 				client, upstream := net.Pipe()
@@ -111,8 +111,8 @@ func TestActiveHTTPStreamsLoseAuthorization(t *testing.T) {
 				<-r.Context().Done()
 			}))
 			defer upstream.Close()
-			p := &Proxy{backendClient: backend.Client(), internalToken: "test", leaseDuration: 200 * time.Millisecond}
-			p.config.Proxy.BackendURL = backend.URL
+			p := testProxy(backend)
+			p.leaseDuration = 200 * time.Millisecond
 			upstreamURL, _ := url.Parse(upstream.URL)
 			p.proxyClient = &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
 				return (&net.Dialer{}).DialContext(ctx, network, upstreamURL.Host)
@@ -175,8 +175,7 @@ func TestShutdownInterruptsStalledHTTPUpload(t *testing.T) {
 		_, _ = io.Copy(io.Discard, r.Body)
 	}))
 	defer upstream.Close()
-	p := &Proxy{backendClient: backend.Client(), internalToken: "test"}
-	p.config.Proxy.BackendURL = backend.URL
+	p := testProxy(backend)
 	upstreamURL, _ := url.Parse(upstream.URL)
 	p.proxyClient = &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, network, upstreamURL.Host)
@@ -244,7 +243,7 @@ func TestLeaseExpiryInterruptsSlowRenewal(t *testing.T) {
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = io.Copy(io.Discard, r.Body); <-r.Context().Done() }))
 	defer backend.Close()
 	p := &Proxy{backendClient: backend.Client(), internalToken: "test", leaseDuration: 100 * time.Millisecond}
-	p.config.Proxy.BackendURL = backend.URL
+	p.backendURL = backend.URL
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	grant := wire.AuthorizeRequest{AgentID: "display", Token: strings.Repeat("ab", 32), Scheme: "https", Host: "example.com", Port: "443"}

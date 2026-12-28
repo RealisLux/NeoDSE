@@ -88,44 +88,37 @@ func (s *Store) Settings(ctx context.Context, tenant, id string) (DisplaySetting
 
 // SaveSettings rejects stale edits, including overrides based on obsolete defaults.
 func (s *Store) SaveSettings(ctx context.Context, tenant, id, version string, patch settings.Overrides, name *string) (DisplaySettings, error) {
-	var zero DisplaySettings
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return zero, err
-	}
-	defer tx.Rollback()
-	old, err := loadSettings(ctx, tx, tenant, id)
-	if err != nil {
-		return zero, err
-	}
-	if old.Version != version {
-		return zero, ErrConflict
-	}
-	if _, err = settings.Merge(old.Inherited, patch); err != nil {
-		return zero, err
-	}
-	if name != nil {
-		if id == "" || !identity.ValidFriendlyName(*name) {
-			return zero, settings.ErrInvalid
-		}
-		if _, err = tx.ExecContext(ctx, "UPDATE agent_credentials SET assigned_name=? WHERE tenant_id=? AND agent_id=?", *name, tenant, id); err != nil {
+	return inTx(ctx, s.db, func(tx *sql.Tx) (DisplaySettings, error) {
+		var zero DisplaySettings
+		old, err := loadSettings(ctx, tx, tenant, id)
+		if err != nil {
 			return zero, err
 		}
-	}
-	raw, err := json.Marshal(patch)
-	if err != nil {
-		return zero, err
-	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO display_settings(tenant_id,agent_id,overrides,version) VALUES(?,nullif(?,''),?,?)
+		if old.Version != version {
+			return zero, ErrConflict
+		}
+		if _, err = settings.Merge(old.Inherited, patch); err != nil {
+			return zero, err
+		}
+		if name != nil {
+			if id == "" || !identity.ValidFriendlyName(*name) {
+				return zero, settings.ErrInvalid
+			}
+			if _, err = tx.ExecContext(ctx, "UPDATE agent_credentials SET assigned_name=? WHERE tenant_id=? AND agent_id=?", *name, tenant, id); err != nil {
+				return zero, err
+			}
+		}
+		raw, err := json.Marshal(patch)
+		if err != nil {
+			return zero, err
+		}
+		_, err = tx.ExecContext(ctx, `INSERT INTO display_settings(tenant_id,agent_id,overrides,version) VALUES(?,nullif(?,''),?,?)
  ON CONFLICT DO UPDATE SET overrides=excluded.overrides,version=excluded.version`, tenant, id, string(raw), identity.RandomHex(16))
-	if err != nil {
-		return zero, mapSQLError(err)
-	}
-	result, err := loadSettings(ctx, tx, tenant, id)
-	if err != nil {
-		return zero, err
-	}
-	return result, tx.Commit()
+		if err != nil {
+			return zero, mapSQLError(err)
+		}
+		return loadSettings(ctx, tx, tenant, id)
+	})
 }
 
 type Sound struct {
@@ -135,20 +128,11 @@ type Sound struct {
 }
 
 func (s *Store) Sounds(ctx context.Context, tenant string) ([]Sound, error) {
-	rows, err := s.db.QueryContext(ctx, "SELECT digest,name,length(wav) FROM sounds WHERE tenant_id=? ORDER BY name", tenant)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []Sound{}
-	for rows.Next() {
+	return queryList(ctx, s.db, func(row rowScanner) (Sound, error) {
 		var item Sound
-		if err = rows.Scan(&item.ID, &item.Name, &item.Bytes); err != nil {
-			return nil, err
-		}
-		out = append(out, item)
-	}
-	return out, rows.Err()
+		err := row.Scan(&item.ID, &item.Name, &item.Bytes)
+		return item, err
+	}, "SELECT digest,name,length(wav) FROM sounds WHERE tenant_id=? ORDER BY name", tenant)
 }
 
 func (s *Store) AddSound(ctx context.Context, tenant, name string, wav []byte) (Sound, error) {

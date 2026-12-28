@@ -32,13 +32,9 @@ type proxyRequest struct {
 	cancel             context.CancelFunc
 	id                 uint64
 	started            time.Time
-	agentID            string
-	token              string
 	outcome            string
 	loggedAgentID      string
-	destinationHost    string
-	destinationPort    string
-	protocol           string
+	target             proxyTarget
 	bytesToDestination int64
 	bytesToClient      int64
 }
@@ -48,13 +44,6 @@ type proxyTarget struct {
 	host    string
 	port    string
 	address string
-}
-
-// setLoggedTarget records only a destination that the controller authenticated and validated.
-func setLoggedTarget(request *proxyRequest, target proxyTarget) {
-	request.destinationHost = target.host
-	request.destinationPort = target.port
-	request.protocol = target.scheme
 }
 
 // handleProxy applies connection limits and authentication before selecting one forwarding mode.
@@ -98,15 +87,14 @@ func (p *Proxy) handleProxy(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	var credentialReason string
-	request.agentID, request.token, credentialReason = p.proxyCredentials(r)
-	if credentialReason != "" {
+	agentID, token, ok := p.proxyCredentials(r)
+	if !ok {
 		request.outcome = "authentication_required"
 		writeProxyAuthenticationRequired(w)
 		return
 	}
 	if p.localSession != nil {
-		session := p.localSession(request.agentID, request.token)
+		session := p.localSession(agentID, token)
 		if session == nil || session.Err() != nil {
 			request.outcome = "authentication_required"
 			writeProxyAuthenticationRequired(w)
@@ -123,27 +111,23 @@ func (p *Proxy) handleProxy(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	release := p.authorizeTarget(w, &request, target)
+	release := p.authorizeTarget(w, &request, target, agentID, token)
 	if release == nil {
 		return
 	}
 	defer release()
 	if r.Method == http.MethodConnect {
-		p.handleConnect(w, &request, target)
+		p.handleConnect(w, &request)
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 16<<20)
-	p.forwardHTTP(w, r, &request, target)
+	p.forwardHTTP(w, r, &request)
 }
 
 // parseProxyTarget accepts a CONNECT authority or an absolute HTTP(S) URL.
 func parseProxyTarget(r *http.Request) (proxyTarget, error) {
 	if r.Method == http.MethodConnect {
-		target, err := parseConnectTarget(r.Host)
-		if err != nil {
-			return proxyTarget{}, errors.New("invalid CONNECT target")
-		}
-		return target, nil
+		return parseConnectTarget(r.Host)
 	}
 	if !r.URL.IsAbs() || r.URL.Hostname() == "" || r.URL.User != nil {
 		return proxyTarget{}, errors.New("absolute HTTP URL required")
@@ -155,15 +139,15 @@ func parseProxyTarget(r *http.Request) (proxyTarget, error) {
 }
 
 // authorizeTarget converts backend decisions into the only permitted client responses.
-func (p *Proxy) authorizeTarget(w http.ResponseWriter, request *proxyRequest, target proxyTarget) func() {
+func (p *Proxy) authorizeTarget(w http.ResponseWriter, request *proxyRequest, target proxyTarget, agentID, token string) func() {
 	issued := time.Now()
-	grant := wire.AuthorizeRequest{AgentID: request.agentID, Token: request.token, Host: target.host, Port: target.port, Scheme: target.scheme}
+	grant := wire.AuthorizeRequest{AgentID: agentID, Token: token, Host: target.host, Port: target.port, Scheme: target.scheme}
 	decision := p.authorize(request.ctx, request.id, grant)
 	switch decision {
 	case authorizationAllowed:
 		// Only the authority's authenticated identity may consume a display's
 		// quota. Bad credentials cannot reserve another display's slots.
-		if !p.acquireAgentConnection(request.agentID) {
+		if !p.acquireAgentConnection(agentID) {
 			request.outcome = "capacity_rejected"
 			p.logCapacityRejection("display", "proxy.max_agent_connections")
 			http.Error(w, "agent proxy capacity reached", http.StatusServiceUnavailable)
@@ -171,23 +155,21 @@ func (p *Proxy) authorizeTarget(w http.ResponseWriter, request *proxyRequest, ta
 		}
 		release := p.bindLease(request.cancel, grant, issued)
 		if release == nil {
-			p.releaseAgentConnection(request.agentID)
+			p.releaseAgentConnection(agentID)
 			request.outcome = "authorization_unavailable"
 			http.Error(w, "authorization unavailable", http.StatusServiceUnavailable)
 			return nil
 		}
-		setLoggedTarget(request, target)
-		request.loggedAgentID = request.agentID
+		request.loggedAgentID, request.target = agentID, target
 		return func() {
 			release()
-			p.releaseAgentConnection(request.agentID)
+			p.releaseAgentConnection(agentID)
 		}
 	case authorizationCredentialsRejected:
 		request.outcome = "authentication_required"
 		writeProxyAuthenticationRequired(w)
 	case authorizationDenied:
-		setLoggedTarget(request, target)
-		request.loggedAgentID = request.agentID
+		request.loggedAgentID, request.target = agentID, target
 		request.outcome = "authorization_denied"
 		http.Error(w, "forbidden", http.StatusForbidden)
 	default:
@@ -198,15 +180,15 @@ func (p *Proxy) authorizeTarget(w http.ResponseWriter, request *proxyRequest, ta
 }
 
 // forwardHTTP removes hop-by-hop data and streams one authorized upstream response.
-func (p *Proxy) forwardHTTP(w http.ResponseWriter, r *http.Request, request *proxyRequest, target proxyTarget) {
+func (p *Proxy) forwardHTTP(w http.ResponseWriter, r *http.Request, request *proxyRequest) {
 	outbound := r.Clone(r.Context())
 	outbound.RequestURI = ""
 	// Bind both the dial target and HTTP Host header to the destination the
 	// controller authorized. A client-supplied Host header must not select a
 	// different virtual host on a shared upstream address.
-	outbound.URL.Scheme = target.scheme
-	outbound.URL.Host = target.address
-	outbound.Host = target.address
+	outbound.URL.Scheme = request.target.scheme
+	outbound.URL.Host = request.target.address
+	outbound.Host = request.target.address
 	removeHopByHopHeaders(outbound.Header)
 	outbound.Trailer = nil
 
@@ -235,10 +217,10 @@ func (p *Proxy) forwardHTTP(w http.ResponseWriter, r *http.Request, request *pro
 }
 
 // handleConnect dials an authorized target and forwards the tunnel.
-func (p *Proxy) handleConnect(w http.ResponseWriter, request *proxyRequest, target proxyTarget) {
+func (p *Proxy) handleConnect(w http.ResponseWriter, request *proxyRequest) {
 	dialContext, cancel := context.WithTimeout(request.ctx, 10*time.Second)
 	defer cancel()
-	upstream, err := p.dialDestination(dialContext, "tcp", target.address)
+	upstream, err := p.dialDestination(dialContext, "tcp", request.target.address)
 	if err != nil {
 		request.outcome = upstreamOutcome(err)
 		http.Error(w, "upstream unavailable", http.StatusBadGateway)

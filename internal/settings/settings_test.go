@@ -32,6 +32,8 @@ func TestOverrides(t *testing.T) {
 		{"zoom": json.RawMessage("null")},
 		{"zoom": json.RawMessage("3.01")},
 		{"sound_critical": json.RawMessage(`"/tmp/sound.wav"`)},
+		{"log_level": json.RawMessage(`"trace"`)},
+		{"cec_adapter": json.RawMessage(`"video0"`)},
 		{"serial_port": json.RawMessage(`"../ttyUSB0"`)},
 		{"response_timeout_ms": json.RawMessage("99")},
 	} {

@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/RealisLux/NeoDSE/internal/cli"
 	"github.com/RealisLux/NeoDSE/internal/config"
 	"github.com/RealisLux/NeoDSE/internal/device"
 	"github.com/RealisLux/NeoDSE/internal/provisioning"
@@ -27,9 +28,7 @@ func agentBootstrapConfig(friendlyName string) config.Agent {
 		Agent: config.AgentSettings{
 			FriendlyName: friendlyName,
 			UISocket:     filepath.Join(config.DefaultRuntimeDir, "ui.sock"),
-			LogLevel:     "info",
 		},
-		CEC: config.CECSettings{Enabled: false, Device: "/dev/cec0"},
 	}
 }
 
@@ -119,20 +118,11 @@ func prepareAgentIdentity(path string, settings config.AgentSettings, create fun
 	return provisioning.AtomicWrite(settings.TLSCert, cert, 0o644)
 }
 
-var provisionCommands = []struct{ name, summary string }{
+var provisionCommands = cli.Commands{
 	{"prepare-identity", "Prepare the local device key and certificate for service startup"},
 	{"enroll", "Start this display and show its pairing code"},
 	{"trust-server", "Verify a renewed controller certificate locally"},
 	{"remove-config", "Stop the agent and remove its enrollment"},
-}
-
-func isProvisionCommand(name string) bool {
-	for _, cmd := range provisionCommands {
-		if name == cmd.name {
-			return true
-		}
-	}
-	return false
 }
 
 func runProvisionCommand(ctx context.Context, args []string, version string) error {

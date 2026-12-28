@@ -23,6 +23,13 @@ const (
 	displayChunkBytes = wire.MaxDisplayChunkBytes
 )
 
+// displayMu binds the prepared PAM credential to a single capture connection.
+type displayStream struct {
+	id, token string
+	expires   time.Time
+	conn      net.Conn
+}
+
 // handleDisplay dispatches one authenticated display-control frame from the controller.
 func (a *Agent) handleDisplay(message protocol.Display) error {
 	if !a.verifyDisplay(message) {
@@ -38,7 +45,7 @@ func (a *Agent) handleDisplay(message protocol.Display) error {
 	case "open":
 		return a.openDisplayStream(message.StreamID)
 	case "close":
-		a.closeDisplayStream(message.StreamID)
+		a.closeDisplayStream(message.StreamID, nil)
 		return nil
 	default:
 		return errors.New("invalid display relay action")
@@ -54,7 +61,7 @@ func (a *Agent) verifyDisplay(message protocol.Display) bool {
 		(message.Action != "prepare" && message.Action != "open" && message.Action != "close") {
 		return false
 	}
-	expected, err := protocol.SignDisplay(message, a.sessionKeys[keyderivation.TransportDisplay])
+	expected, err := protocol.SignDisplay(message, a.session.keys[keyderivation.TransportDisplay])
 	if err != nil || !protocol.Verify(message.Signature, expected) {
 		return false
 	}
@@ -62,14 +69,16 @@ func (a *Agent) verifyDisplay(message protocol.Display) bool {
 	if err != nil || !replay.Fresh(timestamp, time.Now().UTC(), wire.MaxClockSkew) {
 		return false
 	}
-	a.lastInboundSequence = message.Sequence
+	a.session.received = message.Sequence
 	return true
 }
 
 // openDisplayStream connects the prepared stream to Weston's loopback VNC listener.
 func (a *Agent) openDisplayStream(streamID string) error {
-	credential, ok := a.vncCredentialForStream(streamID)
-	if !ok {
+	a.displayMu.Lock()
+	prepared := a.display
+	a.displayMu.Unlock()
+	if prepared.id != streamID || prepared.conn != nil || prepared.token == "" || !time.Now().Before(prepared.expires) {
 		return a.sendDisplay(streamID, "error", nil, "VNC authentication credential expired")
 	}
 	configuration, err := loadVNCTLSConfig(vncCertificatePath)
@@ -77,22 +86,19 @@ func (a *Agent) openDisplayStream(streamID string) error {
 		a.infof("! VNC TLS trust unavailable: %v", err)
 		return a.sendDisplay(streamID, "error", nil, "local VNC TLS trust is unavailable")
 	}
-	connection, err := (&net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}).Dial("tcp4", displayVNCAddress)
+	connection, err := (&net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}).DialContext(a.ctx, "tcp4", displayVNCAddress)
 	if err != nil {
 		return a.sendDisplay(streamID, "error", nil, "local VNC service is unavailable")
 	}
 	a.displayMu.Lock()
-	if a.displayStreams == nil {
-		a.displayStreams = make(map[string]net.Conn)
-	}
-	if len(a.displayStreams) != 0 {
+	if a.display != prepared || !time.Now().Before(prepared.expires) {
 		a.displayMu.Unlock()
 		_ = connection.Close()
-		return a.sendDisplay(streamID, "error", nil, "another display viewer is active")
+		return a.sendDisplay(streamID, "error", nil, "VNC authentication credential expired")
 	}
-	a.displayStreams[streamID] = connection
+	a.display.conn = connection
 	a.displayMu.Unlock()
-	a.displayWorkers.Go(func() { a.captureDisplayStream(streamID, connection, credential, configuration) })
+	a.displayWorkers.Go(func() { a.captureDisplayStream(streamID, connection, prepared.token, configuration) })
 	return nil
 }
 
@@ -101,13 +107,13 @@ func (a *Agent) captureDisplayStream(streamID string, connection net.Conn, crede
 	viewer := newRFBViewer(connection, credential, configuration)
 	if err := viewer.initialize(); err != nil {
 		a.infof("! Read-only display initialization failed: %v", err)
-		a.removeDisplayStream(streamID, connection)
+		a.closeDisplayStream(streamID, connection)
 		_ = a.sendDisplay(streamID, "error", nil, boundedDiagnostic(err.Error(), 120))
 		return
 	}
 	a.infof("| Read-only display connected at %dx%d", viewer.width, viewer.height)
 	if err := a.sendDisplay(streamID, "open", nil, ""); err != nil {
-		a.removeDisplayStream(streamID, connection)
+		a.closeDisplayStream(streamID, connection)
 		return
 	}
 	for {
@@ -117,7 +123,7 @@ func (a *Agent) captureDisplayStream(streamID string, connection net.Conn, crede
 		}
 		if err != nil {
 			a.infof("! Read-only display capture closed: %v", err)
-			a.removeDisplayStream(streamID, connection)
+			a.closeDisplayStream(streamID, connection)
 			if errors.Is(err, net.ErrClosed) {
 				_ = a.sendDisplay(streamID, "close", nil, "")
 			} else {
@@ -147,39 +153,18 @@ func (a *Agent) sendDisplay(streamID, action string, data []byte, publicError st
 	})
 }
 
-// closeDisplayStream revokes credentials and closes the named active stream.
-func (a *Agent) closeDisplayStream(streamID string) {
-	a.revokeVNCCredentials(streamID)
+// An empty ID closes the whole session. A late worker must never close a
+// replacement viewer, even if the controller reused the same stream ID.
+func (a *Agent) closeDisplayStream(id string, expected net.Conn) {
 	a.displayMu.Lock()
-	connection := a.displayStreams[streamID]
-	delete(a.displayStreams, streamID)
-	a.displayMu.Unlock()
-	if connection != nil {
-		_ = connection.Close()
+	d := a.display
+	if (id != "" && d.id != id) || (expected != nil && d.conn != expected) {
+		a.displayMu.Unlock()
+		return
 	}
-}
-
-// removeDisplayStream removes a stream only when it still owns the expected connection.
-func (a *Agent) removeDisplayStream(streamID string, expected net.Conn) {
-	a.displayMu.Lock()
-	if a.displayStreams[streamID] == expected {
-		a.revokeVNCCredentials(streamID)
-		delete(a.displayStreams, streamID)
-	}
+	a.display = displayStream{}
 	a.displayMu.Unlock()
-	_ = expected.Close()
-}
-
-// closeDisplayStreams revokes and closes every stream during session teardown.
-func (a *Agent) closeDisplayStreams() {
-	a.displayMu.Lock()
-	streams := a.displayStreams
-	a.displayStreams = nil
-	a.displayMu.Unlock()
-	a.vncAuthMu.Lock()
-	clear(a.vncCredentials)
-	a.vncAuthMu.Unlock()
-	for _, connection := range streams {
-		_ = connection.Close()
+	if d.conn != nil {
+		_ = d.conn.Close()
 	}
 }

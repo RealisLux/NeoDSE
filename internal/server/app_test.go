@@ -39,7 +39,7 @@ func TestAPIDenialLogsRedactedOutcome(t *testing.T) {
 	var output bytes.Buffer
 	slog.SetDefault(slog.New(slog.NewTextHandler(&output, nil)))
 	t.Cleanup(func() { slog.SetDefault(original) })
-	server := newServer(Config{}, "test")
+	server := newServer(Config{})
 	server.verbose = true
 	request := httptest.NewRequest(http.MethodPost, testBase+"/agents/display-01/restart", nil)
 	request = request.WithContext(context.WithValue(request.Context(), requestIDContextKey{}, "request-1"))
@@ -240,7 +240,8 @@ func TestAPIAuditLogLevels(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			server := newConfiguredServer(cfg, "test", options)
+			cfg.Server.LogLevel = options.LogLevel(cfg.Server.LogLevel)
+			server := newServer(cfg)
 			server.store = base.store
 			for _, item := range []struct {
 				method        string
@@ -382,7 +383,7 @@ func TestServerDiagnosticLogLevels(t *testing.T) {
 		log.SetPrefix(originalPrefix)
 	})
 
-	server := newServer(Config{}, "test")
+	server := newServer(Config{})
 	server.verbosef("verbose message")
 	if output.Len() != 0 {
 		t.Fatalf("info level emitted diagnostic output: %q", output.String())
@@ -415,10 +416,11 @@ func TestPrincipalContextRejectsUntypedValues(t *testing.T) {
 	if _, ok := principalFor(untyped); ok {
 		t.Fatal("untyped authorization context was accepted")
 	}
-	want := Principal{ServiceAccountID: "account-01", Roles: map[Role]bool{RoleViewer: true}, TenantID: testTenant}
+	want := Principal{Roles: map[Role]bool{RoleViewer: true}, TenantID: testTenant}
+	want.AccountID = "account-01"
 	typed := request.WithContext(context.WithValue(request.Context(), authorizationContextKey{}, want))
 	got, ok := principalFor(typed)
-	if !ok || got.ServiceAccountID != want.ServiceAccountID || got.TenantID != testTenant || !got.Roles[RoleViewer] {
+	if !ok || got.AccountID != want.AccountID || got.TenantID != testTenant || !got.Roles[RoleViewer] {
 		t.Fatalf("typed principal = %#v, accepted=%t", got, ok)
 	}
 }
@@ -447,43 +449,6 @@ func TestSecurityHeaders(t *testing.T) {
 	}
 }
 
-// TestRouteRegistryContainsEveryDocumentedPath verifies route registry contains every documented path.
-func TestRouteRegistryContainsEveryDocumentedPath(t *testing.T) {
-	server := testServerWithAgents(t, Config{}, "display-01")
-	handler, token := testAPI(t, server)
-	paths := []string{
-		testBase + "/agents", testBase + "/agents/display-01", testBase + "/agents/display-01/state",
-		testBase + "/agents/display-01/restart", testBase + "/agents/display-01/reboot", testBase + "/agents/display-01/shutdown",
-		testBase + "/agents/display-01/proxy/revoke",
-		testBase + "/agents/display-01/display/on", testBase + "/agents/display-01/display/mute", testBase + "/agents/display-01/display/volume",
-		testBase + "/agents/display-01/playlist", testBase + "/agents/display-01/playlist/sync", testBase + "/agents/display-01/playlist/reload",
-		testBase + "/agents/display-01/sound/info", testBase + "/agents/display-01/serial",
-		testBase + "/agents/display-01/banner",
-		testBase + "/agents/display-01/border",
-		testBase + "/agents/broadcast/playlist", testBase + "/agents/broadcast/playlist/sync", testBase + "/agents/broadcast/playlist/reload",
-		testBase + "/agents/broadcast/display/on", testBase + "/agents/broadcast/display/mute", testBase + "/agents/broadcast/display/volume",
-		testBase + "/agents/broadcast/sound/info", testBase + "/agents/broadcast/serial",
-		testBase + "/agents/broadcast/banner",
-		testBase + "/agents/broadcast/border",
-		testBase + "/events/event-1",
-		testBase + "/agents/display-01/schedule",
-		"/api/v1/service-accounts", "/api/v1/service-accounts/account-1", "/api/v1/service-accounts/account-1/rotate-token",
-		testBase + "/system/status",
-	}
-	for _, path := range paths {
-		t.Run(path, func(t *testing.T) {
-			request := httptest.NewRequest(http.MethodOptions, path, nil)
-			request.Header.Set("Authorization", "Bearer "+token)
-			response := httptest.NewRecorder()
-			handler.ServeHTTP(response, request)
-			if response.Code != http.StatusMethodNotAllowed || response.Header().Get("Allow") == "" || !strings.HasPrefix(response.Header().Get("Content-Type"), "application/json") {
-				t.Fatalf("route response status=%d allow=%q type=%q body=%s", response.Code, response.Header().Get("Allow"), response.Header().Get("Content-Type"), response.Body.String())
-			}
-		})
-	}
-}
-
-// TestOpenAPIMethodsMatchRegisteredRoutes verifies open api methods match registered routes.
 func TestOpenAPIMethodsMatchRegisteredRoutes(t *testing.T) {
 	contents, err := os.ReadFile(filepath.Join("..", "swagger", "openapi.yaml"))
 	if err != nil {
@@ -497,6 +462,11 @@ func TestOpenAPIMethodsMatchRegisteredRoutes(t *testing.T) {
 	}
 	server := testServerWithAgents(t, Config{}, "display-01")
 	handler, token := testAPI(t, server)
+	for path := range server.apiRoutes() {
+		if _, ok := document.Paths["/api/v1"+path]; !ok {
+			t.Errorf("undocumented API path %s", path)
+		}
+	}
 	for template, operations := range document.Paths {
 		path := strings.ReplaceAll(concreteOpenAPIPath(template), "{tenantId}", testTenant)
 		routeHandler := handler
@@ -518,6 +488,11 @@ func TestOpenAPIMethodsMatchRegisteredRoutes(t *testing.T) {
 			routeHandler.ServeHTTP(response, request)
 			if response.Code != http.StatusMethodNotAllowed {
 				t.Fatalf("OPTIONS %s status=%d body=%s", path, response.Code, response.Body.String())
+			}
+			var body map[string]string
+			if response.Header().Get("Content-Type") != "application/json" || json.Unmarshal(response.Body.Bytes(), &body) != nil ||
+				body["code"] != "method_not_allowed" || body["message"] == "" || body["request_id"] == "" {
+				t.Fatalf("invalid error for OPTIONS %s: %s", path, response.Body.String())
 			}
 			if got, want := response.Header().Get("Allow"), strings.Join(methods, ", "); got != want {
 				t.Fatalf("OPTIONS %s Allow=%q, OpenAPI methods=%q", path, got, want)
@@ -586,82 +561,51 @@ func TestBroadcastReloadUsesContentCapability(t *testing.T) {
 	}
 }
 
-// TestBannerRouteDispatchesTypedTransientCommand verifies the public banner contract.
-func TestBannerRouteDispatchesTypedTransientCommand(t *testing.T) {
+func TestTransientCommandRoutes(t *testing.T) {
 	server := testServerWithAgents(t, Config{}, "display-01")
+	handler, token := testAPI(t, server)
 	var delivered protocol.Command
 	server.sendOverride = func(agentID string, frame protocol.Frame) error {
 		if agentID != "display-01" || frame.Type != "command" {
 			t.Errorf("delivery agent=%q frame=%#v", agentID, frame)
 		}
-		if err := protocol.Decode(frame.Payload, &delivered); err != nil {
-			return err
+		return protocol.Decode(frame.Payload, &delivered)
+	}
+	post := func(path, body string, status int, want any) string {
+		t.Helper()
+		delivered = protocol.Command{}
+		request := httptest.NewRequest(http.MethodPost, testBase+"/agents/display-01/"+path, strings.NewReader(body))
+		request.Header.Set("Authorization", "Bearer "+token)
+		if body != "" {
+			request.Header.Set("Content-Type", "application/json")
 		}
-		return nil
-	}
-	handler, token := testAPI(t, server)
-	request := httptest.NewRequest(http.MethodPost, testBase+"/agents/display-01/banner",
-		strings.NewReader(`{"message":"Maintenance soon","severity":"warning","duration_seconds":30}`))
-	request.Header.Set("Authorization", "Bearer "+token)
-	request.Header.Set("Content-Type", "application/json")
-	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, request)
-	server.dispatch.workers.Wait()
-	if response.Code != http.StatusAccepted {
-		t.Fatalf("banner status=%d body=%s", response.Code, response.Body.String())
-	}
-	want := instruction.NewCommand(instruction.BannerCommand{Message: "Maintenance soon", Severity: instruction.BannerWarning, DurationSeconds: 30})
-	if delivered.Command != want {
-		t.Fatalf("banner command=%#v want=%#v", delivered.Command, want)
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		server.dispatch.workers.Wait()
+		if response.Code != status || delivered.Command.Payload() != want {
+			t.Errorf("%s: status=%d body=%s command=%#v, want %d and %#v", path, response.Code, response.Body, delivered.Command, status, want)
+		}
+		return response.Body.String()
 	}
 
-	request = httptest.NewRequest(http.MethodPost, testBase+"/agents/display-01/banner",
-		strings.NewReader(`{"message":"bad","severity":"error","duration_seconds":30}`))
-	request.Header.Set("Authorization", "Bearer "+token)
-	request.Header.Set("Content-Type", "application/json")
-	response = httptest.NewRecorder()
-	handler.ServeHTTP(response, request)
-	server.dispatch.workers.Wait()
-	if response.Code != http.StatusBadRequest {
-		t.Fatalf("invalid banner status=%d body=%s", response.Code, response.Body.String())
-	}
-}
-
-// TestPlaylistReloadRouteDispatchesTypedOnlineCommand verifies the public
-// reload contract without mutating controller-authoritative playlist state.
-func TestPlaylistReloadRouteDispatchesTypedOnlineCommand(t *testing.T) {
-	server := testServerWithAgents(t, Config{}, "display-01")
-	var delivered protocol.Command
-	server.sendOverride = func(agentID string, frame protocol.Frame) error {
-		if agentID != "display-01" || frame.Type != "command" {
-			t.Errorf("delivery agent=%q frame=%#v", agentID, frame)
-		}
-		if err := protocol.Decode(frame.Payload, &delivered); err != nil {
-			return err
-		}
-		return nil
-	}
-	handler, token := testAPI(t, server)
-	request := httptest.NewRequest(http.MethodPost, testBase+"/agents/display-01/playlist/reload", nil)
-	request.Header.Set("Authorization", "Bearer "+token)
-	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, request)
-	server.dispatch.workers.Wait()
-	if response.Code != http.StatusAccepted {
-		t.Fatalf("reload status=%d body=%s", response.Code, response.Body.String())
-	}
-	if delivered.Command.Type() != instruction.CommandReload {
-		t.Fatalf("reload command=%#v", delivered.Command)
-	}
-
+	post("banner", `{"message":"Maintenance soon","severity":"warning","duration_seconds":30}`, 202,
+		instruction.BannerCommand{Message: "Maintenance soon", Severity: instruction.BannerWarning, DurationSeconds: 30})
+	post("banner", `{"message":"bad","severity":"error","duration_seconds":30}`, 400, nil)
+	post("banner", `null`, 400, nil)
+	post("display/on", "", 202, instruction.DisplayCommand{Operation: instruction.DisplayOn})
+	post("display/volume", `{"level":0}`, 202, instruction.DisplayVolumeCommand{Level: 0})
+	post("display/volume", `{"level":101}`, 400, nil)
+	post("display/volume", `{"level":"high"}`, 400, nil)
+	post("sound/info", "", 202, instruction.SoundCommand{Profile: instruction.SoundInfo})
+	post("sound/unknown", "", 400, nil)
+	post("serial", `{"command":"info"}`, 202, instruction.SerialCommand{Command: instruction.SerialInfo})
+	post("serial", `{"command":"relay","state":"on"}`, 400, nil)
+	post("serial", `{"raw":"command"}`, 400, nil)
+	post("unknown", "", 404, nil)
+	post("playlist/reload", "", 202, instruction.ReloadCommand{})
 	delete(server.sessions, "display-01")
-	request = httptest.NewRequest(http.MethodPost, testBase+"/agents/display-01/playlist/reload", nil)
-	request.Header.Set("Authorization", "Bearer "+token)
-	response = httptest.NewRecorder()
-	handler.ServeHTTP(response, request)
-	server.dispatch.workers.Wait()
-	if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), `"code":"agent_offline"`) {
-		t.Fatalf("offline reload status=%d body=%s", response.Code, response.Body.String())
+	if body := post("playlist/reload", "", 409, nil); !strings.Contains(body, `"code":"agent_offline"`) {
+		t.Fatalf("offline reload: %s", body)
 	}
 }
 
@@ -932,7 +876,7 @@ func testServerWithAgents(t *testing.T, cfg Config, agents ...string) *Server {
 	if cfg.Server.Database == "" {
 		cfg.Server.Database = filepath.Join(t.TempDir(), "controller.db")
 	}
-	server := newServer(cfg, "test")
+	server := newServer(cfg)
 	database, err := store.Create(context.Background(), cfg.Server.Database, testDatabaseKey)
 	if err != nil {
 		t.Fatal(err)
@@ -956,7 +900,7 @@ func testServerWithAgents(t *testing.T, cfg Config, agents ...string) *Server {
 		if err != nil {
 			t.Fatal(err)
 		}
-		server.sessions[id] = &agentSession{tenantID: testTenant, id: "test-session-" + id, credential: fingerprint, keys: keys}
+		server.sessions[id] = &agentSession{done: make(chan struct{}), tenantID: testTenant, id: "test-session-" + id, credential: fingerprint, keys: keys}
 	}
 	return server
 }

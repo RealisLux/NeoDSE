@@ -95,24 +95,16 @@ func (store *Store) CreateAccount(ctx context.Context, input AccountInput, requi
 
 // ReplaceAccount updates global identity attributes independently of tenant grants.
 func (store *Store) ReplaceAccount(ctx context.Context, id string, input AccountInput, now time.Time) (Account, error) {
-	tx, err := store.db.BeginTx(ctx, nil)
-	if err != nil {
-		return Account{}, err
-	}
-	defer tx.Rollback()
-	result, err := tx.ExecContext(ctx, `UPDATE service_accounts SET name=?,description=?,controller_admin=?,expires_at=?,disabled=?,updated_at=?,local_version=CASE WHEN local AND ? THEN ? ELSE local_version END WHERE id=?`,
-		input.Name, input.Description, input.ControllerAdmin, accountExpiry(input.ExpiresAt), input.Disabled, storeTimestamp(now), input.Disabled, identity.RandomHex(16), id)
-	if err := requireChanged(result, err); err != nil {
-		return Account{}, mapSQLError(err)
-	}
-	account, err := scanAccount(tx.QueryRowContext(ctx, accountByID, id))
-	if err != nil {
-		return Account{}, err
-	}
-	if err := tx.Commit(); err != nil {
-		return Account{}, err
-	}
-	return account, nil
+	return inTx(ctx, store.db, func(tx *sql.Tx) (Account, error) {
+		result, err := tx.ExecContext(ctx, `UPDATE service_accounts SET name=?,description=?,controller_admin=?,
+			expires_at=?,disabled=?,updated_at=?,local_version=CASE WHEN local AND ? THEN ? ELSE local_version END WHERE id=?`,
+			input.Name, input.Description, input.ControllerAdmin, accountExpiry(input.ExpiresAt), input.Disabled,
+			storeTimestamp(now), input.Disabled, identity.RandomHex(16), id)
+		if err := requireChanged(result, err); err != nil {
+			return Account{}, mapSQLError(err)
+		}
+		return scanAccount(tx.QueryRowContext(ctx, accountByID, id))
+	})
 }
 
 // RotateAccountToken replaces token material and returns the new token exactly once.
@@ -166,20 +158,7 @@ const accountByID = selectAccounts + ` WHERE id=?`
 
 // Accounts lists public account projections in stable name order.
 func (store *Store) Accounts(ctx context.Context) ([]Account, error) {
-	rows, err := store.db.QueryContext(ctx, selectAccounts+` ORDER BY name`)
-	if err != nil {
-		return nil, mapSQLError(err)
-	}
-	defer rows.Close()
-	accounts := make([]Account, 0)
-	for rows.Next() {
-		account, err := scanAccount(rows)
-		if err != nil {
-			return nil, err
-		}
-		accounts = append(accounts, account)
-	}
-	return accounts, rows.Err()
+	return queryList(ctx, store.db, scanAccount, selectAccounts+` ORDER BY name`)
 }
 
 // Account returns one public account projection.
@@ -214,38 +193,32 @@ func scanAccount(row rowScanner) (Account, error) {
 
 // AuthenticateAccountDigest revalidates a live capability without retaining its bearer secret.
 func (store *Store) AuthenticateAccountDigest(ctx context.Context, tokenID string, want [sha256.Size]byte, now time.Time) (Authentication, error) {
-	tx, err := store.db.BeginTx(ctx, nil)
-	if err != nil {
-		return Authentication{}, mapSQLError(err)
-	}
-	defer tx.Rollback()
-	var authentication Authentication
-	var digest []byte
-	var disabled bool
-	var expiry sql.NullString
-	err = tx.QueryRowContext(ctx, `SELECT id,token_hash,disabled,controller_admin,expires_at FROM service_accounts WHERE token_id=? AND local=0`, tokenID).Scan(
-		&authentication.AccountID, &digest, &disabled, &authentication.ControllerAdmin, &expiry)
-	if errors.Is(err, sql.ErrNoRows) {
-		return Authentication{}, ErrNotFound
-	}
-	if err != nil {
-		return Authentication{}, fmt.Errorf("%w: authenticate account: %v", ErrUnavailable, err)
-	}
-	if disabled || !hmac.Equal(digest, want[:]) {
-		return Authentication{}, ErrNotFound
-	}
-	if expiry.Valid {
-		deadline, parseErr := time.Parse(time.RFC3339, expiry.String)
-		if parseErr != nil || !deadline.After(now) {
+	return inTx(ctx, store.db, func(tx *sql.Tx) (Authentication, error) {
+		var authentication Authentication
+		var digest []byte
+		var disabled bool
+		var expiry sql.NullString
+		err := tx.QueryRowContext(ctx, `SELECT id,token_hash,disabled,controller_admin,expires_at FROM service_accounts WHERE token_id=? AND local=0`, tokenID).Scan(
+			&authentication.AccountID, &digest, &disabled, &authentication.ControllerAdmin, &expiry)
+		if errors.Is(err, sql.ErrNoRows) {
 			return Authentication{}, ErrNotFound
 		}
-	}
-	_, err = tx.ExecContext(ctx, `UPDATE service_accounts SET last_used_at=? WHERE id=? AND (last_used_at IS NULL OR last_used_at<?)`,
-		storeTimestamp(now), authentication.AccountID, storeTimestamp(now.Add(-5*time.Minute)))
-	if err != nil {
-		return Authentication{}, mapSQLError(err)
-	}
-	return authentication, mapSQLError(tx.Commit())
+		if err != nil {
+			return Authentication{}, fmt.Errorf("%w: authenticate account: %v", ErrUnavailable, err)
+		}
+		if disabled || !hmac.Equal(digest, want[:]) {
+			return Authentication{}, ErrNotFound
+		}
+		if expiry.Valid {
+			deadline, parseErr := time.Parse(time.RFC3339, expiry.String)
+			if parseErr != nil || !deadline.After(now) {
+				return Authentication{}, ErrNotFound
+			}
+		}
+		_, err = tx.ExecContext(ctx, `UPDATE service_accounts SET last_used_at=? WHERE id=? AND (last_used_at IS NULL OR last_used_at<?)`,
+			storeTimestamp(now), authentication.AccountID, storeTimestamp(now.Add(-5*time.Minute)))
+		return authentication, mapSQLError(err)
+	})
 }
 
 func newAccountToken() (id, token string, digest [sha256.Size]byte) {
