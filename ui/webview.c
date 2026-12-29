@@ -6,7 +6,6 @@
  */
 
 #include "renderer_state.h"
-#include "validation.h"
 
 static RendererState* current_renderer;
 
@@ -32,8 +31,7 @@ void webview_init(GMainLoop* main_loop)
     RendererState* state = g_new0(RendererState, 1);
     current_renderer = state;
     state->owner = g_thread_self();
-    state->webview_zoom_level = 1.0;
-    state->disconnect_grace_seconds = 5;
+    state->appearance = default_appearance();
 
     state->window = gtk_window_new();
     gtk_window_fullscreen(GTK_WINDOW(state->window));
@@ -41,8 +39,6 @@ void webview_init(GMainLoop* main_loop)
     state->stack = gtk_stack_new();
     gtk_overlay_set_child(overlay, state->stack);
     create_overlays(overlay);
-    create_status_logo(overlay);
-    create_border(overlay);
     create_waiting_screen();
     gtk_stack_add_named(GTK_STACK(state->stack), state->waiting_view, "default");
     gtk_window_set_child(GTK_WINDOW(state->window), GTK_WIDGET(overlay));
@@ -75,33 +71,31 @@ void webview_apply_settings(const DisplayAppearance* input)
 {
     /* Weston supplies integer scaling. Apply the remaining factor once to
      * the original settings, including views created after this update. */
-    DisplayAppearance adjusted = *input;
-    double factor = input->output_factor;
-    adjusted.zoom *= factor;
-    adjusted.logo_scale *= factor;
-    adjusted.clock_scale *= factor;
-    adjusted.name_scale *= factor;
-    adjusted.banner_scale *= factor;
-    adjusted.artwork_scale *= factor;
-    adjusted.border_width = MAX(1, (int)(input->border_width * factor + 0.5));
-    const DisplayAppearance* v = &adjusted;
     RendererState* state = renderer_state();
-    state->disconnect_grace_seconds = (guint)v->disconnect_grace_seconds;
-    if (state->webview_zoom_level != v->zoom)
+    DisplayAppearance* appearance = &state->appearance;
+    double previous_zoom = appearance->zoom;
+    gboolean flash_changed = appearance->border_flash != input->border_flash;
+    double factor = input->output_factor;
+    *appearance = *input;
+    appearance->zoom *= factor;
+    appearance->logo_scale *= factor;
+    appearance->clock_scale *= factor;
+    appearance->name_scale *= factor;
+    appearance->banner_scale *= factor;
+    appearance->artwork_scale *= factor;
+    appearance->border_width = MAX(1, (int)(input->border_width * factor + 0.5));
+    if (previous_zoom != appearance->zoom)
     {
-        state->webview_zoom_level = v->zoom;
-        for (int i = 0; i < MAX_VIEWS; i++)
+        for (int i = 0; i < state->playlist.count; i++)
         {
-            if (state->views[i] != NULL)
-            {
-                webkit_web_view_set_zoom_level(state->views[i], v->zoom);
-            }
+            webkit_web_view_set_zoom_level(state->views[i], appearance->zoom);
         }
     }
-    state->hide_logo = !v->logo;
-    resize_status_logo(v->logo_scale);
-    apply_waiting_settings(v);
-    apply_overlay_settings(v);
-    apply_border_settings(v);
+    if (flash_changed)
+    {
+        reschedule_border();
+    }
+    apply_overlay_settings();
+    apply_waiting_settings();
     update_overlays();
 }

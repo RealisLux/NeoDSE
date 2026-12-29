@@ -216,7 +216,7 @@ WebKitWebView* create_web_view(int index)
 
     /* Remote seats may lack initial keyboard focus. Playlist rotation focuses each active view. */
     gtk_widget_set_focusable(GTK_WIDGET(view), TRUE);
-    webkit_web_view_set_zoom_level(view, state->webview_zoom_level);
+    webkit_web_view_set_zoom_level(view, state->appearance.zoom);
     g_signal_connect(view, "authenticate", G_CALLBACK(proxy_authenticate_cb), NULL);
     g_signal_connect(view, "permission-request", G_CALLBACK(deny_permission), NULL);
     g_signal_connect(view, "script-dialog", G_CALLBACK(dismiss_script_dialog), NULL);

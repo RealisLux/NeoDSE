@@ -131,26 +131,16 @@ static gboolean update_from_clock(gpointer data)
         return G_SOURCE_CONTINUE;
     }
 
+    gint64 cycle = playlist->ends[playlist->count - 1];
+    /* Keep the first view visible if the schedule has no positive cycle. */
     int index = 0;
-    if (playlist->interval > 0)
+    if (cycle > 0)
     {
-        gint64 elapsed = (gint64)now - (gint64)playlist->start_time;
-        /* Derive position from the clock so delayed ticks cannot accumulate drift. */
-        gint64 ends[MAX_VIEWS];
-        gint64 cycle = 0;
-        for (int i = 0; i < playlist->count; i++)
+        /* Derive position from wall time so delayed ticks cannot accumulate drift. */
+        gint64 position = ((gint64)now - playlist->start_time) % cycle;
+        while (index + 1 < playlist->count && position >= playlist->ends[index])
         {
-            cycle += playlist->durations[i] ? playlist->durations[i] : playlist->interval;
-            ends[i] = cycle;
-        }
-        /* Keep the first view visible if the schedule has no positive cycle. */
-        if (cycle > 0)
-        {
-            gint64 position = elapsed % cycle;
-            while (index + 1 < playlist->count && position >= ends[index])
-            {
-                index++;
-            }
+            index++;
         }
     }
     GtkWidget* view = GTK_WIDGET(state->views[index]);
@@ -179,10 +169,10 @@ void playlist_connection_changed(void)
 
     /* One grace period covers every uninterrupted outage, even if its cause changes. */
     state->playlist_disconnected = disconnected;
-    if (disconnected && state->playlist.started && state->disconnect_grace_seconds > 0)
+    int grace = state->appearance.disconnect_grace_seconds;
+    if (disconnected && state->playlist.started && grace > 0)
     {
-        state->disconnect_timer
-            = g_timeout_add(state->disconnect_grace_seconds * 1000, expire_disconnect_grace, NULL);
+        state->disconnect_timer = g_timeout_add(grace * 1000, expire_disconnect_grace, NULL);
         return;
     }
     g_clear_handle_id(&state->disconnect_timer, g_source_remove);
@@ -192,14 +182,21 @@ void playlist_connection_changed(void)
 void playlist_sync(int interval, time_t start_time, FullscreenClock clock)
 {
     RendererState* state = renderer_state();
-    if (state->playlist.count == 0)
+    Playlist* playlist = &state->playlist;
+    if (playlist->count == 0)
     {
         return;
     }
     g_clear_handle_id(&state->rotation_timer, g_source_remove);
-    state->playlist.interval = interval;
-    state->playlist.start_time = start_time;
-    state->playlist.clock = clock;
+    playlist->start_time = start_time;
+    playlist->clock = clock;
+    /* Each zero duration inherits the current interval. Zero interval stops rotation. */
+    gint64 cycle = 0;
+    for (int i = 0; i < playlist->count; i++)
+    {
+        cycle += playlist->durations[i] ? playlist->durations[i] : interval;
+        playlist->ends[i] = interval > 0 ? cycle : 0;
+    }
     update_from_clock(NULL);
     update_overlays();
     state->rotation_timer = g_timeout_add_seconds(1, update_from_clock, NULL);
@@ -210,14 +207,15 @@ void playlist_apply(const char* const* urls, int count, int interval, const int*
 {
     RendererState* state = renderer_state();
     playlist_clear();
-    state->playlist.count = CLAMP(count, 0, MAX_VIEWS);
-    if (state->playlist.count == 0)
+    count = CLAMP(count, 0, MAX_VIEWS);
+    state->playlist.count = count;
+    if (count == 0)
     {
         show_waiting_screen();
         return;
     }
 
-    for (int i = 0; i < state->playlist.count; i++)
+    for (int i = 0; i < count; i++)
     {
         state->playlist.durations[i] = durations ? durations[i] : 0;
         WebKitWebView* view = create_web_view(i);
@@ -230,12 +228,12 @@ void playlist_apply(const char* const* urls, int count, int interval, const int*
     playlist_sync(interval, start_time, clock);
     if (state->playlist.started)
     {
-        g_print("[UI] Playlist activated count=%d interval=%d\n", state->playlist.count, interval);
+        g_print("[UI] Playlist activated count=%d interval=%d\n", count, interval);
     }
     else
     {
-        g_print("[UI] Playlist scheduled count=%d start_at=%" G_GINT64_FORMAT "\n",
-            state->playlist.count, (gint64)start_time);
+        g_print("[UI] Playlist scheduled count=%d start_at=%" G_GINT64_FORMAT "\n", count,
+            (gint64)start_time);
     }
 }
 

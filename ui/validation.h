@@ -13,7 +13,9 @@
 #include <stddef.h>
 #include <sys/types.h>
 
-/* Several pages rotate every 5-86400 seconds; a single page has interval 0. */
+#define NEODSE_SOCKET_DIRECTORY "/run/neodse"
+
+/* Several pages rotate every 5-86400 seconds. A single page has interval 0. */
 #define PLAYLIST_INTERVAL_MIN 5
 #define PLAYLIST_INTERVAL_MAX 86400
 #define PLAYLIST_START_MAX ((gint64)4102444800LL)
@@ -25,16 +27,16 @@ gboolean neodse_valid_remote_url(const char* value);
 /* Accepts only bounded loopback HTTP proxy endpoints with explicit ports. */
 gboolean neodse_valid_proxy_url(const char* value);
 
-/* Accepts a bounded agent identifier from the local control plane. */
+/* Accepts 1-32 ASCII letters, digits, '_' or '-'. The first character must be alphanumeric. */
 gboolean neodse_valid_agent_id(const char* value);
 
-/* Accepts a lowercase hexadecimal proxy token of the required length. */
+/* Accepts exactly 64 lowercase hexadecimal digits. */
 gboolean neodse_valid_proxy_token(const char* value);
 
-/* Accepts a bounded socket filename directly beneath the NeoDSE runtime directory. */
+/* Accepts a direct child of the runtime directory if the path and final NUL fit in maximum. */
 gboolean neodse_valid_socket_path(const char* value, size_t maximum);
 
-/* Accepts playlist intervals and start times within supported bounds. */
+/* Accepts zero or a valid rotation interval and a Unix start time in [0, PLAYLIST_START_MAX]. */
 gboolean neodse_valid_playlist_timing(gint64 interval, gint64 start_time);
 
 /* Accepts interval 0 for one page and a rotation interval for several pages. */

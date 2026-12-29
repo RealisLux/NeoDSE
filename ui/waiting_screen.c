@@ -15,6 +15,7 @@
 
 typedef enum
 {
+    SCENE_NONE,
     SCENE_STARTING,
     SCENE_PAIRING_REQUIRED,
     SCENE_PAIRING_CHECK,
@@ -75,24 +76,20 @@ struct WaitingScreen
     gint64 pairing_expiry;
     guint pairing_timer;
     char* pairing_device;
-    WaitingScene enrollment; /* SCENE_STARTING means no enrollment override. */
+    WaitingScene enrollment; /* SCENE_NONE lets connection and playlist state select the scene. */
     GtkWidget* details;
     GtkWidget* device_info;
-    gboolean show_details;
-    gboolean show_device;
     char* control_message;
     WaitingScene scene;
     GdkRGBA accent;
-    double artwork_scale;
-    double output_factor;
-    gboolean animation_enabled;
+    double label_scale;
     guint activity_timer;
     guint activity_phase;
 };
 
 static WaitingScene select_scene(const RendererState* state)
 {
-    if (state->waiting_screen && state->waiting_screen->enrollment != SCENE_STARTING)
+    if (state->waiting_screen->enrollment != SCENE_NONE)
     {
         return state->waiting_screen->enrollment;
     }
@@ -140,6 +137,12 @@ static void line(cairo_t* cr, double x1, double y1, double x2, double y2)
     cairo_line_to(cr, x2, y2);
 }
 
+static void circle(cairo_t* cr, double x, double y, double radius)
+{
+    cairo_new_sub_path(cr);
+    cairo_arc(cr, x, y, radius, 0, 2 * G_PI);
+}
+
 /* GTK retains this drawing node while the separate activity widget animates. */
 static void draw_artwork(GtkDrawingArea* area, cairo_t* cr, int width, int height, gpointer data)
 {
@@ -157,19 +160,13 @@ static void draw_artwork(GtkDrawingArea* area, cairo_t* cr, int width, int heigh
     cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 0.45);
     rounded_box(cr, 127, 22, 196, 110, 5);
     cairo_fill(cr);
-    const int tabs[] = { 150, 274 };
     cairo_set_source_rgb(cr, 0.25, 0.32, 0.42);
-    for (guint i = 0; i < G_N_ELEMENTS(tabs); i++)
-    {
-        rounded_box(cr, tabs[i], 5, 16, 16, 3);
-    }
+    rounded_box(cr, 150, 5, 16, 16, 3);
+    rounded_box(cr, 274, 5, 16, 16, 3);
     cairo_fill(cr);
     cairo_set_source_rgb(cr, 0.09, 0.13, 0.19);
-    for (guint i = 0; i < G_N_ELEMENTS(tabs); i++)
-    {
-        cairo_new_sub_path(cr);
-        cairo_arc(cr, tabs[i] + 8, 10, 2, 0, 2 * G_PI);
-    }
+    circle(cr, 158, 10, 2);
+    circle(cr, 282, 10, 2);
     cairo_fill(cr);
 
     /* Flat enclosure, narrow bezel and side cable. */
@@ -194,18 +191,17 @@ static void draw_artwork(GtkDrawingArea* area, cairo_t* cr, int width, int heigh
     gdk_cairo_set_source_rgba(cr, &screen->accent);
     rounded_box(cr, 17, 111, 10, 10, 3);
     rounded_box(cr, 116, 76, 11, 10, 2);
-    cairo_new_sub_path(cr);
-    cairo_arc(cr, 305, 122.5, 1.5, 0, 2 * G_PI);
+    circle(cr, 305, 122.5, 1.5);
     cairo_fill(cr);
     if (offline)
     {
         line(cr, 76, 75, 88, 87);
         line(cr, 76, 87, 88, 75);
         cairo_stroke(cr);
-        cairo_arc(cr, 220, 70, 22, 0, 2 * G_PI);
+        circle(cr, 220, 70, 22);
         line(cr, 220, 59, 220, 71);
         cairo_stroke(cr);
-        cairo_arc(cr, 220, 80, 1.5, 0, 2 * G_PI);
+        circle(cr, 220, 80, 1.5);
         cairo_fill(cr);
     }
     else if (waiting)
@@ -239,13 +235,13 @@ static void draw_activity(GtkDrawingArea* area, cairo_t* cr, int width, int heig
 {
     (void)area;
     const WaitingScreen* screen = data;
+    double factor = renderer_state()->appearance.output_factor;
+    const GdkRGBA* color = &screen->accent;
     for (guint dot = 0; dot < 3; dot++)
     {
-        const GdkRGBA* color = &screen->accent;
         cairo_set_source_rgba(
             cr, color->red, color->green, color->blue, dot == screen->activity_phase ? 1.0 : 0.30);
-        cairo_arc(cr, width / 2.0 + ((int)dot - 1) * 13 * screen->output_factor, height / 2.0,
-            3 * screen->output_factor, 0, 2 * G_PI);
+        circle(cr, width / 2.0 + ((int)dot - 1) * 13 * factor, height / 2.0, 3 * factor);
         cairo_fill(cr);
     }
 }
@@ -263,7 +259,7 @@ static void sync_activity(GtkWidget* widget, gpointer data)
     WaitingScreen* screen = data;
     gboolean enabled = FALSE;
     g_object_get(gtk_widget_get_settings(widget), "gtk-enable-animations", &enabled, NULL);
-    if (!enabled || !screen->animation_enabled || !gtk_widget_get_mapped(widget))
+    if (!enabled || !renderer_state()->appearance.animation || !gtk_widget_get_mapped(widget))
     {
         g_clear_handle_id(&screen->activity_timer, g_source_remove);
     }
@@ -280,31 +276,36 @@ static void activity_preference_changed(GObject* settings, GParamSpec* property,
     sync_activity(GTK_WIDGET(data), renderer_state()->waiting_screen);
 }
 
+static void set_class(GtkWidget* widget, const char* name, gboolean enabled)
+{
+    if (enabled)
+    {
+        gtk_widget_add_css_class(widget, name);
+    }
+    else
+    {
+        gtk_widget_remove_css_class(widget, name);
+    }
+}
+
 static void fit_artwork(GtkDrawingArea* area, int width, int height, gpointer data)
 {
     (void)area;
+    RendererState* state = renderer_state();
     WaitingScreen* screen = data;
-    double factor = screen->output_factor;
+    double factor = state->appearance.output_factor;
     gboolean compact = width < 640 * factor || height < 460 * factor;
     double artwork_height = height * (height < 360 * factor ? 0.23 : 0.34);
-    double fit_width = MIN(440.0 * screen->artwork_scale,
+    double fit_width = MIN(440.0 * state->appearance.artwork_scale,
         MIN(width - 2.0 * SCREEN_MARGIN * factor, artwork_height * ART_WIDTH / ART_HEIGHT));
     fit_width = MAX(1.0, fit_width);
     gtk_drawing_area_set_content_width(GTK_DRAWING_AREA(screen->artwork), (int)fit_width);
     gtk_drawing_area_set_content_height(
         GTK_DRAWING_AREA(screen->artwork), MAX(1, (int)(fit_width * ART_HEIGHT / ART_WIDTH)));
     gtk_box_set_spacing(GTK_BOX(screen->content), (int)((compact ? 4 : 8) * factor + 0.5));
-    if (compact)
-    {
-        gtk_widget_add_css_class(screen->content, "compact");
-    }
-    else
-    {
-        gtk_widget_remove_css_class(screen->content, "compact");
-    }
+    set_class(screen->content, "compact", compact);
 
     /* On compact outputs the optional diagnostics can sit level with the corner N. */
-    RendererState* state = renderer_state();
     int inset = 0;
     if (compact && state->status_logo != NULL)
     {
@@ -313,14 +314,8 @@ static void fit_artwork(GtkDrawingArea* area, int width, int height, gpointer da
             + gtk_widget_get_margin_end(logo);
         inset = CLAMP(footprint - SCREEN_MARGIN + 6, 0, width / 2);
     }
-    if (screen->details != NULL)
-    {
-        gtk_widget_set_margin_end(screen->details, inset);
-    }
-    if (screen->device_info != NULL)
-    {
-        gtk_widget_set_margin_end(screen->device_info, inset);
-    }
+    gtk_widget_set_margin_end(screen->details, inset);
+    gtk_widget_set_margin_end(screen->device_info, inset);
 }
 
 static void set_text(GtkWidget* label, const char* value)
@@ -342,63 +337,45 @@ static void refresh_scene(const RendererState* state)
         gdk_rgba_parse(&screen->accent, scenes[next].color);
         set_text(screen->title, scenes[next].title);
         set_text(screen->subtitle, scenes[next].subtitle);
+        set_class(screen->title, "pairing-code", next == SCENE_PAIRING);
+        gtk_widget_set_visible(screen->pairing_info, next == SCENE_PAIRING);
         gtk_widget_queue_draw(screen->artwork);
         gtk_widget_queue_draw(screen->activity);
         update_status_logo();
     }
-    gboolean pairing = next == SCENE_PAIRING;
-    gboolean enrolled = screen->enrollment == SCENE_STARTING;
-    gtk_widget_set_visible(screen->pairing_info, pairing);
-    gtk_widget_set_visible(screen->device_info, enrolled && screen->show_device);
-    if (pairing)
-    {
-        gtk_widget_add_css_class(screen->title, "pairing-code");
-    }
-    else
-    {
-        gtk_widget_remove_css_class(screen->title, "pairing-code");
-    }
-    if (screen->details != NULL)
-    {
-        const char* details = next == SCENE_PROXY_UNAVAILABLE
-            ? "Connection to the proxy lost — reconnecting automatically"
-            : next == SCENE_SCHEDULED ? NULL
-                                      : screen->control_message;
-        set_text(screen->details, details);
-        gtk_widget_set_visible(screen->details,
-            screen->show_details && enrolled && details != NULL && *details != '\0');
-    }
+
+    gboolean enrolled = screen->enrollment == SCENE_NONE;
+    const char* details = next == SCENE_PROXY_UNAVAILABLE
+        ? "Connection to the proxy lost — reconnecting automatically"
+        : next == SCENE_SCHEDULED ? NULL
+                                  : screen->control_message;
+    set_text(screen->details, details);
+    gtk_widget_set_visible(
+        screen->details, enrolled && state->appearance.status_message && details && *details);
+    gtk_widget_set_visible(screen->device_info, enrolled && state->appearance.device_info);
 }
 
-void apply_waiting_settings(const DisplayAppearance* v)
+void apply_waiting_settings(void)
 {
     RendererState* state = renderer_state();
     WaitingScreen* screen = state->waiting_screen;
-    screen->animation_enabled = v->animation;
-    screen->artwork_scale = v->artwork_scale;
-    if (screen->output_factor != v->output_factor)
+    double factor = state->appearance.output_factor;
+    if (screen->label_scale != factor)
     {
-        double factor = v->output_factor;
-        screen->output_factor = factor;
+        screen->label_scale = factor;
         GtkWidget* labels[] = { screen->title, screen->subtitle, screen->pairing_info,
             screen->details, screen->device_info };
-        PangoAttrList* attrs = pango_attr_list_new();
+        g_autoptr(PangoAttrList) attrs = pango_attr_list_new();
         pango_attr_list_insert(attrs, pango_attr_scale_new(factor));
         for (guint i = 0; i < G_N_ELEMENTS(labels); ++i)
         {
-            if (labels[i] != NULL)
-            {
-                gtk_label_set_attributes(GTK_LABEL(labels[i]), attrs);
-            }
+            gtk_label_set_attributes(GTK_LABEL(labels[i]), attrs);
         }
-        pango_attr_list_unref(attrs);
         gtk_widget_set_margin_start(screen->content, (int)(SCREEN_MARGIN * factor));
         gtk_widget_set_margin_end(screen->content, (int)(SCREEN_MARGIN * factor));
         gtk_drawing_area_set_content_width(GTK_DRAWING_AREA(screen->activity), (int)(44 * factor));
         gtk_drawing_area_set_content_height(GTK_DRAWING_AREA(screen->activity), (int)(12 * factor));
     }
-    screen->show_details = v->status_message;
-    screen->show_device = v->device_info;
     sync_activity(screen->activity, screen);
     if (gtk_widget_get_width(state->waiting_view) > 0)
     {
@@ -444,10 +421,7 @@ void webview_show_pairing(
     screen->pairing_expiry = expires_at;
     state->control_state = CONTROL_CONNECTING;
     set_text(state->friendly_name, "");
-    if (screen->device_info)
-    {
-        set_text(screen->device_info, "");
-    }
+    set_text(screen->device_info, "");
     if (state->playlist.count > 0)
     {
         webview_restore_default();
@@ -467,64 +441,15 @@ void webview_show_pairing(
     }
 }
 
-void webview_set_default_status(const char* agent_name, const char* friendly_name,
-    const char* agent_ip, const char* stage, const char* severity, const char* message,
-    gboolean proxy_failed)
+/* Only an approved agent starts the control worker, so its status ends pairing.
+ * Unrecognized stages leave the current enrollment scene intact. */
+static WaitingScene apply_stage(RendererState* state, const char* stage)
 {
-    RendererState* state = renderer_state();
-    gtk_label_set_text(GTK_LABEL(state->friendly_name), friendly_name != NULL ? friendly_name : "");
-    if (stage == NULL || *stage == '\0')
+    if (g_str_equal(stage, "enrollment_unavailable"))
     {
-        stage = DEFAULT_STATUS_STAGE;
-    }
-    if (severity == NULL || *severity == '\0')
-    {
-        severity = "info";
-    }
-    g_print("[UI] Waiting status stage=%s severity=%s\n", stage, severity);
-
-    WaitingScreen* screen = state->waiting_screen;
-    if (g_str_equal(stage, "pairing_required"))
-    {
-        screen->enrollment = SCENE_PAIRING_REQUIRED;
-    }
-    else if (g_str_equal(stage, "pairing_check"))
-    {
-        screen->enrollment = SCENE_PAIRING_CHECK;
-    }
-    else if (g_str_equal(stage, "pairing_pending"))
-    {
-        screen->enrollment = SCENE_PAIRING_PENDING;
-    }
-    else if (g_str_equal(stage, "pairing_disabled"))
-    {
-        screen->enrollment = SCENE_PAIRING_DISABLED;
-    }
-    else if (g_str_equal(stage, "enrollment_unavailable"))
-    {
-        screen->enrollment = SCENE_ENROLLMENT_UNAVAILABLE;
         state->control_state = CONTROL_DISCONNECTED;
+        return SCENE_ENROLLMENT_UNAVAILABLE;
     }
-    else if (g_str_equal(stage, "connecting_control") || g_str_equal(stage, DEFAULT_STATUS_STAGE)
-        || neodse_transport_failure_stage(stage))
-    {
-        /* Only an approved agent initializes the content and control workers. */
-        screen->enrollment = SCENE_STARTING;
-    }
-    if (screen->enrollment != SCENE_PAIRING)
-    {
-        g_clear_handle_id(&screen->pairing_timer, g_source_remove);
-        screen->pairing_expiry = 0;
-        g_clear_pointer(&screen->pairing_device, g_free);
-        set_text(screen->pairing_info, "");
-    }
-    if ((screen->enrollment == SCENE_PAIRING_REQUIRED || screen->enrollment == SCENE_PAIRING_PENDING
-            || screen->enrollment == SCENE_PAIRING_DISABLED)
-        && state->playlist.count > 0)
-    {
-        webview_restore_default();
-    }
-    state->proxy_relay_failure = proxy_failed;
     if (neodse_transport_failure_stage(stage))
     {
         state->control_state = CONTROL_DISCONNECTED;
@@ -541,18 +466,60 @@ void webview_set_default_status(const char* agent_name, const char* friendly_nam
     {
         state->control_state = CONTROL_CONNECTED;
     }
-    if (screen->details != NULL)
+    else
     {
-        g_set_str(&screen->control_message, message);
+        static const char* const stages[] = {
+            [SCENE_PAIRING_REQUIRED] = "pairing_required",
+            [SCENE_PAIRING_CHECK] = "pairing_check",
+            [SCENE_PAIRING_PENDING] = "pairing_pending",
+            [SCENE_PAIRING_DISABLED] = "pairing_disabled",
+        };
+        for (guint i = 0; i < G_N_ELEMENTS(stages); ++i)
+        {
+            if (g_strcmp0(stage, stages[i]) == 0)
+            {
+                return (WaitingScene)i;
+            }
+        }
+        return state->waiting_screen->enrollment;
     }
+    return SCENE_NONE;
+}
 
-    if (screen->device_info != NULL)
+static const char* nonempty(const char* text, const char* fallback)
+{
+    return text && *text ? text : fallback;
+}
+
+void webview_set_default_status(const DisplayStatus* status)
+{
+    RendererState* state = renderer_state();
+    WaitingScreen* screen = state->waiting_screen;
+    const char* stage = nonempty(status->stage, DEFAULT_STATUS_STAGE);
+    g_print(
+        "[UI] Waiting status stage=%s severity=%s\n", stage, nonempty(status->severity, "info"));
+
+    set_text(state->friendly_name, status->friendly_name);
+    screen->enrollment = apply_stage(state, stage);
+    if (screen->enrollment != SCENE_PAIRING)
     {
-        g_autofree char* info = g_strdup_printf("%s  •  LAN: %s",
-            agent_name && *agent_name ? agent_name : "Unknown agent",
-            agent_ip && *agent_ip ? agent_ip : "IP unavailable");
-        set_text(screen->device_info, info);
+        g_clear_handle_id(&screen->pairing_timer, g_source_remove);
+        screen->pairing_expiry = 0;
+        g_clear_pointer(&screen->pairing_device, g_free);
+        set_text(screen->pairing_info, "");
     }
+    if ((screen->enrollment == SCENE_PAIRING_REQUIRED || screen->enrollment == SCENE_PAIRING_PENDING
+            || screen->enrollment == SCENE_PAIRING_DISABLED)
+        && state->playlist.count > 0)
+    {
+        webview_restore_default();
+    }
+    state->proxy_relay_failure = status->proxy_failed;
+    g_set_str(&screen->control_message, status->message);
+    g_autofree char* info
+        = g_strdup_printf("%s  •  LAN: %s", nonempty(status->agent_name, "Unknown agent"),
+            nonempty(status->agent_ip, "IP unavailable"));
+    set_text(screen->device_info, info);
     if (gtk_stack_get_visible_child(GTK_STACK(state->stack)) == state->waiting_view)
     {
         refresh_scene(state);
@@ -561,9 +528,9 @@ void webview_set_default_status(const char* agent_name, const char* friendly_nam
     update_overlays();
 }
 
-static GtkWidget* append_label(GtkWidget* box, const char* style, const char* text)
+static GtkWidget* append_label(GtkWidget* box, const char* style)
 {
-    GtkWidget* label = gtk_label_new(text);
+    GtkWidget* label = gtk_label_new("");
     gtk_widget_add_css_class(label, style);
     gtk_label_set_wrap(GTK_LABEL(label), TRUE);
     gtk_label_set_wrap_mode(GTK_LABEL(label), PANGO_WRAP_WORD_CHAR);
@@ -575,7 +542,7 @@ static GtkWidget* append_label(GtkWidget* box, const char* style, const char* te
 
 static GtkWidget* append_diagnostic(GtkWidget* box, int lines)
 {
-    GtkWidget* label = append_label(box, "waiting-details", "");
+    GtkWidget* label = append_label(box, "waiting-details");
     gtk_label_set_ellipsize(GTK_LABEL(label), PANGO_ELLIPSIZE_END);
     gtk_label_set_lines(GTK_LABEL(label), lines);
     return label;
@@ -595,9 +562,6 @@ void create_waiting_screen(void)
     RendererState* state = renderer_state();
     WaitingScreen* screen = g_new0(WaitingScreen, 1);
     state->waiting_screen = screen;
-    screen->artwork_scale = 1.0;
-    screen->output_factor = 1.0;
-    screen->animation_enabled = TRUE;
     state->waiting_view = gtk_overlay_new();
     gtk_widget_add_css_class(state->waiting_view, "waiting-screen");
     /* A zero-minimum-size base keeps the overlay from resizing the fullscreen window. */
@@ -607,25 +571,15 @@ void create_waiting_screen(void)
     screen->content = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
     gtk_widget_set_halign(screen->content, GTK_ALIGN_CENTER);
     gtk_widget_set_valign(screen->content, GTK_ALIGN_CENTER);
-    gtk_widget_set_margin_start(screen->content, SCREEN_MARGIN);
-    gtk_widget_set_margin_end(screen->content, SCREEN_MARGIN);
     gtk_overlay_add_overlay(GTK_OVERLAY(state->waiting_view), screen->content);
 
     screen->artwork = append_drawing(screen, draw_artwork);
     g_signal_connect(base, "resize", G_CALLBACK(fit_artwork), screen);
 
-    screen->title = append_label(screen->content, "waiting-title", scenes[SCENE_STARTING].title);
-    screen->subtitle
-        = append_label(screen->content, "waiting-subtitle", scenes[SCENE_STARTING].subtitle);
-    gdk_rgba_parse(&screen->accent, scenes[SCENE_STARTING].color);
-
-    screen->pairing_info = append_label(screen->content, "waiting-details", "");
-    gtk_label_set_ellipsize(GTK_LABEL(screen->pairing_info), PANGO_ELLIPSIZE_END);
-    gtk_label_set_lines(GTK_LABEL(screen->pairing_info), 1);
-    gtk_widget_set_visible(screen->pairing_info, FALSE);
+    screen->title = append_label(screen->content, "waiting-title");
+    screen->subtitle = append_label(screen->content, "waiting-subtitle");
+    screen->pairing_info = append_diagnostic(screen->content, 1);
     screen->activity = append_drawing(screen, draw_activity);
-    gtk_drawing_area_set_content_width(GTK_DRAWING_AREA(screen->activity), 44);
-    gtk_drawing_area_set_content_height(GTK_DRAWING_AREA(screen->activity), 12);
     g_signal_connect(screen->activity, "map", G_CALLBACK(sync_activity), screen);
     g_signal_connect(screen->activity, "unmap", G_CALLBACK(sync_activity), screen);
     g_signal_connect_object(gtk_widget_get_settings(screen->activity),
@@ -633,21 +587,8 @@ void create_waiting_screen(void)
         0);
 
     screen->details = append_diagnostic(screen->content, 2);
-    if (screen->details != NULL)
-    {
-        gtk_widget_set_visible(screen->details, FALSE);
-    }
     screen->device_info = append_diagnostic(screen->content, 1);
-    gtk_widget_set_visible(screen->device_info, FALSE);
-
-    install_overlay_css(".waiting-screen { background-color: #0b1019; }"
-                        " .waiting-title { color: #f1f5fa; font-size: 54px; font-weight: 700; }"
-                        " .pairing-code { font-family: monospace; letter-spacing: 4px; }"
-                        " .waiting-subtitle { color: #b8c6d7; font-size: 20px; }"
-                        " .waiting-details { color: #9db1c9; font-size: 15px; }"
-                        " .compact .waiting-title { font-size: 28px; }"
-                        " .compact .waiting-subtitle { font-size: 15px; }"
-                        " .compact .waiting-details { font-size: 13px; }");
+    apply_waiting_settings();
 }
 
 /* The window has already unmapped and destroyed the screen widgets. */

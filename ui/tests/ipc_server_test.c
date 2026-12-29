@@ -22,10 +22,11 @@
 #include <sys/un.h>
 #include <unistd.h>
 
+#define TEST_SOCKET "/run/neodse/test.sock"
+
 static GMainLoop* main_loop;
 static gint receive_started;
 static gint accept_calls;
-static char* fixture_socket_path;
 static char* fixture_actual_path;
 static char* fixture_directory;
 static gboolean wrong_directory_owner;
@@ -37,21 +38,12 @@ static int fixture_directory_fd = -1;
 int __real_accept4(int socket, struct sockaddr* address, socklen_t* length, int flags);
 int __real_bind(int socket, const struct sockaddr* address, socklen_t length);
 int __real_open(const char* path, int flags, ...);
-int __real_openat(int directory, const char* path, int flags, ...);
+int __real_fstatat(int directory, const char* path, struct stat* information, int flags);
 int __real_fstat(int fd, struct stat* information);
 int __real_fchmodat(int directory, const char* path, mode_t mode, int flags);
 int __open_2(const char* path, int flags);
-int __openat_2(int directory, const char* path, int flags);
 
-/* fixture_path redirects only this test's socket into its private temporary directory. */
-static const char* fixture_path(const char* path)
-{
-    return fixture_socket_path != NULL && strcmp(path, fixture_socket_path) == 0
-        ? fixture_actual_path
-        : path;
-}
-
-/* __wrap_accept4 counts listener wakeups while delegating to the real call. */
+/* Count real accept attempts to detect a busy loop during descriptor exhaustion. */
 int __wrap_accept4(int socket, struct sockaddr* address, socklen_t* length, int flags)
 {
     g_atomic_int_inc(&accept_calls);
@@ -61,19 +53,14 @@ int __wrap_accept4(int socket, struct sockaddr* address, socklen_t* length, int 
 /* __wrap_bind preserves production socket validation while isolating filesystem writes. */
 int __wrap_bind(int socket, const struct sockaddr* address, socklen_t length)
 {
-    if (address->sa_family == AF_UNIX && length == sizeof(struct sockaddr_un))
-    {
-        const struct sockaddr_un* original = (const struct sockaddr_un*)address;
-        const char* path = fixture_path(original->sun_path);
-        if (path != original->sun_path)
-        {
-            struct sockaddr_un redirected = *original;
-            g_assert_cmpuint(strlen(path), <, sizeof(redirected.sun_path));
-            g_strlcpy(redirected.sun_path, path, sizeof(redirected.sun_path));
-            return __real_bind(socket, (const struct sockaddr*)&redirected, sizeof(redirected));
-        }
-    }
-    return __real_bind(socket, address, length);
+    g_assert_cmpint(address->sa_family, ==, AF_UNIX);
+    g_assert_cmpuint(length, ==, sizeof(struct sockaddr_un));
+    const struct sockaddr_un* original = (const struct sockaddr_un*)address;
+    g_assert_cmpstr(original->sun_path, ==, TEST_SOCKET);
+    struct sockaddr_un redirected = { .sun_family = AF_UNIX };
+    g_assert_cmpuint(strlen(fixture_actual_path), <, sizeof(redirected.sun_path));
+    g_strlcpy(redirected.sun_path, fixture_actual_path, sizeof(redirected.sun_path));
+    return __real_bind(socket, (const struct sockaddr*)&redirected, length);
 }
 
 /* __wrap_open redirects the production directory while preserving its open flags. */
@@ -90,24 +77,20 @@ int __wrap_open(const char* path, int flags, ...)
     return __real_open(path, flags);
 }
 
-/* __wrap_openat preserves descriptor-relative lookups and injects a lookup failure. */
-int __wrap_openat(int directory, const char* path, int flags, ...)
+/* Clang's glibc fortification uses this symbol for opens without a mode. */
+int __wrap___open_2(const char* path, int flags) { return __wrap_open(path, flags); }
+
+/* Socket lookups must use the verified directory and leave symlinks unresolved. */
+int __wrap_fstatat(int directory, const char* path, struct stat* information, int flags)
 {
-    g_assert_cmpint(flags & O_CREAT, ==, 0);
-    if (directory == fixture_directory_fd && fail_socket_lookup)
+    g_assert_cmpint(directory, ==, fixture_directory_fd);
+    g_assert_cmpint(flags, ==, AT_SYMLINK_NOFOLLOW);
+    if (fail_socket_lookup)
     {
         errno = EACCES;
         return -1;
     }
-    return __real_openat(directory, path, flags);
-}
-
-/* Clang's glibc fortification uses these symbols for opens without a mode. */
-int __wrap___open_2(const char* path, int flags) { return __wrap_open(path, flags); }
-
-int __wrap___openat_2(int directory, const char* path, int flags)
-{
-    return __wrap_openat(directory, path, flags);
+    return __real_fstatat(directory, path, information, flags);
 }
 
 /* __wrap_fstat models an unsafe owner or an unavailable directory metadata lookup. */
@@ -151,8 +134,7 @@ struct passwd* __wrap_g_unix_get_passwd_entry(const char* name, GError** error)
 ssize_t ipc_receive_message(int client, char* buffer, size_t capacity)
 {
     g_atomic_int_set(&receive_started, TRUE);
-    ssize_t received = recv(client, buffer, capacity, 0);
-    return received < 0 ? -1 : received;
+    return recv(client, buffer, capacity, 0);
 }
 
 /* The lifecycle test does not enqueue renderer work. */
@@ -172,10 +154,7 @@ static void prepare_fixture(void)
     fixture_directory = g_dir_make_tmp("neodse-ipc-server-XXXXXX", &error);
     g_assert_no_error(error);
     g_assert_nonnull(fixture_directory);
-    fixture_socket_path = g_strdup_printf("/run/neodse/test-ipc-%d.sock", (int)getpid());
-    fixture_actual_path
-        = g_build_filename(fixture_directory, strrchr(fixture_socket_path, '/') + 1, NULL);
-    g_setenv("NEODSE_UI_SOCKET", fixture_socket_path, TRUE);
+    fixture_actual_path = g_build_filename(fixture_directory, "test.sock", NULL);
     g_atomic_int_set(&receive_started, FALSE);
 }
 
@@ -183,7 +162,7 @@ static void prepare_fixture(void)
 static const char* start_fixture(void)
 {
     prepare_fixture();
-    g_assert_true(ipc_start(main_loop));
+    g_assert_true(ipc_start(main_loop, TEST_SOCKET));
     return fixture_actual_path;
 }
 
@@ -191,11 +170,7 @@ static const char* start_fixture(void)
 static void finish_fixture(void)
 {
     g_assert_cmpint(access(fixture_actual_path, F_OK), !=, 0);
-    g_unsetenv("NEODSE_UI_SOCKET");
-    g_free(fixture_socket_path);
-    g_free(fixture_actual_path);
-    fixture_socket_path = NULL;
-    fixture_actual_path = NULL;
+    g_clear_pointer(&fixture_actual_path, g_free);
     fixture_directory_fd = -1;
     g_assert_cmpint(rmdir(fixture_directory), ==, 0);
     g_clear_pointer(&fixture_directory, g_free);
@@ -207,8 +182,7 @@ static int connect_client(const char* path, gint64 timeout)
     int client = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
     g_assert_cmpint(client, >=, 0);
 
-    struct sockaddr_un address = { 0 };
-    address.sun_family = AF_UNIX;
+    struct sockaddr_un address = { .sun_family = AF_UNIX };
     g_strlcpy(address.sun_path, path, sizeof(address.sun_path));
     g_assert_cmpint(connect(client, (struct sockaddr*)&address, sizeof(address)), ==, 0);
 
@@ -263,37 +237,35 @@ static void test_stale_socket(void)
     g_assert_cmpint(stale, >=, 0);
     struct sockaddr_un address = { .sun_family = AF_UNIX };
     g_strlcpy(address.sun_path, fixture_actual_path, sizeof(address.sun_path));
-    g_assert_cmpint(bind(stale, (struct sockaddr*)&address, sizeof(address)), ==, 0);
+    g_assert_cmpint(__real_bind(stale, (struct sockaddr*)&address, sizeof(address)), ==, 0);
     close(stale);
-    g_assert_true(ipc_start(main_loop));
+    g_assert_true(ipc_start(main_loop, TEST_SOCKET));
     ipc_stop();
     finish_fixture();
 }
 
-/* Exercise fortified entry points even on hosts whose headers still call open/openat. */
+/* Exercise the fortified entry point even on hosts whose headers call open. */
 static void test_fortified_opens(void)
 {
     prepare_fixture();
     int directory = __open_2("/run/neodse", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
     g_assert_cmpint(directory, >=, 0);
-    g_assert_true(g_file_set_contents(fixture_actual_path, "preserve", -1, NULL));
-    const char* name = strrchr(fixture_socket_path, '/') + 1;
-    int entry = __openat_2(directory, name, O_PATH | O_NOFOLLOW | O_CLOEXEC);
-    g_assert_cmpint(entry, >=, 0);
-    close(entry);
-    fail_socket_lookup = TRUE;
-    g_assert_cmpint(__openat_2(directory, name, O_PATH | O_NOFOLLOW | O_CLOEXEC), ==, -1);
-    g_assert_cmpint(errno, ==, EACCES);
-    fail_socket_lookup = FALSE;
+    g_assert_cmpint(directory, ==, fixture_directory_fd);
     close(directory);
-    g_assert_cmpint(unlink(fixture_actual_path), ==, 0);
     finish_fixture();
+}
+
+static void assert_preserved(const char* path)
+{
+    g_autofree char* contents = NULL;
+    g_assert_true(g_file_get_contents(path, &contents, NULL, NULL));
+    g_assert_cmpstr(contents, ==, "preserve");
 }
 
 static void test_refuse_existing_entry(gconstpointer kind)
 {
     prepare_fixture();
-    char* target = g_build_filename(fixture_directory, "target", NULL);
+    g_autofree char* target = g_build_filename(fixture_directory, "target", NULL);
     g_assert_true(g_file_set_contents(target, "preserve", -1, NULL));
     if (strcmp(kind, "symlink") == 0)
     {
@@ -307,28 +279,17 @@ static void test_refuse_existing_entry(gconstpointer kind)
     {
         g_assert_true(g_file_set_contents(fixture_actual_path, "preserve", -1, NULL));
     }
-    struct stat entry;
+    struct stat original, entry;
+    g_assert_cmpint(lstat(fixture_actual_path, &original), ==, 0);
+    g_assert_false(ipc_start(main_loop, TEST_SOCKET));
     g_assert_cmpint(lstat(fixture_actual_path, &entry), ==, 0);
-    mode_t original_mode = entry.st_mode;
-    g_assert_false(ipc_start(main_loop));
-    g_assert_cmpint(lstat(fixture_actual_path, &entry), ==, 0);
-    if (strcmp(kind, "symlink") == 0)
+    g_assert_cmpuint(entry.st_ino, ==, original.st_ino);
+    g_assert_cmpuint(entry.st_mode, ==, original.st_mode);
+    assert_preserved(target);
+    if (S_ISREG(entry.st_mode))
     {
-        g_assert_true(S_ISLNK(entry.st_mode));
+        assert_preserved(fixture_actual_path);
     }
-    else if (strcmp(kind, "directory") == 0)
-    {
-        g_assert_true(S_ISDIR(entry.st_mode));
-    }
-    else
-    {
-        g_assert_true(S_ISREG(entry.st_mode));
-    }
-    char* contents = NULL;
-    g_assert_true(g_file_get_contents(target, &contents, NULL, NULL));
-    g_assert_cmpstr(contents, ==, "preserve");
-    g_free(contents);
-    g_assert_cmpuint(entry.st_mode, ==, original_mode);
     if (S_ISDIR(entry.st_mode))
     {
         g_assert_cmpint(rmdir(fixture_actual_path), ==, 0);
@@ -338,7 +299,6 @@ static void test_refuse_existing_entry(gconstpointer kind)
         g_assert_cmpint(unlink(fixture_actual_path), ==, 0);
     }
     g_assert_cmpint(unlink(target), ==, 0);
-    g_free(target);
     finish_fixture();
 }
 
@@ -350,14 +310,11 @@ static void test_unsafe_directory(gconstpointer kind)
     fail_directory_stat = strcmp(kind, "stat") == 0;
     mode_t mode = strcmp(kind, "group") == 0 ? 0770 : strcmp(kind, "world") == 0 ? 0702 : 0700;
     g_assert_cmpint(chmod(fixture_directory, mode), ==, 0);
-    g_assert_false(ipc_start(main_loop));
+    g_assert_false(ipc_start(main_loop, TEST_SOCKET));
     wrong_directory_owner = FALSE;
     fail_directory_stat = FALSE;
     g_assert_cmpint(chmod(fixture_directory, 0700), ==, 0);
-    char* contents = NULL;
-    g_assert_true(g_file_get_contents(fixture_actual_path, &contents, NULL, NULL));
-    g_assert_cmpstr(contents, ==, "preserve");
-    g_free(contents);
+    assert_preserved(fixture_actual_path);
     g_assert_cmpint(unlink(fixture_actual_path), ==, 0);
     finish_fixture();
 }
@@ -365,13 +322,12 @@ static void test_unsafe_directory(gconstpointer kind)
 static void test_symlink_directory(void)
 {
     prepare_fixture();
-    char* actual_directory = g_strconcat(fixture_directory, "-actual", NULL);
+    g_autofree char* actual_directory = g_strconcat(fixture_directory, "-actual", NULL);
     g_assert_cmpint(rename(fixture_directory, actual_directory), ==, 0);
     g_assert_cmpint(symlink(actual_directory, fixture_directory), ==, 0);
-    g_assert_false(ipc_start(main_loop));
+    g_assert_false(ipc_start(main_loop, TEST_SOCKET));
     g_assert_cmpint(unlink(fixture_directory), ==, 0);
     g_assert_cmpint(rename(actual_directory, fixture_directory), ==, 0);
-    g_free(actual_directory);
     finish_fixture();
 }
 
@@ -380,26 +336,28 @@ static void test_socket_failures(gconstpointer kind)
     prepare_fixture();
     fail_socket_lookup = strcmp(kind, "lookup") == 0;
     fail_socket_chmod = strcmp(kind, "chmod") == 0;
-    g_assert_false(ipc_start(main_loop));
+    g_assert_false(ipc_start(main_loop, TEST_SOCKET));
     fail_socket_lookup = FALSE;
     fail_socket_chmod = FALSE;
     /* Failure must release resources and allow a fresh start. */
     g_assert_cmpint(access(fixture_actual_path, F_OK), !=, 0);
-    g_assert_true(ipc_start(main_loop));
+    g_assert_true(ipc_start(main_loop, TEST_SOCKET));
     ipc_stop();
     finish_fixture();
 }
 
+/* Cleanup must use the original socket name even if the caller reuses its path buffer. */
 static void test_stop_captured_path(void)
 {
-    start_fixture();
-    char* replacement = g_build_filename(fixture_directory, "replacement.sock", NULL);
+    prepare_fixture();
+    char path[108] = TEST_SOCKET;
+    g_assert_true(ipc_start(main_loop, path));
+    g_autofree char* replacement = g_build_filename(fixture_directory, "replacement.sock", NULL);
     g_assert_true(g_file_set_contents(replacement, "preserve", -1, NULL));
-    g_setenv("NEODSE_UI_SOCKET", "/run/neodse/replacement.sock", TRUE);
+    g_strlcpy(path, "/run/neodse/replacement.sock", sizeof(path));
     ipc_stop();
     g_assert_true(g_file_test(replacement, G_FILE_TEST_IS_REGULAR));
     g_assert_cmpint(unlink(replacement), ==, 0);
-    g_free(replacement);
     finish_fixture();
 }
 

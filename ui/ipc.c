@@ -71,71 +71,43 @@ typedef struct
     int interval;
     int durations[MAX_VIEWS];
     time_t start_time;
-    const char* proxy_url;
-    const char* agent_id;
-    const char* token;
-    const char* agent_name;
-    const char* version;
+    const char *proxy_url, *agent_id, *token;
+    DisplayStatus status;
+    const char *code, *hostname, *version;
     gint64 pairing_expiry;
-    const char* friendly_name;
-    const char* agent_ip;
-    const char* stage;
-    const char* severity;
-    const char* text;
+    const char *text, *severity;
     guint duration_seconds;
-    gboolean proxy_failed;
+
     gint references;
-    GMutex mutex;
-    GCond condition;
+    gint cancelled;
     gboolean done;
     IpcResult result;
-    gboolean cancelled;
 } Message;
 
+/* The mutex protects each message's result and done flag. A single broadcast
+ * wakes all waiters on shutdown, even if GTK has stopped dispatching. */
+static GMutex application_mutex;
+static GCond completed;
 static gint shutting_down;
+
+void ipc_cancel_pending(void)
+{
+    g_mutex_lock(&application_mutex);
+    g_atomic_int_set(&shutting_down, TRUE);
+    g_cond_broadcast(&completed);
+    g_mutex_unlock(&application_mutex);
+}
 
 static void message_unref(Message* m)
 {
-    if (!g_atomic_int_dec_and_test(&m->references))
+    if (g_atomic_int_dec_and_test(&m->references))
     {
-        return;
+        json_node_unref(m->root);
+        free(m);
     }
-
-    json_node_unref(m->root);
-    g_cond_clear(&m->condition);
-    g_mutex_clear(&m->mutex);
-    free(m);
 }
 
-/* complete_message records the GTK result and wakes a waiting IPC request. */
-static void complete_message(Message* m, IpcResult result)
-{
-    g_mutex_lock(&m->mutex);
-    m->done = TRUE;
-    m->result = result;
-    g_cond_broadcast(&m->condition);
-    g_mutex_unlock(&m->mutex);
-}
-
-/* The GTK callback must skip work whose waiter already timed out. */
-static IpcResult wait_for_message(Message* m)
-{
-    gint64 deadline = g_get_monotonic_time() + (APPLY_TIMEOUT_SECONDS * G_TIME_SPAN_SECOND);
-    g_mutex_lock(&m->mutex);
-    gint64 now = g_get_monotonic_time();
-    while (!m->done && !g_atomic_int_get(&shutting_down) && now < deadline)
-    {
-        /* Poll for shutdown even if GTK has stopped dispatching callbacks. */
-        g_cond_wait_until(&m->condition, &m->mutex, MIN(deadline, now + 100000));
-        now = g_get_monotonic_time();
-    }
-    g_atomic_int_set(&m->cancelled, !m->done);
-    IpcResult result = m->done ? m->result : IPC_NOT_APPLIED;
-    g_mutex_unlock(&m->mutex);
-    return result;
-}
-
-static IpcResult apply_message(Message* m)
+static IpcResult apply_message(const Message* m)
 {
     if (g_atomic_int_get(&shutting_down) || g_atomic_int_get(&m->cancelled))
     {
@@ -153,11 +125,10 @@ static IpcResult apply_message(Message* m)
         webview_apply_settings(&m->settings);
         break;
     case UPDATE_PAIRING:
-        webview_show_pairing(m->text, m->agent_name, m->version, m->pairing_expiry);
+        webview_show_pairing(m->code, m->hostname, m->version, m->pairing_expiry);
         break;
     case UPDATE_STATUS:
-        webview_set_default_status(m->agent_name, m->friendly_name, m->agent_ip, m->stage,
-            m->severity, m->text, m->proxy_failed);
+        webview_set_default_status(&m->status);
         break;
     case UPDATE_BANNER:
         return webview_show_banner(m->text, m->severity, m->duration_seconds) ? IPC_ACCEPTED
@@ -192,20 +163,27 @@ static IpcResult apply_message(Message* m)
     return IPC_ACCEPTED;
 }
 
-static gboolean queue_message_idle(gpointer data)
+static gboolean apply_on_main_thread(gpointer data)
 {
     Message* m = data;
-    complete_message(m, apply_message(m));
+    IpcResult result = apply_message(m);
+    g_mutex_lock(&application_mutex);
+    m->result = result;
+    m->done = TRUE;
+    g_cond_broadcast(&completed);
+    g_mutex_unlock(&application_mutex);
     message_unref(m);
     return G_SOURCE_REMOVE;
 }
 
+static GType value_type(JsonNode* node)
+{
+    return node && JSON_NODE_HOLDS_VALUE(node) ? json_node_get_value_type(node) : G_TYPE_INVALID;
+}
+
 static const char* string_value(JsonNode* node)
 {
-    return node != NULL && JSON_NODE_HOLDS_VALUE(node)
-            && json_node_get_value_type(node) == G_TYPE_STRING
-        ? json_node_get_string(node)
-        : NULL;
+    return value_type(node) == G_TYPE_STRING ? json_node_get_string(node) : NULL;
 }
 
 static const char* string_member(JsonObject* obj, const char* name)
@@ -213,18 +191,17 @@ static const char* string_member(JsonObject* obj, const char* name)
     return string_value(json_object_get_member(obj, name));
 }
 
-/* All integer arguments are nonnegative. A present value of the wrong type must
- * fail validation even when the field would otherwise have a default. */
+/* Valid integers are nonnegative. A mistyped field yields -1, even when
+ * the caller supplies a default for an absent field. */
+static gint64 integer_value(JsonNode* node)
+{
+    return value_type(node) == G_TYPE_INT64 ? json_node_get_int(node) : -1;
+}
+
 static gint64 integer_member(JsonObject* obj, const char* name, gint64 fallback)
 {
     JsonNode* node = json_object_get_member(obj, name);
-    if (node == NULL)
-    {
-        return fallback;
-    }
-    return JSON_NODE_HOLDS_VALUE(node) && json_node_get_value_type(node) == G_TYPE_INT64
-        ? json_node_get_int(node)
-        : -1;
+    return node ? integer_value(node) : fallback;
 }
 
 static gboolean valid_alert_severity(const char* severity)
@@ -233,7 +210,7 @@ static gboolean valid_alert_severity(const char* severity)
         || g_strcmp0(severity, "critical") == 0;
 }
 
-static const char* status_string(
+static const char* bounded_string(
     JsonObject* obj, const char* name, const char* fallback, size_t limit)
 {
     JsonNode* node = json_object_get_member(obj, name);
@@ -244,7 +221,7 @@ static const char* status_string(
 static gboolean read_toggle(JsonObject* obj, const char* key, gboolean* value)
 {
     JsonNode* node = json_object_get_member(obj, key);
-    if (!node || !JSON_NODE_HOLDS_VALUE(node) || json_node_get_value_type(node) != G_TYPE_BOOLEAN)
+    if (value_type(node) != G_TYPE_BOOLEAN)
     {
         return FALSE;
     }
@@ -252,26 +229,17 @@ static gboolean read_toggle(JsonObject* obj, const char* key, gboolean* value)
     return TRUE;
 }
 
-static gboolean read_status(JsonObject* obj, Message* m)
+static gboolean read_status(JsonObject* obj, DisplayStatus* status)
 {
-    m->agent_name = status_string(obj, "agent_name", "", STATUS_FIELD_MAX);
-    m->friendly_name = status_string(obj, "friendly_name", "", STATUS_FIELD_MAX);
-    m->agent_ip = status_string(obj, "agent_ip", "", STATUS_FIELD_MAX);
-    m->stage = status_string(obj, "stage", DEFAULT_STATUS_STAGE, STATUS_FIELD_MAX);
-    m->severity = status_string(obj, "severity", "info", STATUS_FIELD_MAX);
-    m->text = status_string(obj, "message", DEFAULT_STATUS_MESSAGE, STATUS_MESSAGE_MAX);
-    return m->agent_name && m->friendly_name && m->agent_ip && m->stage && m->text
-        && read_toggle(obj, "proxy_failed", &m->proxy_failed)
-        && (valid_alert_severity(m->severity) || g_strcmp0(m->severity, "success") == 0);
-}
-
-static gboolean has_nonspace(const char* text)
-{
-    while (g_ascii_isspace(*text))
-    {
-        text++;
-    }
-    return *text != '\0';
+    status->agent_name = bounded_string(obj, "agent_name", "", STATUS_FIELD_MAX);
+    status->friendly_name = bounded_string(obj, "friendly_name", "", STATUS_FIELD_MAX);
+    status->agent_ip = bounded_string(obj, "agent_ip", "", STATUS_FIELD_MAX);
+    status->stage = bounded_string(obj, "stage", DEFAULT_STATUS_STAGE, STATUS_FIELD_MAX);
+    status->severity = bounded_string(obj, "severity", "info", STATUS_FIELD_MAX);
+    status->message = bounded_string(obj, "message", DEFAULT_STATUS_MESSAGE, STATUS_MESSAGE_MAX);
+    return status->agent_name && status->friendly_name && status->agent_ip && status->stage
+        && status->message && read_toggle(obj, "proxy_failed", &status->proxy_failed)
+        && (valid_alert_severity(status->severity) || g_strcmp0(status->severity, "success") == 0);
 }
 
 static gboolean read_alert(JsonObject* obj, Message* m)
@@ -289,7 +257,8 @@ static gboolean read_alert(JsonObject* obj, Message* m)
     }
     m->text = string_member(obj, "message");
     return m->text != NULL && g_utf8_validate(m->text, -1, NULL)
-        && g_utf8_strlen(m->text, -1) <= BANNER_MESSAGE_MAX_CHARS && has_nonspace(m->text);
+        && g_utf8_strlen(m->text, -1) <= BANNER_MESSAGE_MAX_CHARS
+        && m->text[strspn(m->text, " \t\n\f\r")] != '\0';
 }
 
 static gboolean read_playback(JsonObject* obj, Message* m)
@@ -302,53 +271,40 @@ static gboolean read_playback(JsonObject* obj, Message* m)
         return FALSE;
     }
     m->interval = (int)interval;
-    m->start_time = (time_t)start;
+    m->start_time = playlist && start == 0 ? time(NULL) : (time_t)start;
     if (!playlist)
     {
         return TRUE;
     }
-    if (start == 0)
-    {
-        m->start_time = time(NULL);
-    }
-    JsonNode* urls = json_object_get_member(obj, "urls");
-    if (urls == NULL || !JSON_NODE_HOLDS_ARRAY(urls))
+
+    JsonNode* node = json_object_get_member(obj, "urls");
+    if (!node || !JSON_NODE_HOLDS_ARRAY(node))
     {
         return FALSE;
     }
-    JsonArray* array = json_node_get_array(urls);
-    guint count = json_array_get_length(array);
+    JsonArray* urls = json_node_get_array(node);
+    guint count = json_array_get_length(urls);
     if (count == 0 || count > MAX_VIEWS || !neodse_valid_playlist_interval(interval, count))
     {
         return FALSE;
     }
-    JsonNode* durations = json_object_get_member(obj, "durations");
-    if (durations)
+    node = json_object_get_member(obj, "durations");
+    JsonArray* durations = node && JSON_NODE_HOLDS_ARRAY(node) ? json_node_get_array(node) : NULL;
+    if (node && (!durations || count < 2 || json_array_get_length(durations) != count))
     {
-        if (count < 2 || !JSON_NODE_HOLDS_ARRAY(durations)
-            || json_array_get_length(json_node_get_array(durations)) != count)
-        {
-            return FALSE;
-        }
-        for (guint i = 0; i < count; i++)
-        {
-            JsonNode* node = json_array_get_element(json_node_get_array(durations), i);
-            if (!JSON_NODE_HOLDS_VALUE(node) || json_node_get_value_type(node) != G_TYPE_INT64
-                || !neodse_valid_playlist_timing(json_node_get_int(node), 0))
-            {
-                return FALSE;
-            }
-            m->durations[i] = (int)json_node_get_int(node);
-        }
+        return FALSE;
     }
+
     m->count = (int)count;
     for (guint i = 0; i < count; i++)
     {
-        m->urls[i] = string_value(json_array_get_element(array, i));
-        if (!neodse_valid_remote_url(m->urls[i]))
+        m->urls[i] = string_value(json_array_get_element(urls, i));
+        gint64 duration = durations ? integer_value(json_array_get_element(durations, i)) : 0;
+        if (!neodse_valid_remote_url(m->urls[i]) || !neodse_valid_playlist_timing(duration, 0))
         {
             return FALSE;
         }
+        m->durations[i] = (int)duration;
     }
     g_print("[IPC] Playlist accepted count=%d interval=%d start_at=%" G_GINT64_FORMAT "\n",
         m->count, m->interval, (gint64)m->start_time);
@@ -359,11 +315,7 @@ static gboolean read_factor(
     JsonObject* obj, const char* key, double* value, double minimum, double maximum)
 {
     JsonNode* node = json_object_get_member(obj, key);
-    if (!node || !JSON_NODE_HOLDS_VALUE(node))
-    {
-        return FALSE;
-    }
-    GType type = json_node_get_value_type(node);
+    GType type = value_type(node);
     if (type != G_TYPE_DOUBLE && type != G_TYPE_INT64)
     {
         return FALSE;
@@ -377,6 +329,11 @@ static gboolean read_scale(JsonObject* obj, const char* key, double* value)
     return read_factor(obj, key, value, 0.5, 3.0);
 }
 
+static JsonObject* object_value(JsonNode* node)
+{
+    return node && JSON_NODE_HOLDS_OBJECT(node) ? json_node_get_object(node) : NULL;
+}
+
 static gboolean read_fullscreen_clock(JsonObject* obj, FullscreenClock* clock)
 {
     JsonNode* overlays = json_object_get_member(obj, "overlays");
@@ -384,18 +341,13 @@ static gboolean read_fullscreen_clock(JsonObject* obj, FullscreenClock* clock)
     {
         return TRUE;
     }
-    if (!JSON_NODE_HOLDS_OBJECT(overlays)
-        || json_object_get_size(json_node_get_object(overlays)) != 1)
+    JsonObject* group = object_value(overlays);
+    if (!group || json_object_get_size(group) != 1)
     {
         return FALSE;
     }
-    JsonNode* node = json_object_get_member(json_node_get_object(overlays), "clock");
-    if (!node || !JSON_NODE_HOLDS_OBJECT(node))
-    {
-        return FALSE;
-    }
-    obj = json_node_get_object(node);
-    if (json_object_get_size(obj) != 5)
+    obj = object_value(json_object_get_member(group, "clock"));
+    if (!obj || json_object_get_size(obj) != 5)
     {
         return FALSE;
     }
@@ -444,14 +396,11 @@ static gboolean read_settings(JsonObject* obj, DisplayAppearance* v)
 
 static gboolean read_arguments(JsonObject* obj, Message* m)
 {
-    if (m->update == UPDATE_SETTINGS)
-    {
-        return read_settings(obj, &m->settings);
-    }
     JsonObjectIter iter;
     const char* member;
     json_object_iter_init(&iter, obj);
-    while (json_object_iter_next(&iter, &member, NULL))
+    /* read_settings requires every field and checks the exact size. */
+    while (m->update != UPDATE_SETTINGS && json_object_iter_next(&iter, &member, NULL))
     {
         if (strcmp(member, "cmd") != 0 && !g_strv_contains(commands[m->update].members, member))
         {
@@ -461,7 +410,7 @@ static gboolean read_arguments(JsonObject* obj, Message* m)
     switch (m->update)
     {
     case UPDATE_SETTINGS:
-        return FALSE;
+        return read_settings(obj, &m->settings);
     case UPDATE_DEFAULT:
     case UPDATE_RELOAD:
     case UPDATE_RESTART:
@@ -472,27 +421,22 @@ static gboolean read_arguments(JsonObject* obj, Message* m)
     case UPDATE_PROXY_AUTH:
         m->agent_id = string_member(obj, "agent_id");
         m->token = string_member(obj, "token");
-        if (m->agent_id == NULL || m->token == NULL)
+        if (neodse_valid_agent_id(m->agent_id) && neodse_valid_proxy_token(m->token))
         {
-            return FALSE;
+            return TRUE;
         }
-        if (!neodse_valid_agent_id(m->agent_id) || !neodse_valid_proxy_token(m->token))
-        {
-            g_printerr("[IPC] ! Invalid proxy_auth credentials\n");
-            return FALSE;
-        }
-        return TRUE;
+        g_printerr("[IPC] ! Invalid proxy_auth credentials\n");
+        return FALSE;
     case UPDATE_PAIRING:
-        m->text = string_member(obj, "code");
-        m->agent_name = string_member(obj, "hostname");
-        m->version = string_member(obj, "version");
+        m->code = string_member(obj, "code");
+        m->hostname = bounded_string(obj, "hostname", NULL, 255);
+        m->version = bounded_string(obj, "version", NULL, 128);
         m->pairing_expiry = integer_member(obj, "expires_at", -1);
-        return m->text && strlen(m->text) == 8
-            && strspn(m->text, "ABCDEFGHJKLMNPQRSTUVWXYZ23456789") == 8 && m->agent_name
-            && *m->agent_name && strlen(m->agent_name) <= 255 && m->version && *m->version
-            && strlen(m->version) <= 128 && m->pairing_expiry > 0;
+        return m->code && strlen(m->code) == 8
+            && strspn(m->code, "ABCDEFGHJKLMNPQRSTUVWXYZ23456789") == 8 && m->hostname
+            && *m->hostname && m->version && *m->version && m->pairing_expiry > 0;
     case UPDATE_STATUS:
-        return read_status(obj, m);
+        return read_status(obj, &m->status);
     case UPDATE_BORDER:
     case UPDATE_BANNER:
         return read_alert(obj, m);
@@ -513,35 +457,29 @@ static Message* parse_message(const char* msg)
         g_printerr("[IPC] ! Invalid JSON command\n");
         return NULL;
     }
-    JsonNode* root = json_parser_get_root(parser);
-    if (root == NULL || !JSON_NODE_HOLDS_OBJECT(root))
-    {
-        return NULL;
-    }
-    JsonObject* obj = json_node_get_object(root);
-    const char* cmd = string_member(obj, "cmd");
+    JsonObject* obj = object_value(json_parser_get_root(parser));
+    const char* cmd = obj ? string_member(obj, "cmd") : NULL;
     for (guint i = 0; i < G_N_ELEMENTS(commands); i++)
     {
-        if (g_strcmp0(cmd, commands[i].name) == 0)
+        if (g_strcmp0(cmd, commands[i].name) != 0)
         {
-            Message* m = calloc(1, sizeof(*m));
-            if (m == NULL)
-            {
-                g_printerr("[IPC] ! Allocation failed\n");
-                return NULL;
-            }
-            m->root = json_parser_steal_root(parser);
-            m->references = 1;
-            g_mutex_init(&m->mutex);
-            g_cond_init(&m->condition);
-            m->update = (UpdateKind)i;
-            if (read_arguments(obj, m))
-            {
-                return m;
-            }
-            message_unref(m);
+            continue;
+        }
+        Message* m = calloc(1, sizeof(*m));
+        if (!m)
+        {
+            g_printerr("[IPC] ! Allocation failed\n");
             return NULL;
         }
+        m->update = (UpdateKind)i;
+        if (!read_arguments(obj, m))
+        {
+            free(m);
+            return NULL;
+        }
+        m->root = json_parser_steal_root(parser);
+        m->references = 1;
+        return m;
     }
     return NULL;
 }
@@ -563,18 +501,30 @@ IpcResult ipc_process_message(const char* msg, gboolean wait_for_application)
         message_unref(m);
         return IPC_RESTART;
     }
+    /* The callback and the optional waiter each own a reference. */
     if (wait_for_application)
     {
         g_atomic_int_inc(&m->references);
     }
-    g_idle_add(queue_message_idle, m);
+    g_idle_add(apply_on_main_thread, m);
     if (!wait_for_application)
     {
         return IPC_ACCEPTED;
     }
-    IpcResult result = wait_for_message(m);
+
+    gint64 deadline = g_get_monotonic_time() + APPLY_TIMEOUT_SECONDS * G_TIME_SPAN_SECOND;
+    g_mutex_lock(&application_mutex);
+    while (!m->done && !g_atomic_int_get(&shutting_down))
+    {
+        if (!g_cond_wait_until(&completed, &application_mutex, deadline))
+        {
+            break;
+        }
+    }
+    /* A late GTK callback must discard a timed-out request. */
+    g_atomic_int_set(&m->cancelled, !m->done);
+    IpcResult result = m->done ? m->result : IPC_NOT_APPLIED;
+    g_mutex_unlock(&application_mutex);
     message_unref(m);
     return result;
 }
-
-void ipc_cancel_pending(void) { g_atomic_int_set(&shutting_down, TRUE); }

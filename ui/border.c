@@ -9,14 +9,13 @@
 
 #define BORDER_FLASH_INTERVAL_MS 500
 
-/* draw_border fills only the screen edges, leaving content geometry unchanged. */
+/* Fill only the screen edges, leaving the page geometry unchanged. */
 static void draw_border(
     GtkDrawingArea* area, cairo_t* cr, int width, int height, gpointer user_data)
 {
     (void)area;
-    (void)user_data;
-    RendererState* state = renderer_state();
-    double inset = MIN(state->border_width, MIN(width, height) / 2.0);
+    const RendererState* state = user_data;
+    double inset = MIN(state->appearance.border_width, MIN(width, height) / 2.0);
     gdk_cairo_set_source_rgba(cr, &state->border_color);
     cairo_rectangle(cr, 0, 0, width, height);
     cairo_rectangle(cr, inset, inset, width - 2 * inset, height - 2 * inset);
@@ -26,34 +25,20 @@ static void draw_border(
 
 void create_border(GtkOverlay* overlay)
 {
-    RendererState* state = renderer_state();
-    state->border_width = 6;
-    state->border_flash_enabled = FALSE;
-    state->border = gtk_drawing_area_new();
-    gtk_widget_set_can_target(state->border, FALSE);
-    gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(state->border), draw_border, NULL, NULL);
-    gtk_widget_set_visible(state->border, FALSE);
-    gtk_overlay_add_overlay(overlay, state->border);
+    renderer_state()->border = add_overlay_drawing(overlay, draw_border);
 }
 
 /* A single timer and visibility decision keep the edge and symbol in phase. */
 void update_border(void)
 {
     RendererState* state = renderer_state();
-    if (state->border == NULL)
-    {
-        return;
-    }
     gboolean visible
         = state->border_timer != 0 && state->border_flash_visible && overlays_visible(state);
     gtk_widget_set_visible(state->border, visible);
-    if (state->alert_symbol != NULL)
-    {
-        gtk_widget_set_visible(state->alert_symbol, visible && !state->hide_symbol);
-    }
+    gtk_widget_set_visible(state->alert_symbol, visible && state->appearance.alert_symbol);
 }
 
-/* expire_border hides the highlight without disturbing other overlays. */
+/* Expiry hides the border and its symbol independently of the banner. */
 static gboolean expire_border(gpointer user_data)
 {
     (void)user_data;
@@ -77,10 +62,10 @@ static gboolean flash_border(gpointer user_data)
     return G_SOURCE_REMOVE;
 }
 
-/* destroy_border removes the active timer before replacement or renderer teardown. */
+/* Cancel the active timer before replacement or renderer teardown. */
 void destroy_border(void) { g_clear_handle_id(&renderer_state()->border_timer, g_source_remove); }
 
-/* webview_show_border replaces both the color and expiry on the GTK owner thread. */
+/* A new alert replaces both the color and expiry on the GTK owner thread. */
 gboolean webview_show_border(const char* severity, guint duration_seconds)
 {
     RendererState* state = renderer_state();
@@ -95,34 +80,19 @@ gboolean webview_show_border(const char* severity, guint duration_seconds)
     };
     gdk_rgba_parse(&state->border_color, colors[state->border_severity]);
     gtk_widget_queue_draw(state->border);
-    if (state->alert_symbol != NULL)
-    {
-        gtk_widget_queue_draw(state->alert_symbol);
-    }
+    gtk_widget_queue_draw(state->alert_symbol);
     state->border_flash_deadline = g_get_monotonic_time() + duration_seconds * G_TIME_SPAN_SECOND;
-    if (state->border_flash_enabled)
-    {
-        state->border_timer = g_timeout_add(BORDER_FLASH_INTERVAL_MS, flash_border, NULL);
-    }
-    else
-    {
-        state->border_timer = g_timeout_add_seconds(duration_seconds, expire_border, NULL);
-    }
+    state->border_timer = state->appearance.border_flash
+        ? g_timeout_add(BORDER_FLASH_INTERVAL_MS, flash_border, NULL)
+        : g_timeout_add_seconds(duration_seconds, expire_border, NULL);
     update_border();
     return gtk_widget_get_visible(state->border);
 }
 
-void apply_border_settings(const DisplayAppearance* v)
+/* Changing the flash setting keeps the original expiry. */
+void reschedule_border(void)
 {
     RendererState* state = renderer_state();
-    state->hide_symbol = !v->alert_symbol;
-    state->border_width = v->border_width;
-    gtk_widget_queue_draw(state->border);
-    if (state->border_flash_enabled == v->border_flash)
-    {
-        return;
-    }
-    state->border_flash_enabled = v->border_flash;
     if (state->border_timer == 0)
     {
         return;
@@ -133,8 +103,8 @@ void apply_border_settings(const DisplayAppearance* v)
     if (remaining > 0)
     {
         guint ms = (guint)((remaining + 999) / 1000);
-        state->border_timer
-            = g_timeout_add(v->border_flash ? MIN(ms, BORDER_FLASH_INTERVAL_MS) : ms,
-                v->border_flash ? flash_border : expire_border, NULL);
+        state->border_timer = state->appearance.border_flash
+            ? g_timeout_add(MIN(ms, BORDER_FLASH_INTERVAL_MS), flash_border, NULL)
+            : g_timeout_add(ms, expire_border, NULL);
     }
 }

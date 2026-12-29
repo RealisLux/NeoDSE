@@ -13,7 +13,7 @@
 typedef struct
 {
     guint interval;
-    guint64 due;
+    guint remaining;
     GSourceFunc callback;
     gpointer data;
     gboolean active;
@@ -28,22 +28,20 @@ typedef struct
 } TestView;
 
 static RendererState state;
-static TestTimer timers[64];
+static TestTimer timers[64]; /* ID zero means no timer. */
 static guint timer_count;
-static guint64 elapsed_seconds;
 static time_t wall_clock;
 static GtkWidget* visible_view;
-static int stack_marker;
-static int waiting_marker;
-static int created_views;
-static int removed_views;
-static int loaded_views;
-static int reloaded_views;
+static int created_views, removed_views, loaded_views, reloaded_views;
+static const char* const urls[]
+    = { "https://example.test/one", "https://example.test/two", "https://example.test/three" };
 
-/* renderer_state exposes the same state structure used by the real playlist. */
+/* Track the production scheduler's screen choice without rendering GTK overlays. */
 RendererState* renderer_state(void) { return &state; }
+void show_waiting_screen(void) { visible_view = state.waiting_view; }
+void update_overlays(void) { }
 
-/* __wrap_time permits clock steps without changing the host clock. */
+/* Step the renderer's wall clock without changing the host clock. */
 time_t __wrap_time(time_t* result)
 {
     if (result != NULL)
@@ -53,14 +51,13 @@ time_t __wrap_time(time_t* result)
     return wall_clock;
 }
 
-/* __wrap_g_timeout_add_seconds records deadlines on an independent monotonic clock. */
 guint __wrap_g_timeout_add_seconds(guint interval, GSourceFunc callback, gpointer data)
 {
     g_assert_cmpuint(interval, >, 0);
-    g_assert_cmpuint(timer_count, <, G_N_ELEMENTS(timers));
     guint id = ++timer_count;
-    timers[id - 1] = (TestTimer) { .interval = interval,
-        .due = elapsed_seconds + interval,
+    g_assert_cmpuint(id, <, G_N_ELEMENTS(timers));
+    timers[id] = (TestTimer) { .interval = interval,
+        .remaining = interval,
         .callback = callback,
         .data = data,
         .active = TRUE };
@@ -74,47 +71,39 @@ guint __wrap_g_timeout_add(guint interval, GSourceFunc callback, gpointer data)
     return __wrap_g_timeout_add_seconds(interval / 1000, callback, data);
 }
 
-/* __wrap_g_source_remove makes cancellation observable without a GLib event loop. */
+/* Retain cancelled timer IDs so tests can detect duplicate removals. */
 gboolean __wrap_g_source_remove(guint id)
 {
     g_assert_cmpuint(id, >, 0);
     g_assert_cmpuint(id, <=, timer_count);
-    g_assert_true(timers[id - 1].active);
-    timers[id - 1].active = FALSE;
+    g_assert_true(timers[id].active);
+    timers[id].active = FALSE;
     return TRUE;
 }
 
-/* advance_timers dispatches due production callbacks without advancing wall-clock time. */
+/* Monotonic seconds advance independently of wall-clock corrections. */
 static void advance_timers(guint seconds)
 {
-    guint64 target = elapsed_seconds + seconds;
-    for (;;)
+    while (seconds-- > 0)
     {
-        TestTimer* next = NULL;
-        for (guint i = 0; i < timer_count; i++)
+        guint count = timer_count;
+        for (guint i = 1; i <= count; i++)
         {
-            if (timers[i].active && timers[i].due <= target
-                && (next == NULL || timers[i].due < next->due))
+            TestTimer* timer = &timers[i];
+            if (!timer->active || --timer->remaining > 0)
             {
-                next = &timers[i];
+                continue;
+            }
+            timer->remaining = timer->interval;
+            if (!timer->callback(timer->data))
+            {
+                timer->active = FALSE;
             }
         }
-        if (next == NULL)
-        {
-            break;
-        }
-        elapsed_seconds = next->due;
-        gboolean repeat = next->callback(next->data);
-        if (next->active)
-        {
-            next->active = repeat;
-            next->due = elapsed_seconds + next->interval;
-        }
     }
-    elapsed_seconds = target;
 }
 
-/* create_web_view supplies an owned stand-in; production code still owns its lifecycle. */
+/* The playlist owns each stand-in until gtk_stack_remove releases it. */
 WebKitWebView* create_web_view(int index)
 {
     TestView* view = g_new0(TestView, 1);
@@ -130,7 +119,6 @@ GtkStackPage* gtk_stack_add_child(GtkStack* stack, GtkWidget* child)
     return NULL;
 }
 
-/* gtk_stack_remove releases the stand-in view when production clears a playlist. */
 void gtk_stack_remove(GtkStack* stack, GtkWidget* child)
 {
     (void)stack;
@@ -143,14 +131,12 @@ void gtk_stack_remove(GtkStack* stack, GtkWidget* child)
     removed_views++;
 }
 
-/* gtk_stack_set_visible_child records which production-selected screen is visible. */
 void gtk_stack_set_visible_child(GtkStack* stack, GtkWidget* child)
 {
     (void)stack;
     visible_view = child;
 }
 
-/* gtk_widget_grab_focus accepts the selected view without a display server. */
 gboolean gtk_widget_grab_focus(GtkWidget* widget)
 {
     g_assert_true(widget == visible_view);
@@ -164,7 +150,7 @@ void webkit_web_view_load_uri(WebKitWebView* web_view, const gchar* uri)
     loaded_views++;
 }
 
-/* webkit_web_view_reload records document recovery without replacing its view. */
+/* Count recovery reloads separately from explicit refreshes that bypass the cache. */
 void webkit_web_view_reload(WebKitWebView* view)
 {
     g_assert_nonnull(view);
@@ -172,7 +158,6 @@ void webkit_web_view_reload(WebKitWebView* view)
     reloaded_views++;
 }
 
-/* webkit_web_view_reload_bypass_cache records requests for fresh remote content. */
 void webkit_web_view_reload_bypass_cache(WebKitWebView* view)
 {
     g_assert_nonnull(view);
@@ -187,31 +172,21 @@ void webkit_web_view_stop_loading(WebKitWebView* view)
     playlist_record_view_failure(view, ((TestView*)view)->index, TRUE);
 }
 
-/* show_waiting_screen records the native waiting view selected by production. */
-void show_waiting_screen(void) { visible_view = state.waiting_view; }
-
-/* update_overlays is outside the scheduling behavior under test. */
-void update_overlays(void) { }
-
-/* reset_fixture starts each scenario with independent wall and monotonic clocks. */
 static void reset_fixture(void)
 {
-    memset(&state, 0, sizeof(state));
+    static int stack, waiting;
+    state = (RendererState) { .stack = (GtkWidget*)&stack,
+        .waiting_view = (GtkWidget*)&waiting,
+        .appearance = default_appearance() };
     timer_count = 0;
-    elapsed_seconds = 0;
     wall_clock = 1000;
     visible_view = NULL;
     created_views = removed_views = loaded_views = reloaded_views = 0;
-    state.stack = (GtkWidget*)&stack_marker;
-    state.waiting_view = (GtkWidget*)&waiting_marker;
-    state.disconnect_grace_seconds = 5;
 }
 
-/* apply_playlist exercises the public production entry point with distinct documents. */
+/* Simulate a successful first commit for each page so retries can use WebKit reload. */
 static void apply_playlist(int count, int interval, time_t start)
 {
-    const char* urls[]
-        = { "https://example.test/one", "https://example.test/two", "https://example.test/three" };
     playlist_apply(urls, count, interval, NULL, start, (FullscreenClock) { 0 });
     for (int i = 0; i < count; i++)
     {
@@ -220,7 +195,7 @@ static void apply_playlist(int count, int interval, time_t start)
     }
 }
 
-/* assert_visible checks externally visible content as well as its activation marker. */
+/* A negative index expects an inactive playlist. Outages can hide an active one. */
 static void assert_visible(int index)
 {
     g_assert_true(
@@ -228,23 +203,30 @@ static void assert_visible(int index)
     g_assert_cmpint(state.playlist.started, ==, index >= 0);
 }
 
-/* Step the wall clock independently from the timer that observes it. */
-static void tick_at(time_t now)
+/* Observe a wall-clock jump after exactly one scheduler tick. */
+static void assert_tick(time_t now, int index)
 {
     wall_clock = now;
     advance_timers(1);
+    assert_visible(index);
 }
 
-/* finish_fixture checks that returning to default cancels every timer and frees every view. */
+/* Returning to the default screen must cancel every timer and release every view. */
 static void finish_fixture(void)
 {
     webview_restore_default();
     assert_visible(-1);
-    for (guint i = 0; i < timer_count; i++)
+    for (guint i = 1; i <= timer_count; i++)
     {
         g_assert_false(timers[i].active);
     }
     g_assert_cmpint(created_views, ==, removed_views);
+}
+
+static guint set_failure(int index, gboolean failed)
+{
+    playlist_record_view_failure(state.views[index], index, failed);
+    return state.retry_timers[index];
 }
 
 static void test_default_preserves_connection_health(void)
@@ -261,6 +243,13 @@ static void test_default_preserves_connection_health(void)
     g_assert_cmpuint(state.proxy_content_failures, ==, 0);
 }
 
+static void set_connection(ControlState control, gboolean relay_failed)
+{
+    state.control_state = control;
+    state.proxy_relay_failure = relay_failed;
+    playlist_connection_changed();
+}
+
 static void test_disconnect_grace_preserves_views(void)
 {
     reset_fixture();
@@ -268,8 +257,7 @@ static void test_disconnect_grace_preserves_views(void)
     WebKitWebView* views[MAX_VIEWS];
     memcpy(views, state.views, sizeof(views));
 
-    state.control_state = CONTROL_DISCONNECTED;
-    playlist_connection_changed();
+    set_connection(CONTROL_DISCONNECTED, FALSE);
     guint grace = state.disconnect_timer;
     g_assert_cmpuint(grace, >, 0);
     assert_visible(0);
@@ -277,10 +265,8 @@ static void test_disconnect_grace_preserves_views(void)
     wall_clock = 1020;
     advance_timers(4);
     assert_visible(2);
-    state.proxy_relay_failure = TRUE;
-    playlist_connection_changed();
-    state.control_state = CONTROL_CONNECTED;
-    playlist_connection_changed();
+    set_connection(CONTROL_DISCONNECTED, TRUE);
+    set_connection(CONTROL_CONNECTED, TRUE);
     g_assert_cmpuint(state.disconnect_timer, ==, grace);
 
     advance_timers(1);
@@ -290,8 +276,7 @@ static void test_disconnect_grace_preserves_views(void)
     advance_timers(3);
     g_assert_true(visible_view == state.waiting_view);
 
-    state.proxy_relay_failure = FALSE;
-    playlist_connection_changed();
+    set_connection(CONTROL_CONNECTED, FALSE);
     assert_visible(1);
     g_assert_cmpmem(views, sizeof(views), state.views, sizeof(state.views));
     g_assert_cmpint(loaded_views, ==, 3);
@@ -304,20 +289,17 @@ static void test_disconnect_grace_cancellation(void)
     reset_fixture();
     apply_playlist(1, 0, 1000);
 
-    state.proxy_relay_failure = TRUE;
-    playlist_connection_changed();
+    set_connection(CONTROL_STARTING, TRUE);
     guint grace = state.disconnect_timer;
     g_assert_cmpuint(grace, >, 0);
     advance_timers(4);
 
-    state.proxy_relay_failure = FALSE;
-    playlist_connection_changed();
-    g_assert_false(timers[grace - 1].active);
+    set_connection(CONTROL_STARTING, FALSE);
+    g_assert_false(timers[grace].active);
     advance_timers(10);
     assert_visible(0);
 
-    state.proxy_relay_failure = TRUE;
-    playlist_connection_changed();
+    set_connection(CONTROL_STARTING, TRUE);
     g_assert_cmpuint(state.disconnect_timer, >, 0);
     finish_fixture();
     advance_timers(5);
@@ -327,14 +309,12 @@ static void test_disconnect_grace_cancellation(void)
 static void test_disconnect_without_grace(void)
 {
     reset_fixture();
-    state.disconnect_grace_seconds = 0;
+    state.appearance.disconnect_grace_seconds = 0;
     apply_playlist(1, 0, 1000);
-    state.control_state = CONTROL_DISCONNECTED;
-    playlist_connection_changed();
+    set_connection(CONTROL_DISCONNECTED, FALSE);
     g_assert_true(visible_view == state.waiting_view);
     g_assert_cmpuint(state.disconnect_timer, ==, 0);
-    state.control_state = CONTROL_CONNECTED;
-    playlist_connection_changed();
+    set_connection(CONTROL_CONNECTED, FALSE);
     assert_visible(0);
     finish_fixture();
 }
@@ -343,8 +323,7 @@ static void test_scheduled_playlist_waits_for_reconnection(void)
 {
     reset_fixture();
     apply_playlist(1, 0, 1005);
-    state.control_state = CONTROL_DISCONNECTED;
-    playlist_connection_changed();
+    set_connection(CONTROL_DISCONNECTED, FALSE);
     assert_visible(-1);
     g_assert_cmpuint(state.disconnect_timer, ==, 0);
 
@@ -353,8 +332,7 @@ static void test_scheduled_playlist_waits_for_reconnection(void)
     g_assert_true(visible_view == state.waiting_view);
     g_assert_true(state.playlist.started);
 
-    state.control_state = CONTROL_CONNECTED;
-    playlist_connection_changed();
+    set_connection(CONTROL_CONNECTED, FALSE);
     assert_visible(0);
     finish_fixture();
 }
@@ -368,8 +346,7 @@ static void test_waiting_clock_steps(void)
     wall_clock = 500;
     advance_timers(5);
     assert_visible(-1);
-    tick_at(2040);
-    assert_visible(1);
+    assert_tick(2040, 1);
     finish_fixture();
 }
 
@@ -381,8 +358,7 @@ static void test_backward_step_past_original_deadline(void)
     wall_clock = 500;
     advance_timers(5);
     assert_visible(-1);
-    tick_at(1002);
-    assert_visible(0);
+    assert_tick(1002, 0);
     finish_fixture();
 }
 
@@ -392,12 +368,9 @@ static void test_active_clock_rollback(void)
     reset_fixture();
     apply_playlist(3, 10, 1000);
     assert_visible(0);
-    tick_at(1040);
-    assert_visible(1);
-    tick_at(999);
-    assert_visible(-1);
-    tick_at(1020);
-    assert_visible(2);
+    assert_tick(1040, 1);
+    assert_tick(999, -1);
+    assert_tick(1020, 2);
     finish_fixture();
 }
 
@@ -417,34 +390,31 @@ static void test_single_page_without_interval(void)
     reset_fixture();
     apply_playlist(1, 0, 1000);
     assert_visible(0);
-    tick_at(1000 + PLAYLIST_INTERVAL_MAX);
-    assert_visible(0);
+    assert_tick(1000 + PLAYLIST_INTERVAL_MAX, 0);
     playlist_sync(0, wall_clock + 100, (FullscreenClock) { 0 });
     assert_visible(-1);
-    tick_at(wall_clock + 100);
-    assert_visible(0);
+    assert_tick(wall_clock + 100, 0);
     finish_fixture();
 }
 
 static void test_per_page_durations(void)
 {
     reset_fixture();
-    const char* urls[]
-        = { "https://example.test/one", "https://example.test/two", "https://example.test/three" };
     int durations[] = { 10, 0, 30 };
     playlist_apply(urls, 3, 20, durations, 1000, (FullscreenClock) { 0 });
-    tick_at(1009);
-    assert_visible(0);
-    tick_at(1010);
-    assert_visible(1);
-    tick_at(1030);
-    assert_visible(2);
-    tick_at(1060);
-    assert_visible(0);
-    tick_at(1135);
-    assert_visible(1);
+    assert_tick(1009, 0);
+    assert_tick(1010, 1);
+    assert_tick(1030, 2);
+    assert_tick(1060, 0);
+    assert_tick(1135, 1);
     playlist_sync(20, 1100, (FullscreenClock) { 0 });
     assert_visible(2);
+    playlist_sync(0, 1100, (FullscreenClock) { 0 });
+    assert_visible(0);
+    playlist_sync(30, 1100, (FullscreenClock) { 0 });
+    assert_visible(1);
+    assert_tick(1140, 2);
+    assert_tick(1170, 0);
     finish_fixture();
 }
 
@@ -452,12 +422,10 @@ static void test_per_page_durations(void)
 static void test_zero_length_cycle(void)
 {
     reset_fixture();
-    const char* urls[] = { "https://example.test/one", "https://example.test/two" };
     int durations[] = { 0, -10 };
     playlist_apply(urls, 2, 10, durations, 1000, (FullscreenClock) { 0 });
     assert_visible(0);
-    tick_at(1010);
-    assert_visible(0);
+    assert_tick(1010, 0);
     finish_fixture();
 }
 
@@ -468,15 +436,14 @@ static void test_sync_preserves_views_and_retry(void)
     apply_playlist(3, 10, 900);
     WebKitWebView* views[MAX_VIEWS];
     memcpy(views, state.views, sizeof(views));
-    playlist_record_view_failure(state.views[1], 1, TRUE);
-    guint retry = state.retry_timers[1];
+    guint retry = set_failure(1, TRUE);
     guint previous_rotation = state.rotation_timer;
     wall_clock = 2000;
     playlist_sync(20, 1980, (FullscreenClock) { 0 });
     assert_visible(1);
-    g_assert_false(timers[previous_rotation - 1].active);
+    g_assert_false(timers[previous_rotation].active);
     g_assert_cmpuint(state.retry_timers[1], ==, retry);
-    g_assert_true(timers[retry - 1].active);
+    g_assert_true(timers[retry].active);
     g_assert_cmpmem(views, sizeof(views), state.views, sizeof(state.views));
     g_assert_cmpint(created_views, ==, 3);
     g_assert_cmpint(loaded_views, ==, 3);
@@ -485,8 +452,7 @@ static void test_sync_preserves_views_and_retry(void)
     g_assert_cmpuint(state.retry_timers[1], ==, 0);
     playlist_sync(20, 3000, (FullscreenClock) { 0 });
     assert_visible(-1);
-    tick_at(3100);
-    assert_visible(2);
+    assert_tick(3100, 2);
     g_assert_cmpmem(views, sizeof(views), state.views, sizeof(state.views));
     g_assert_cmpint(loaded_views, ==, 3);
     finish_fixture();
@@ -495,12 +461,10 @@ static void test_sync_preserves_views_and_retry(void)
 static void test_playlist_clock(void)
 {
     reset_fixture();
-    const char* urls[] = { "https://example.test/one" };
     FullscreenClock clock = { .enabled = TRUE, .interval_minutes = 60, .duration_seconds = 15 };
     playlist_apply(urls, 1, 0, NULL, 1100, clock);
     assert_visible(-1);
-    tick_at(1100);
-    assert_visible(0);
+    assert_tick(1100, 0);
     g_assert_true(state.playlist.clock.enabled);
     clock.duration_seconds = 25;
     playlist_sync(0, 1100, clock);
@@ -526,14 +490,13 @@ static void test_reload_all_views(void)
         g_assert_cmpint(reloaded_views, ==, 0);
         apply_playlist(3, 10, scheduled ? 2000 : 990);
         assert_visible(scheduled ? -1 : 1);
-        Playlist playlist = state.playlist;
+        unsigned char playback[sizeof(state.playlist)];
+        memcpy(playback, &state.playlist, sizeof(playback));
         WebKitWebView* views[MAX_VIEWS];
         memcpy(views, state.views, sizeof(views));
         guint rotation = state.rotation_timer;
-        playlist_record_view_failure(state.views[0], 0, TRUE);
-        playlist_record_view_failure(state.views[2], 2, TRUE);
-        guint retry_first = state.retry_timers[0];
-        guint retry_last = state.retry_timers[2];
+        guint retry_first = set_failure(0, TRUE);
+        guint retry_last = set_failure(2, TRUE);
 
         playlist_reload();
 
@@ -545,12 +508,12 @@ static void test_reload_all_views(void)
             g_assert_cmpint(view->reloads, ==, 0);
             g_assert_cmpuint(state.retry_timers[i], ==, 0);
         }
-        g_assert_false(timers[retry_first - 1].active);
-        g_assert_false(timers[retry_last - 1].active);
+        g_assert_false(timers[retry_first].active);
+        g_assert_false(timers[retry_last].active);
         g_assert_cmpmem(views, sizeof(views), state.views, sizeof(state.views));
-        g_assert_cmpmem(&playlist, sizeof(playlist), &state.playlist, sizeof(state.playlist));
+        g_assert_cmpmem(playback, sizeof(playback), &state.playlist, sizeof(state.playlist));
         g_assert_cmpuint(state.rotation_timer, ==, rotation);
-        g_assert_true(timers[rotation - 1].active);
+        g_assert_true(timers[rotation].active);
         assert_visible(scheduled ? -1 : 1);
         g_assert_cmpint(created_views, ==, 3);
         g_assert_cmpint(loaded_views, ==, 3);
@@ -566,12 +529,11 @@ static void test_replacement_and_cancellation(void)
 {
     reset_fixture();
     apply_playlist(3, 10, 2000);
-    playlist_record_view_failure(state.views[1], 1, TRUE);
+    guint previous_retry = set_failure(1, TRUE);
     guint previous_rotation = state.rotation_timer;
-    guint previous_retry = state.retry_timers[1];
     apply_playlist(2, 10, 900);
-    g_assert_false(timers[previous_rotation - 1].active);
-    g_assert_false(timers[previous_retry - 1].active);
+    g_assert_false(timers[previous_rotation].active);
+    g_assert_false(timers[previous_retry].active);
     g_assert_cmpint(removed_views, ==, 3);
     assert_visible(0);
     finish_fixture();
@@ -590,8 +552,8 @@ static void test_retry_before_first_commit(void)
 {
     reset_fixture();
     char url[] = "https://example.test/start?screen=2";
-    const char* urls[] = { "https://example.test/one", url };
-    playlist_apply(urls, 2, 10, NULL, wall_clock, (FullscreenClock) { 0 });
+    const char* documents[] = { urls[0], url };
+    playlist_apply(documents, 2, 10, NULL, wall_clock, (FullscreenClock) { 0 });
     url[0] = '\0'; /* The IPC message is gone by the time the retry runs. */
     WebKitWebView* view = state.views[1];
     playlist_view_committed(state.views[0], 0);
@@ -626,34 +588,31 @@ static void test_independent_page_recovery(void)
 {
     reset_fixture();
     apply_playlist(3, 10, 900);
-    playlist_record_view_failure(state.views[0], 0, TRUE);
-    playlist_record_view_failure(state.views[1], 1, TRUE);
-    guint first_retry = state.retry_timers[0];
-    guint second_retry = state.retry_timers[1];
+    guint first_retry = set_failure(0, TRUE);
+    guint second_retry = set_failure(1, TRUE);
     g_assert_cmpuint(state.proxy_content_failures, ==, 3);
     g_assert_cmpuint(first_retry, !=, 0);
     g_assert_cmpuint(second_retry, !=, 0);
 
-    playlist_record_view_failure(state.views[0], 0, TRUE);
+    set_failure(0, TRUE);
     g_assert_cmpuint(state.retry_timers[0], ==, first_retry);
-    playlist_record_view_failure(state.views[2], 2, FALSE);
+    set_failure(2, FALSE);
     g_assert_cmpuint(state.proxy_content_failures, ==, 3);
-    playlist_record_view_failure(state.views[0], 0, FALSE);
+    set_failure(0, FALSE);
     g_assert_cmpuint(state.proxy_content_failures, ==, 2);
     g_assert_cmpuint(state.retry_timers[0], ==, 0);
-    g_assert_false(timers[first_retry - 1].active);
+    g_assert_false(timers[first_retry].active);
     g_assert_cmpuint(state.retry_timers[1], ==, second_retry);
 
     advance_timers(10);
     g_assert_cmpint(reloaded_views, ==, 1);
     g_assert_cmpuint(state.proxy_content_failures, ==, 2);
-    playlist_record_view_failure(state.views[1], 1, FALSE);
+    set_failure(1, FALSE);
     g_assert_cmpuint(state.proxy_content_failures, ==, 0);
 
-    playlist_record_view_failure(state.views[1], 1, TRUE);
-    second_retry = state.retry_timers[1];
+    second_retry = set_failure(1, TRUE);
     apply_playlist(2, 10, 900);
-    g_assert_false(timers[second_retry - 1].active);
+    g_assert_false(timers[second_retry].active);
     g_assert_cmpuint(state.proxy_content_failures, ==, 0);
     for (int i = 0; i < MAX_VIEWS; i++)
     {
@@ -670,14 +629,13 @@ static void test_independent_page_recovery(void)
     playlist_record_view_failure((WebKitWebView*)&discarded, 0, TRUE);
     g_assert_cmpuint(state.proxy_content_failures, ==, 0);
     g_assert_cmpuint(timer_count, ==, before_invalid);
-    playlist_record_view_failure(state.views[0], 0, TRUE);
+    set_failure(0, TRUE);
     playlist_record_view_failure((WebKitWebView*)&discarded, 0, FALSE);
     g_assert_cmpuint(state.proxy_content_failures, ==, 1);
     finish_fixture();
     g_assert_cmpuint(state.proxy_content_failures, ==, 0);
 }
 
-/* main runs production scheduling scenarios without a display server or real time changes. */
 int main(int argc, char** argv)
 {
     g_test_init(&argc, &argv, NULL);

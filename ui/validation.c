@@ -7,10 +7,9 @@
  */
 
 #include "validation.h"
-#include <math.h>
 #include <string.h>
 
-#define RUNTIME_SOCKET_PREFIX "/run/neodse/"
+#define RUNTIME_SOCKET_PREFIX NEODSE_SOCKET_DIRECTORY "/"
 
 static GUri* parse_bounded_uri(const char* value, size_t maximum)
 {
@@ -54,16 +53,11 @@ gboolean neodse_valid_proxy_url(const char* value)
 
 gboolean neodse_valid_agent_id(const char* value)
 {
-    if (value == NULL)
+    if (!value || !g_ascii_isalnum(*value) || strlen(value) > 32)
     {
         return FALSE;
     }
-    size_t length = strlen(value);
-    if (length == 0 || length > 32 || !g_ascii_isalnum(value[0]))
-    {
-        return FALSE;
-    }
-    for (size_t i = 1; i < length; i++)
+    for (size_t i = 1; value[i]; i++)
     {
         if (!g_ascii_isalnum(value[i]) && value[i] != '_' && value[i] != '-')
         {

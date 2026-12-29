@@ -25,17 +25,20 @@ typedef enum
     IPC_INVALID_FRAME
 } IpcResult;
 
-/* Cancels queued work and joins the IPC listener during shutdown. */
+/* Cancels queued work, interrupts socket I/O and joins the listener before renderer teardown. */
 void ipc_stop(void);
+
+/* Rejects further commands and wakes waiters even if the GTK loop has stopped. */
 void ipc_cancel_pending(void);
 
 /* Reads one bounded JSON line through the peer's write half-close. */
 ssize_t ipc_receive_message(int client, char* buffer, size_t capacity);
 
-/* Starts the authenticated Unix-domain IPC listener. */
-gboolean ipc_start(GMainLoop* main_loop);
+/* Starts the authenticated Unix socket listener. A NULL or empty path selects the default. */
+gboolean ipc_start(GMainLoop* main_loop, const char* path);
 
-/* Parses one bounded command and optionally waits for main-thread application. */
+/* Parses one bounded command. Only a worker thread may wait for GTK to apply it.
+ * Without waiting, IPC_ACCEPTED means the command was queued. */
 IpcResult ipc_process_message(const char* message, gboolean wait_for_application);
 
 #endif

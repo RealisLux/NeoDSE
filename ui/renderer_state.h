@@ -43,8 +43,8 @@ typedef enum
 typedef struct
 {
     int count;
-    int interval;
     int durations[MAX_VIEWS];
+    gint64 ends[MAX_VIEWS]; /* Cumulative page end times within one cycle. */
     time_t start_time;
     gboolean started;
     FullscreenClock clock;
@@ -57,6 +57,7 @@ typedef struct
     GtkWidget* stack;
     GtkWidget* waiting_view;
     WaitingScreen* waiting_screen;
+    DisplayAppearance appearance; /* Scales, zoom and border width already include output_factor. */
 
     WebKitWebView* views[MAX_VIEWS];
     /* Own the IPC URL until WebKit commits a document that it can reload. */
@@ -64,10 +65,8 @@ typedef struct
     Playlist playlist;
     guint rotation_timer;
     guint retry_timers[MAX_VIEWS];
-    guint disconnect_grace_seconds;
     guint disconnect_timer;
     gboolean playlist_disconnected;
-    double webview_zoom_level;
 
     WebKitNetworkSession* network_session;
     char* proxy_url;
@@ -77,13 +76,7 @@ typedef struct
     /* Bit i stays set until playlist view i recovers or is discarded. */
     guint proxy_content_failures;
 
-    gboolean show_overlays_on_waiting;
-    gboolean show_friendly_name;
-    gboolean show_clock;
-    gboolean hide_symbol;
-    gboolean hide_logo;
-    GtkCssProvider* banner_style;
-    GtkCssProvider* corner_style;
+    GtkCssProvider* overlay_style;
     GtkWidget* friendly_name;
     GtkWidget* clock;
     guint clock_timer;
@@ -94,16 +87,13 @@ typedef struct
     AlertSeverity banner_severity;
     GtkWidget* banner_label;
     guint custom_banner_timer;
-    double banner_scale;
 
     GtkWidget* border;
     GtkWidget* alert_symbol;
     AlertSeverity border_severity;
     guint border_timer;
     gint64 border_flash_deadline;
-    gboolean border_flash_enabled;
     gboolean border_flash_visible;
-    int border_width;
     GdkRGBA border_color;
 
     GtkWidget* status_logo;
@@ -111,38 +101,64 @@ typedef struct
     cairo_surface_t* status_logo_mask;
 } RendererState;
 
+/* Used until the agent sends its first complete settings snapshot. */
+static inline DisplayAppearance default_appearance(void)
+{
+    return (DisplayAppearance) {
+        .disconnect_grace_seconds = 5,
+        .border_width = 6,
+        .output_factor = 1.0,
+        .artwork_scale = 1.0,
+        .logo_scale = 1.0,
+        .name_scale = 1.0,
+        .clock_scale = 1.0,
+        .banner_scale = 1.0,
+        .zoom = 1.0,
+        .animation = TRUE,
+        .logo = TRUE,
+        .alert_symbol = TRUE,
+        .show_name = TRUE,
+        .clock = TRUE,
+    };
+}
+
 static inline gboolean overlays_visible(const RendererState* state)
 {
-    return state->show_overlays_on_waiting
+    return state->appearance.status_overlays
         || gtk_stack_get_visible_child(GTK_STACK(state->stack)) != state->waiting_view;
 }
 
 RendererState* renderer_state(void);
+WebKitWebView* create_web_view(int index);
+
 void playlist_clear(void);
 void playlist_connection_changed(void);
 void playlist_view_committed(WebKitWebView* view, int index);
 void playlist_record_view_failure(WebKitWebView* view, int index, gboolean failed);
+
+void create_waiting_screen(void);
+void apply_waiting_settings(void);
+void show_waiting_screen(void);
+const char* waiting_screen_color(const RendererState* state);
+void destroy_waiting_screen(void);
+
 void create_overlays(GtkOverlay* overlay);
+GtkWidget* add_overlay_drawing(GtkOverlay* overlay, GtkDrawingAreaDrawFunc draw);
+void apply_overlay_settings(void);
+void update_overlays(void);
+void destroy_overlays(void);
+
 void create_fullscreen_clock(GtkOverlay* overlay);
 gboolean update_fullscreen_clock(RendererState* state, GDateTime* now);
-void install_overlay_css(const char* css);
-void destroy_overlays(void);
+void create_status_logo(GtkOverlay* overlay);
+void resize_status_logo(void);
+void update_status_logo(void);
+
 AlertSeverity alert_severity(const char* severity);
 void create_alert_symbol(GtkOverlay* overlay);
 void draw_alert_symbol(GtkDrawingArea* area, cairo_t* cr, int width, int height, gpointer data);
 void create_border(GtkOverlay* overlay);
-void destroy_border(void);
+void reschedule_border(void);
 void update_border(void);
-void update_overlays(void);
-void create_waiting_screen(void);
-const char* waiting_screen_color(const RendererState* state);
-void destroy_waiting_screen(void);
-void apply_overlay_settings(const DisplayAppearance* v);
-void apply_waiting_settings(const DisplayAppearance* v);
-void apply_border_settings(const DisplayAppearance* v);
-void resize_status_logo(double scale);
-void create_status_logo(GtkOverlay* overlay);
-void update_status_logo(void);
-WebKitWebView* create_web_view(int index);
-void show_waiting_screen(void);
+void destroy_border(void);
 #endif

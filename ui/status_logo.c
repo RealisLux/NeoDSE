@@ -6,7 +6,6 @@
  */
 
 #include "renderer_state.h"
-#include "validation.h"
 
 #define STATUS_LOGO_HEIGHT 32
 #define STATUS_LOGO_ASPECT (650.0 / 430.0)
@@ -23,13 +22,15 @@ static void draw_status_logo(
     cairo_mask_surface(cr, mask, 0, 0);
 }
 
-void resize_status_logo(double scale)
+void resize_status_logo(void)
 {
-    GtkWidget* logo = renderer_state()->status_logo;
+    RendererState* state = renderer_state();
+    GtkWidget* logo = state->status_logo;
     if (logo == NULL)
     {
         return;
     }
+    double scale = state->appearance.logo_scale;
     int margin = (int)(24.0 * scale + 0.5);
     gtk_drawing_area_set_content_width(
         GTK_DRAWING_AREA(logo), (int)(STATUS_LOGO_HEIGHT * STATUS_LOGO_ASPECT * scale + 0.5));
@@ -38,6 +39,7 @@ void resize_status_logo(double scale)
     gtk_widget_set_margin_end(logo, margin);
     gtk_widget_set_margin_bottom(logo, margin);
 }
+
 void create_status_logo(GtkOverlay* overlay)
 {
     const char* path = NEODSE_ASSET_DIR "/logo-status-mask.png";
@@ -51,14 +53,9 @@ void create_status_logo(GtkOverlay* overlay)
     }
     RendererState* state = renderer_state();
     state->status_logo_mask = mask;
-    GtkWidget* logo = gtk_drawing_area_new();
-    state->status_logo = logo;
-    gtk_widget_set_can_target(logo, FALSE);
-    gtk_widget_set_halign(logo, GTK_ALIGN_END);
-    gtk_widget_set_valign(logo, GTK_ALIGN_END);
-    resize_status_logo(1.0);
-    gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(logo), draw_status_logo, state, NULL);
-    gtk_overlay_add_overlay(overlay, logo);
+    state->status_logo = add_overlay_drawing(overlay, draw_status_logo);
+    gtk_widget_set_halign(state->status_logo, GTK_ALIGN_END);
+    gtk_widget_set_valign(state->status_logo, GTK_ALIGN_END);
 }
 
 static const char* connection_color(const RendererState* state, GtkWidget* screen)
@@ -86,7 +83,7 @@ void update_status_logo(void)
         return;
     }
     GtkWidget* screen = gtk_stack_get_visible_child(GTK_STACK(state->stack));
-    gtk_widget_set_visible(state->status_logo, !state->hide_logo && screen != NULL);
+    gtk_widget_set_visible(state->status_logo, state->appearance.logo && screen != NULL);
     if (screen != NULL)
     {
         GdkRGBA color;

@@ -8,7 +8,7 @@
 
 #include "../validation.h"
 
-/* test_remote_urls distinguishes safe remote content from local or credentialed URLs. */
+/* Playlist URLs must be absolute HTTP(S) URLs without embedded credentials. */
 static void test_remote_urls(void)
 {
     g_assert_true(neodse_valid_remote_url("https://display.example/screen"));
@@ -20,7 +20,7 @@ static void test_remote_urls(void)
     g_assert_false(neodse_valid_remote_url(NULL));
 }
 
-/* test_socket_paths confines IPC endpoints to the bounded runtime directory. */
+/* The path must name a direct child of the runtime directory and fit with its NUL. */
 static void test_socket_paths(void)
 {
     g_assert_true(neodse_valid_socket_path("/run/neodse/ui.sock", 108));
@@ -35,7 +35,7 @@ static void test_socket_paths(void)
     g_assert_false(neodse_valid_socket_path("/tmp/ui.sock", 108));
 }
 
-/* test_proxy_credentials verifies loopback routing and credential alphabets. */
+/* The proxy must use IPv4 loopback. Agent IDs and tokens have distinct character sets. */
 static void test_proxy_credentials(void)
 {
     g_assert_true(neodse_valid_proxy_url("http://127.0.0.1:3129"));
@@ -46,6 +46,10 @@ static void test_proxy_credentials(void)
     g_assert_false(neodse_valid_proxy_url("http://127.0.0.1:65536"));
     g_assert_false(neodse_valid_proxy_url("http://user@127.0.0.1:3129"));
     g_assert_true(neodse_valid_agent_id("display_01-a"));
+    g_assert_false(neodse_valid_agent_id(NULL));
+    g_assert_false(neodse_valid_agent_id(""));
+    g_assert_false(neodse_valid_agent_id("-display"));
+    g_assert_false(neodse_valid_agent_id("display/01"));
     g_assert_false(neodse_valid_agent_id("../display"));
     g_assert_true(neodse_valid_agent_id("0123456789abcdef0123456789abcdef"));
     g_assert_false(neodse_valid_agent_id("0123456789abcdef0123456789abcdef0"));
@@ -57,19 +61,19 @@ static void test_proxy_credentials(void)
         "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef!"));
 }
 
-/* test_playlist_timing checks both edges of supported scheduling bounds. */
+/* Check scheduling bounds independently of the number of pages. */
 static void test_playlist_timing(void)
 {
     g_assert_true(neodse_valid_playlist_timing(0, 0));
     g_assert_true(neodse_valid_playlist_timing(86400, 4102444800));
     g_assert_false(neodse_valid_playlist_timing(-1, 0));
     g_assert_false(neodse_valid_playlist_timing(86401, 0));
-    g_assert_false(neodse_valid_playlist_timing(1, 4102444801));
+    g_assert_false(neodse_valid_playlist_timing(0, 4102444801));
     g_assert_false(neodse_valid_playlist_timing(PLAYLIST_INTERVAL_MIN - 1, 0));
     g_assert_true(neodse_valid_playlist_timing(PLAYLIST_INTERVAL_MIN, 0));
 }
 
-/* test_playlist_interval permits no interval for one page and requires one for several. */
+/* A single page requires interval zero. Multiple pages must rotate. */
 static void test_playlist_interval(void)
 {
     g_assert_true(neodse_valid_playlist_interval(0, 1));
@@ -81,7 +85,7 @@ static void test_playlist_interval(void)
     g_assert_false(neodse_valid_playlist_interval(PLAYLIST_INTERVAL_MAX + 1, 2));
 }
 
-/* test_peer_credentials authorizes root and the configured agent UID only. */
+/* Only root and the configured agent UID may issue commands. */
 static void test_peer_credentials(void)
 {
     g_assert_true(neodse_valid_peer_uid(0, 1001));
@@ -89,7 +93,7 @@ static void test_peer_credentials(void)
     g_assert_false(neodse_valid_peer_uid(1002, 1001));
 }
 
-/* test_proxy_failure_status separates proxy outages from ordinary site errors. */
+/* Ordinary site errors must not trigger a proxy outage warning. */
 static void test_proxy_failure_status(void)
 {
     for (guint status = 502; status <= 504; status++)
@@ -102,7 +106,7 @@ static void test_proxy_failure_status(void)
     g_assert_false(neodse_proxy_failure_status(505));
 }
 
-/* test_transport_failure_stage rejects initial connection and healthy stages. */
+/* Only loss of an established connection counts as a transport failure. */
 static void test_transport_failure_stage(void)
 {
     g_assert_true(neodse_transport_failure_stage("connection_lost"));
@@ -111,7 +115,6 @@ static void test_transport_failure_stage(void)
     g_assert_false(neodse_transport_failure_stage(NULL));
 }
 
-/* main registers and executes the renderer validation suite. */
 int main(int argc, char** argv)
 {
     g_test_init(&argc, &argv, NULL);

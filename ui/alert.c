@@ -6,7 +6,6 @@
  */
 
 #include "renderer_state.h"
-#include "validation.h"
 
 AlertSeverity alert_severity(const char* severity)
 {
@@ -125,12 +124,7 @@ static gboolean position_symbol(
 
 void create_alert_symbol(GtkOverlay* overlay)
 {
-    RendererState* state = renderer_state();
-    GtkWidget* symbol = gtk_drawing_area_new();
-    state->alert_symbol = symbol;
-    gtk_widget_set_can_target(symbol, FALSE);
-    gtk_widget_set_visible(symbol, FALSE);
-    gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(symbol), draw_alert_symbol, state, NULL);
-    gtk_overlay_add_overlay(overlay, symbol);
+    GtkWidget* symbol = add_overlay_drawing(overlay, draw_alert_symbol);
+    renderer_state()->alert_symbol = symbol;
     g_signal_connect(overlay, "get-child-position", G_CALLBACK(position_symbol), symbol);
 }

@@ -27,7 +27,6 @@
 static struct
 {
     GThread* thread;
-    GMainLoop* main_loop;
     GMutex mutex;
     int listener;
     int client;
@@ -36,17 +35,9 @@ static struct
     gint stopping;
 } ipc_server = { .listener = -1, .client = -1, .directory = -1 };
 
-#define SOCKET_DIRECTORY "/run/neodse"
-#define DEFAULT_SOCKET_PATH SOCKET_DIRECTORY "/ui.sock"
+#define DEFAULT_SOCKET_PATH NEODSE_SOCKET_DIRECTORY "/ui.sock"
 /* Descriptor exhaustion fails every accept at once until a descriptor is freed. */
 #define ACCEPT_RETRY_DELAY_US G_USEC_PER_SEC
-
-/* socket_path returns the configured renderer socket or its safe runtime default. */
-static const char* socket_path(void)
-{
-    const char* configured = g_getenv("NEODSE_UI_SOCKET");
-    return configured != NULL && configured[0] != '\0' ? configured : DEFAULT_SOCKET_PATH;
-}
 
 /* Only fixed error strings are inserted into wire replies. */
 #define REJECTED(reason) "{\"status\":\"rejected\",\"error\":\"" reason "\"}\n"
@@ -81,22 +72,17 @@ static void send_response(int client, IpcResult result)
     }
 }
 
-/* remove_socket_path cleans up the captured name in the verified runtime directory. */
+/* Always unlink the captured name relative to the verified directory. */
 static void remove_socket_path(void)
 {
-    if (ipc_server.directory >= 0)
-    {
-        (void)unlinkat(ipc_server.directory, ipc_server.socket_name, 0);
-        close(ipc_server.directory);
-        ipc_server.directory = -1;
-        g_clear_pointer(&ipc_server.socket_name, g_free);
-    }
+    (void)unlinkat(ipc_server.directory, ipc_server.socket_name, 0);
+    g_clear_fd(&ipc_server.directory, NULL);
+    g_clear_pointer(&ipc_server.socket_name, g_free);
 }
 
-/* open_ipc_socket safely replaces the expected socket and begins listening. */
-static int open_ipc_socket(void)
+/* Replace only a socket and keep its verified parent directory open until cleanup. */
+static int open_ipc_socket(const char* path)
 {
-    const char* path = socket_path();
     struct sockaddr_un addr = { .sun_family = AF_UNIX };
     if (!neodse_valid_socket_path(path, sizeof(addr.sun_path)))
     {
@@ -107,7 +93,7 @@ static int open_ipc_socket(void)
      * before examining entries: only our UID (and root) may replace their names.
      * Keep this descriptor for all subsequent permission changes and cleanup. */
     g_autofd int directory
-        = open(SOCKET_DIRECTORY, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        = open(NEODSE_SOCKET_DIRECTORY, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
     if (directory < 0)
     {
         g_printerr("[IPC] ! Runtime directory open failed: %s\n", g_strerror(errno));
@@ -123,15 +109,11 @@ static int open_ipc_socket(void)
     }
 
     const char* name = strrchr(path, '/') + 1;
-    int existing_fd = openat(directory, name, O_PATH | O_NOFOLLOW | O_CLOEXEC);
-    if (existing_fd >= 0)
+    struct stat existing;
+    if (fstatat(directory, name, &existing, AT_SYMLINK_NOFOLLOW) == 0)
     {
-        struct stat existing;
-        gboolean is_socket = fstat(existing_fd, &existing) == 0 && S_ISSOCK(existing.st_mode);
-        close(existing_fd);
-        /* The verified directory permissions prevent an untrusted UID from
-         * exchanging this entry between the descriptor check and unlinkat. */
-        if (!is_socket || unlinkat(directory, name, 0) < 0)
+        /* Only this UID and root can exchange the entry before unlinkat. */
+        if (!S_ISSOCK(existing.st_mode) || unlinkat(directory, name, 0) < 0)
         {
             g_printerr("[IPC] ! Refusing to replace socket path: %s\n", path);
             return -1;
@@ -151,29 +133,28 @@ static int open_ipc_socket(void)
     }
 
     memcpy(addr.sun_path, path, strlen(path) + 1);
-
     if (bind(fd, (struct sockaddr*)&addr, sizeof(addr)) < 0)
     {
         g_printerr("[IPC] ! Socket bind failed: %s\n", g_strerror(errno));
         return -1;
     }
 
+    ipc_server.directory = g_steal_fd(&directory);
+    ipc_server.socket_name = g_strdup(name);
     if (listen(fd, 5) < 0)
     {
         g_printerr("[IPC] ! Socket listen failed: %s\n", g_strerror(errno));
-        (void)unlinkat(directory, name, 0);
+        remove_socket_path();
         return -1;
     }
 
-    if (fchmodat(directory, name, S_IRUSR | S_IWUSR | S_IRGRP | S_IWGRP, 0) < 0)
+    if (fchmodat(ipc_server.directory, name, 0660, 0) < 0)
     {
         g_printerr("[IPC] ! Socket permission change failed: %s\n", g_strerror(errno));
-        (void)unlinkat(directory, name, 0);
+        remove_socket_path();
         return -1;
     }
 
-    ipc_server.directory = g_steal_fd(&directory);
-    ipc_server.socket_name = g_strdup(name);
     g_print("[IPC] Listening on %s\n", path);
     return g_steal_fd(&fd);
 }
@@ -185,16 +166,34 @@ static gboolean quit_renderer(gpointer data)
     return G_SOURCE_REMOVE;
 }
 
-/* ipc_thread authenticates peers and serves one bounded request per connection. */
-static void* ipc_thread(void* arg)
+/* If the agent account is unavailable, only root may connect. */
+static gboolean authorized_peer(int client)
 {
-    int fd = GPOINTER_TO_INT(arg);
+    struct ucred cred;
+    socklen_t credlen = sizeof(cred);
+    if (getsockopt(client, SOL_SOCKET, SO_PEERCRED, &cred, &credlen) < 0)
+    {
+        g_printerr("[IPC] ! Peer credential lookup failed: %s\n", g_strerror(errno));
+        return FALSE;
+    }
+    g_autofree struct passwd* agent_account = g_unix_get_passwd_entry("neodse-agent", NULL);
+    if (!neodse_valid_peer_uid(cred.uid, agent_account != NULL ? agent_account->pw_uid : 0))
+    {
+        g_printerr("[IPC] ! Connection rejected: uid=%u not allowed\n", (unsigned int)cred.uid);
+        return FALSE;
+    }
+    return TRUE;
+}
 
+/* Authenticate each peer before reading its single bounded request. */
+static gpointer ipc_thread(gpointer main_loop)
+{
     while (!g_atomic_int_get(&ipc_server.stopping))
     {
         struct sockaddr_un peer;
-        socklen_t peer_length = sizeof(peer);
-        g_autofd int client = accept4(fd, (struct sockaddr*)&peer, &peer_length, SOCK_CLOEXEC);
+        socklen_t length = sizeof(peer);
+        g_autofd int client
+            = accept4(ipc_server.listener, (struct sockaddr*)&peer, &length, SOCK_CLOEXEC);
         if (client < 0)
         {
             if (g_atomic_int_get(&ipc_server.stopping))
@@ -212,20 +211,12 @@ static void* ipc_thread(void* arg)
         (void)setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
         (void)setsockopt(client, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
 
-        struct ucred cred;
-        socklen_t credlen = sizeof(cred);
-        if (getsockopt(client, SOL_SOCKET, SO_PEERCRED, &cred, &credlen) < 0)
+        if (!authorized_peer(client))
         {
-            g_printerr("[IPC] ! Peer credential lookup failed: %s\n", g_strerror(errno));
-            continue;
-        }
-        g_autofree struct passwd* agent_account = g_unix_get_passwd_entry("neodse-agent", NULL);
-        if (!neodse_valid_peer_uid(cred.uid, agent_account != NULL ? agent_account->pw_uid : 0))
-        {
-            g_printerr("[IPC] ! Connection rejected: uid=%u not allowed\n", (unsigned int)cred.uid);
             continue;
         }
 
+        /* Shutdown may have started between accept and publishing the client descriptor. */
         g_mutex_lock(&ipc_server.mutex);
         ipc_server.client = client;
         if (g_atomic_int_get(&ipc_server.stopping))
@@ -233,9 +224,10 @@ static void* ipc_thread(void* arg)
             (void)shutdown(client, SHUT_RDWR);
         }
         g_mutex_unlock(&ipc_server.mutex);
-        g_autofree char* buffer = g_try_malloc(NEODSE_IPC_MAX_BYTES + 2U);
-        ssize_t n
-            = buffer != NULL ? ipc_receive_message(client, buffer, NEODSE_IPC_MAX_BYTES + 2U) : -1;
+        /* An extra byte detects oversized frames before the string terminator. */
+        const size_t capacity = NEODSE_IPC_MAX_BYTES + 2U;
+        g_autofree char* buffer = g_try_malloc(capacity);
+        ssize_t n = buffer ? ipc_receive_message(client, buffer, capacity) : -1;
 
         IpcResult result = n > 0 ? ipc_process_message(buffer, TRUE) : IPC_INVALID_FRAME;
         send_response(client, result);
@@ -245,7 +237,7 @@ static void* ipc_thread(void* arg)
         if (result == IPC_RESTART)
         {
             /* Finish the response before shutdown can interrupt the socket. */
-            g_idle_add_full(G_PRIORITY_HIGH, quit_renderer, ipc_server.main_loop, NULL);
+            g_idle_add_full(G_PRIORITY_HIGH, quit_renderer, main_loop, NULL);
             break;
         }
     }
@@ -253,29 +245,25 @@ static void* ipc_thread(void* arg)
     return NULL;
 }
 
-/* ipc_start creates the listener and its owned server thread. */
-gboolean ipc_start(GMainLoop* main_loop)
+gboolean ipc_start(GMainLoop* main_loop, const char* path)
 {
-    int fd = open_ipc_socket();
-    if (fd < 0)
+    ipc_server.listener = open_ipc_socket(path && *path ? path : DEFAULT_SOCKET_PATH);
+    if (ipc_server.listener < 0)
     {
         return FALSE;
     }
 
-    ipc_server.main_loop = main_loop;
     g_atomic_int_set(&ipc_server.stopping, FALSE);
-    ipc_server.thread = g_thread_try_new("renderer-ipc", ipc_thread, GINT_TO_POINTER(fd), NULL);
+    ipc_server.thread = g_thread_try_new("renderer-ipc", ipc_thread, main_loop, NULL);
     if (ipc_server.thread == NULL)
     {
-        close(fd);
+        g_clear_fd(&ipc_server.listener, NULL);
         remove_socket_path();
         return FALSE;
     }
-    ipc_server.listener = fd;
     return TRUE;
 }
 
-/* ipc_stop interrupts sockets, cancels application waits, and joins the thread. */
 void ipc_stop(void)
 {
     if (ipc_server.listener < 0)
@@ -291,12 +279,11 @@ void ipc_stop(void)
         (void)shutdown(ipc_server.client, SHUT_RDWR);
     }
     g_mutex_unlock(&ipc_server.mutex);
+    /* Join before draining GTK so the listener cannot queue another callback. */
     g_thread_join(g_steal_pointer(&ipc_server.thread));
-    close(ipc_server.listener);
-    ipc_server.listener = -1;
+    g_clear_fd(&ipc_server.listener, NULL);
     remove_socket_path();
-    while (g_main_context_pending(NULL))
+    while (g_main_context_iteration(NULL, FALSE))
     {
-        (void)g_main_context_iteration(NULL, FALSE);
     }
 }

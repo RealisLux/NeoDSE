@@ -77,11 +77,5 @@ static void draw_clock(GtkDrawingArea* area, cairo_t* cr, int width, int height,
 
 void create_fullscreen_clock(GtkOverlay* overlay)
 {
-    RendererState* state = renderer_state();
-    GtkWidget* clock = gtk_drawing_area_new();
-    state->clock_overlay = clock;
-    gtk_widget_set_can_target(clock, FALSE);
-    gtk_widget_set_visible(clock, FALSE);
-    gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(clock), draw_clock, state, NULL);
-    gtk_overlay_add_overlay(overlay, clock);
+    renderer_state()->clock_overlay = add_overlay_drawing(overlay, draw_clock);
 }
