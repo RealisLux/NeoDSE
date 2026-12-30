@@ -1,11 +1,16 @@
 # Architecture
 
-[All documentation](README.md)
+The controller stores content and schedules. Each display opens a secure
+WebSocket (WSS) connection to the controller, applies the saved settings and
+reports results. The table lists the processes in a default installation.
 
-The controller runs the API server and content proxy. Each display
-runs an agent and a GTK/WebKit renderer under Weston. The controller stores the
-desired state; agents apply it and execute commands. The
-[README](../README.md#how-it-works) gives a component overview.
+| Where | Component | Responsibility |
+| --- | --- | --- |
+| Controller | `neodse-server` | Dashboard, management API, agent connections, SQLite storage and scheduling |
+| Controller | `neodse-proxy` | HTTP(S) access to approved destinations |
+| Display | `neodse-agent` | Device authentication, content relay and hardware control |
+| Display | `neodse-ui` | Fullscreen GTK/WebKit browser |
+| Display | Weston and `neodse-vnc-auth` | Screen output and authenticated, read-only live capture |
 
 ## Tenant isolation
 
@@ -26,7 +31,7 @@ A role outside the caller’s authority must remain unchanged.
 Administration and operation are independent. Functional roles share display
 selection, status and outcomes. The controller checks separate permissions
 for playlists, schedules, live preview and diagnostics. The dashboard uses
-the same [capabilities](OPERATIONS.md#accounts-and-roles) to show controls.
+the same capabilities to show controls.
 Live preview and diagnostics recheck access during streaming.
 Promotion and demotion preserve all explicit tenant grants. An inaccessible tenant or a resource in a different tenant
 returns HTTP 404. Missing capabilities within an accessible tenant return 403.
@@ -38,10 +43,10 @@ Network policy, storage, listeners and process resources remain shared.
 
 ## Connections and live-view flow
 
-Solid arrows show who opens a connection or sends a request; replies can travel
-in the other direction. Dashed arrows trace live-view images over those connections.
+Solid arrows show requests and connections. Replies can travel in the other
+direction. Dashed arrows show live images and the optional local egress path.
 The diagram shows the default ports. The management API binds to loopback unless
-configured for a [restricted management LAN](CONFIGURATION.md#lan-api-access).
+configured for a restricted management LAN.
 Management uses IPv4. The agent listener binds one family according to
 `server.agent_listen`. Its default `0.0.0.0:8443` accepts IPv4 only.
 
@@ -81,13 +86,23 @@ flowchart LR
   Server -.->|Framed JPEG response stream| Operator
 ```
 
-The agent opens one control WebSocket directly to the controller. Commands travel toward displays. Status, receipts and live images return on the same connection. The controller's agent listener exposes device routes under `/v2`. Management endpoints use their own HTTP mux and listener.
+### Control and authentication
 
-Each listener has its own server certificate, private key, routes and TCP connection limits. The management API accepts a dashboard session with a CSRF header or an API bearer token. The agent listener requests a client certificate during the TLS handshake and uses the public key to identify pending displays and authorize enrolled devices.
+The agent opens a control WebSocket directly to the controller. Commands go to
+the display. Status, receipts and live images return on the same connection.
 
-Both listeners run in `neodse-server`. Enrollment, revocation and command delivery use the same controller state, and the control session derives key material from the agent's TLS connection. A separate TLS-terminating gateway would need an authenticated interface for device identity, session ownership and revocation. A TCP load balancer can pass TLS through to the controller.
+Both listeners run in `neodse-server`. Each has its own certificate, private
+key, routes and socket limits. The service account can read both keys.
 
-A separate service becomes worthwhile if an agent-facing DMZ must have no access to the API private key, or if connection handling needs independent scaling or restarts. In the current process, both keys are accessible to the same service account.
+- The management listener accepts a dashboard session with a CSRF header
+  or an API bearer token.
+- The agent listener serves device routes under `/v2`. It
+  requests a client certificate during the TLS handshake and uses its public
+  key to identify pending displays and authorize enrolled devices. The control
+  session derives key material from that TLS connection. A load balancer must
+  pass TLS through to the controller.
+
+### Content and preview
 
 The agent sends content and UI commands through the renderer's Unix socket.
 By default, WebKit reaches web content through the agent's loopback relay and the controller's
@@ -96,7 +111,7 @@ connection, through `/internal/v1/proxy/authorize` on the API listener, which
 requires the token derived from `proxy.internal_psk`. Responses follow the same
 path, including secure WebSocket traffic inside HTTPS CONNECT tunnels.
 
-With [local egress](CONFIGURATION.md#local-egress-advanced), the agent runs
+With local egress, the agent runs
 the same HTTP and CONNECT handlers on its loopback relay. Only origin checks
 travel to the controller. The agent resolves and dials permitted IPv4 addresses
 using its local network list. The forwarding client has no device credentials.
@@ -107,21 +122,25 @@ input.
 
 ## State and delivery
 
-SQLite stores public-key fingerprints, local password hashes, digests for temporary passwords, pairing codes and API tokens, desired content, schedules, receipts and proxy policy. Database encryption is opt-in at bootstrap. Encrypted databases require a local root unlock after startup. Device private keys stay on displays.
+### Controller storage
 
-Bootstrap installs [0001_initial.sql](../internal/store/migrations/0001_initial.sql),
-the complete refactored schema, followed by any later migrations. The file
-markers `NDSE` and `user_version=2` identify this database format.
-`schema_migrations` tracks the separate sequence of applied changes, starting
-at 1. A refactored database created before tracking began already has the
-initial tables, so the controller records version 1 without recreating them.
+SQLite stores device key fingerprints, local password hashes, digests of
+temporary credentials and pairing codes, desired content, schedules, receipts
+and proxy policy. Device private keys stay on displays. Optional database
+encryption requires a local root unlock after startup.
+
+Bootstrap applies the [initial schema](../internal/store/migrations/0001_initial.sql)
+and the remaining migrations in order. The file markers `NDSE` and
+`user_version=2` identify the database format. The `schema_migrations` table
+tracks which changes have been applied.
 
 At startup, after unlock if encrypted, the [migration runner](../internal/store/migrations.go)
 checks the history and applies pending SQL files in one transaction before
 delivery recovery and API startup. A failed migration rolls back the whole
 batch. An incompatible format, a gap in the history or a newer schema stops
-startup. Maintenance commands cannot run migrations. See the
-[upgrade procedure](OPERATIONS.md#upgrade-neodse).
+startup. Maintenance commands cannot run migrations.
+
+### Display runtime
 
 The agent reads local connection and trust settings at startup. A single validated
 settings snapshot supplies display and hardware preferences, including during
@@ -137,13 +156,15 @@ holds the IPC sockets and generated Weston configuration. Only `neodse-ui`
 can change entries in that directory; the agent's IPC group has traversal and
 socket access.
 
-For [output settings](CONFIGURATION.md#weston-drm-and-vnc-outputs) the agent
+For output settings the agent
 stages only the integer scale and rotation in `/run/neodse-output/request`.
 This volatile file survives automatic agent restarts. Weston validates both
 fields before generating its configuration. After Weston signals readiness,
 the UI service marks the pending mode active. An unconfirmed mode triggers a
 fallback on the next start. Remembering the attempted mode prevents repeated
 agent restarts when a display cannot apply a setting.
+
+### Playlist delivery
 
 The controller commits desired content before sending it and reconciles it after
 reconnect. Revision, playlist and proxy grants are read in one transaction with
@@ -166,6 +187,8 @@ pages when the same renderer applied the preceding revision of that generation.
 The agent sends the timing and overlays together. Otherwise it restores the
 full playlist. Newer commits clear obsolete playback hints.
 
+### Groups and timing
+
 A display belongs to at most one tenant group. Membership changes advance
 the group revision checked on each operation. Group publication commits
 per-display snapshots, origin grants and delivery targets together with the
@@ -178,7 +201,7 @@ the last applied configuration.
 The dashboard submits the version it read with each playlist or schedule
 edit. The controller compares it inside the write transaction, including
 the affected displays and defaults for a group or broadcast. A stale edit
-returns HTTP 409. [Automation clients](OPERATIONS.md#content-and-schedules)
+returns HTTP 409. Automation clients
 can omit `X-NeoDSE-Version` for an unconditional replacement. Group operations
 still require the current membership revision.
 
@@ -187,7 +210,9 @@ elapsed seconds modulo the sum of page durations and selects the first page
 whose cumulative end time exceeds that offset. A clock
 correction selects the current playlist position, or restores the waiting screen
 if the start time is now in the future, without unloading documents. Keep
-controller and display clocks [synchronized](DEPLOYMENT.md#time-synchronization).
+controller and display clocks synchronized.
+
+### Commands and receipts
 
 HTTP commands reserve [queue capacity](../internal/server/queue.go) before
 committing. A full queue returns HTTP 503. Up to eight workers send in parallel,
@@ -197,8 +222,7 @@ Banners, CEC, audio, serial and host actions are transient. The controller
 records the target, operation, expiry and outcome. The payload stays in memory.
 It claims a `queued` delivery as `uncertain` before sending on the original
 session. Startup rejects unclaimed transient deliveries in one update.
-Reconnection never retries ambiguous attempts. See
-[operations](OPERATIONS.md#monitoring) for delivery outcomes.
+Reconnection never retries ambiguous attempts.
 
 Receipt history retains the first diagnostic for each lifecycle status, at most
 six receipts per event target. Repeated authenticated receipts advance the
@@ -213,7 +237,7 @@ status 80 to reboot, 81 to power-off and 82 to `try-restart neodse-weston.servic
 The agent uses 82 after staging a changed output mode. An inactive compositor
 stays inactive. Other exits and signals do nothing.
 A compromised agent can still request either enabled host action by exiting
-with that status. The hook independently checks [local power restrictions](OPERATIONS.md#restrict-host-power-actions).
+with that status. The hook independently checks local power restrictions.
 
 ## Serial peripheral protocol
 
@@ -232,7 +256,7 @@ one exchange at a time, within the configured response timeout.
 
 Blink periods are 100–60000 ms and relay IDs are 1–32. Devices with a different
 command protocol require an adapter; NeoDSE does not send raw operator-defined
-serial commands. See [configuration](CONFIGURATION.md#sound-and-peripherals).
+serial commands.
 
 ## Enrollment
 
@@ -263,7 +287,7 @@ A tenant administrator previews the code in one tenant and approves the reviewed
 request ID. The controller consumes the request, assigns a random 128-bit display
 ID and saves the key fingerprint and initial state in one transaction. Explicit
 replacement rotates the key of a display in that tenant. Subsequent polls with the
-approved key return the assigned ID and friendly name. See [enrollment](DEPLOYMENT.md#provision-displays).
+approved key return the assigned ID and friendly name.
 
 ## Display settings
 
@@ -295,7 +319,7 @@ for display only. Proxy, command and hardware workers still require a fresh
 enrollment response. A rejected control connection prompts an enrollment
 check before the agent discards an old assignment.
 
-The [offline cache](CONFIGURATION.md#offline-startup) excludes session
+The offline cache excludes session
 credentials, pairing codes, content, commands and transient alerts.
 
 ## Protocol v2
@@ -361,9 +385,8 @@ Credentials expire after 30 seconds. No Unix account password or custom PAM
 module is used.
 
 Display frames use a separate session key in the ordered sequence space. Enrolled public keys are revalidated before accepting or sending frames. The controller checks the current session or token, expiry and tenant membership before streaming and
-every five seconds. Revocation or unavailable authority closes the relay; see
-[security](../SECURITY.md) for deadlines. Startup failures return JSON; failures
-after HTTP 200 end the stream. Reverse proxies must disable buffering.
+every five seconds. Revocation or a failed permission check closes the relay.
+Startup failures return JSON. Failures after HTTP 200 end the stream. Reverse proxies must disable buffering.
 
 RFB handshakes, initial frames and started messages have a 10-second I/O deadline.
 An unchanged desktop may wait indefinitely for an incremental update; disconnect
@@ -371,8 +394,7 @@ still cancels it. TLS protects credentials and framebuffer traffic on the loopba
 hop; authenticated NeoDSE messages protect frames off-host. Package installation
 provisions a persistent, device-local TLS identity. Systemd delivers its root-only
 private key to Weston through `LoadCredential`; the agent reads only the public
-certificate and does not use system CA trust. Physical DRM/VNC configuration is in
-[CONFIGURATION.md](CONFIGURATION.md#weston-drm-and-vnc-outputs).
+certificate and does not use system CA trust.
 
 ## Content access
 
@@ -389,8 +411,7 @@ WebKit uses the agent's loopback relay. The proxy canonicalizes destinations,
 checks policy, resolves IPv4, rejects forbidden addresses and connects to the
 validated IP. Redirects need a new check. Authorization leases last at most
 60 seconds and renew after successful policy checks every 30 seconds. HTTPS
-CONNECT also carries secure WebSocket content; see
-[content compatibility](CONFIGURATION.md#content-compatibility). The [controller proxy](CONFIGURATION.md#proxy)
+CONNECT also carries secure WebSocket content. The controller proxy
 limits requests and tunnels per display and across the fleet. Local egress
 keeps the display's 64-socket limit and bypasses controller stream quotas.
 
@@ -409,11 +430,9 @@ identity namespace for external subjects. A nil grant map means SQLite owns
 tenant membership. An external provider must supply a non-nil map, including
 when its only grant is controller administration.
 
-To add a password method, implement `auth.Provider`, register it in `Providers`
-and add any configuration to `config.Authentication`. The dashboard discovers
-methods through `GET /api/v1/auth/session`. Temporary local credentials start
-a password change challenge before TOTP and session creation. Service tokens
-authenticate direct API calls. Redirects would need a separate interaction flow. The controller
+The dashboard discovers configured methods through `GET /api/v1/auth/session`.
+Temporary local credentials start a password change challenge before TOTP
+and session creation. Service tokens authenticate direct API calls. The controller
 owns cookies, timeouts, CSRF checks, rate limits, tenant authorization and
 streaming rechecks. A failed login never falls through to another method.
 
@@ -440,16 +459,7 @@ and are indexed by the cookie digest. Send `X-NeoDSE-Browser: 1` on discovery,
 login and logout. All session-authenticated operations require the matching
 `X-NeoDSE-CSRF` value. `DELETE /api/v1/auth/session` revokes the current
 session. An explicit Authorization header always selects the bearer path.
-[Directory settings](CONFIGURATION.md#dashboard-authentication) describe the
-group lookup and revalidation window.
 
-## API routes
-
-The dashboard and automation clients use the same authenticated HTTPS API.
-The route map shows capabilities, authorization and asynchronous results;
-[OpenAPI](../internal/swagger/openapi.yaml) defines the endpoint contracts.
-
-![API routes, authorization and asynchronous results.](../neodse-api-routes.svg)
 
 ## Source layout
 
@@ -467,5 +477,4 @@ for the full inventory. Tests sit beside the code or in `ui/tests/` for the rend
 | Host integration | `systemd/`, `config/`, `pam/`, `selinux/` and `udev/` define service, socket and host policies. |
 | Build and release | `Makefile`, `scripts/` and `packaging/` build and install packages. `internal/quality` tests repository and release contracts used by `.github/workflows/`. |
 
-See [development](DEVELOPMENT.md) for change rules and
-[security](../SECURITY.md) for trust assumptions.
+[All guides](../README.md#documentation)

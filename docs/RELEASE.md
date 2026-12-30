@@ -1,11 +1,8 @@
 # Release checklist
 
-[All documentation](README.md)
-
-Use this checklist for stable and prerelease tags. See
-[DEVELOPMENT.md](DEVELOPMENT.md) for build/test commands,
-[DEPLOYMENT.md](DEPLOYMENT.md) for installation, and
-[backup and recovery](OPERATIONS.md#backup-and-recovery) for restore checks.
+Use this checklist for stable and prerelease tags. Record the commit,
+targets, checksums, commands and results together so another maintainer can
+verify what was tested.
 
 ## Repository controls
 
@@ -23,7 +20,9 @@ before enabling publication.
 
 ## Evidence
 
-On the exact release commit:
+### Code and package checks
+
+Run these checks on the exact release commit.
 
 - Pass formatting, vet, unit/race/fuzz tests, security coverage, Staticcheck,
   gosec, runtime source/binary govulncheck, actionlint, ShellCheck, C analysis and
@@ -62,7 +61,9 @@ On the exact release commit:
   Apply distribution security updates and repeat native/browser qualification
   after library updates.
 
-Run and retain both fleet tests:
+### Fleet tests
+
+Run both fleet tests and retain their output.
 
 ```bash
 make integration INTEGRATION_RACE=true INTEGRATION_DURATION=10m INTEGRATION_TIMEOUT=15m
@@ -86,26 +87,28 @@ CGO_ENABLED=0 make integration INTEGRATION_RACE=false INTEGRATION_DURATION=24h \
 ```
 
 Record the duration, reason and completed results. An interrupted run helps
-diagnosis but does not count as a pass. For installed-target checks,
-record commit, checksums, host/architecture, commands, results and reviewer:
+diagnosis but does not count as a pass.
+
+### Installed packages
+
+Record the target host, architecture and reviewer for each result.
 
 | Target | Required checks |
 | --- | --- |
 | Debian 13 / Ubuntu 26.04, amd64/arm64 | Client/server install, fresh initialization, same-build restore and removal, sandbox, journald, Weston/WebKit/proxy and hardware smoke tests |
 | EL9 / EL10, amd64 | Server install, fresh initialization, same-build restore and removal, native policy build, enforcing SELinux operation, denial review and package verification |
 
-Test the [upgrade and rollback procedure](OPERATIONS.md#upgrade-neodse) on
+Test the [upgrade and rollback procedure](DEPLOYMENT.md#upgrade-neodse) on
 plaintext and encrypted controllers. Include a package reinstall and confirm
-that conflicting [service groups](DEPLOYMENT.md#service-groups) stop the
-upgrade without changing memberships. Verify that fresh databases run
-[`0001_initial.sql`](../internal/store/migrations/0001_initial.sql) and existing
-`NDSE` databases record that baseline without recreating tables. Check that
-startup or unlock applies pending migrations atomically before serving and
-that a second start preserves data. Verify that migration `0002` retires
-display-level full-screen clock settings and that republishing the overlay
-restores the intended schedule.
-Check rejection of unmarked 1.0.x and pre-refactor `NDSG` databases without
-modifying them. Verify recovery from a failed migration.
+that conflicting service groups stop the
+upgrade without changing memberships.
+
+- Verify that fresh databases use the initial schema
+  and that startup or unlock applies pending migrations atomically before
+  serving requests.
+- Restart twice and check that content, clock overlays, schedules and enrollment
+  are intact. Test recovery from a failed migration.
+- Confirm the controller rejects incompatible databases without modifying them.
 
 On installed clients, check that renderer state stays in the documented volatile
 `/run` directories and browser cookies and cache disappear after restart.
@@ -121,15 +124,18 @@ personal repositories, the workflow skips this gate and attestations.
 
 1. Merge the reviewed commit and wait for required checks. Stable tags must point
    directly to current `main`; SemVer prereleases to current `dev`.
-2. Prepare release notes with security actions and limitations. Create and push
-   an annotated, signed tag; GitHub must verify its signature:
+2. Prepare release notes with security actions and limitations. Enter the
+   reviewed version without a leading `v`, the commit ID and the path to your
+   notes. Create a signed annotated tag and verify its signature on GitHub.
 
    ```bash
-   git tag --sign --file docs/1.1.0.md v1.1.0 RELEASE_COMMIT
-   git push origin v1.1.0
+   read -rp 'Version: ' version
+   read -rp 'Release commit: ' commit
+   read -rp 'Release notes file: ' notes
+   git tag --sign --file "$notes" "v$version" "$commit" &&
+     git push origin "v$version"
    ```
 
-   Replace the example version and `RELEASE_COMMIT` with the reviewed values.
 3. Approve the protected environment only after attaching source/target evidence.
 4. Verify CI evidence: ten packages, each with `.sha256`, `.spdx.json` and
    `.vulnerabilities.json` sidecars, plus `SHA256SUMS`. Reports stay in GitHub
@@ -139,7 +145,7 @@ personal repositories, the workflow skips this gate and attestations.
    attestations. Every filename must match the application version in the tag.
 
    ```bash
-   python3 scripts/check-release-assets.py release-assets --version 1.1.0 --manifest
+   python3 scripts/check-release-assets.py release-assets --version "$version" --manifest
    ```
 
    The validator checks exact targets, regular files, complete nonduplicate
@@ -149,11 +155,13 @@ personal repositories, the workflow skips this gate and attestations.
    paths, and have valid database metadata and scan/database timestamps within
    five days. High/critical findings block publication. Refresh scans if approval
    takes longer.
-5. From a clean host, verify the downloaded set and public build provenance attestations:
+5. On a clean host, set `version` to the same value. Verify the downloads
+   and the public build provenance attestation for each package. For example,
+   check the Ubuntu server package as follows.
 
    ```bash
    sha256sum --check SHA256SUMS
-   gh attestation verify NeoDSE-server_1.1.0_ubuntu26.04_amd64.deb --repo RealisLux/NeoDSE
+   gh attestation verify "NeoDSE-server_${version}_ubuntu26.04_amd64.deb" --repo RealisLux/NeoDSE
    ```
 
 6. Install verified packages on clean hosts and repeat readiness, enrollment,
@@ -180,3 +188,5 @@ CI with `full-integration` enabled also run the full soaks.
 Logs, packages and native diagnostics stay in CI for 90 days, subject to
 repository limits. Before they expire, export evidence to durable,
 access-controlled storage and keep it throughout the release's support lifetime.
+
+[All guides](../README.md#documentation)

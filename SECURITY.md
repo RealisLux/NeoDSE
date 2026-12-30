@@ -2,114 +2,206 @@
 
 ## Reporting and support
 
-Report vulnerabilities through [GitHub private vulnerability
-reporting](https://github.com/RealisLux/NeoDSE/security/advisories/new). Include the
-release or commit, setup and assumptions, reproduction steps and impact. Security
-fixes cover the latest production release only.
+Report vulnerabilities through [GitHub private vulnerability reporting](https://github.com/RealisLux/NeoDSE/security/advisories/new).
+Include the release or commit, your setup, the conditions needed to reproduce
+the issue, the steps you took and the impact. Security fixes cover the latest
+production release only.
 
 ## Security model
 
-NeoDSE runs on Linux hosts managed by an administrator and connected through direct agent-initiated WSS. The controller holds credentials, accounts, desired state, schedules
-and proxy policy. Displays retain enrollment configuration and a local VNC TLS
-identity. Browser state is temporary, under `/run/neodse-ui`.
+The controller holds accounts, credentials, playlists, schedules and proxy
+rules. Each display keeps its own device key, enrollment configuration and
+local VNC certificate. Browser state is temporary and lives under
+`/run/neodse-ui`. Administrators manage the underlying Linux hosts.
 
-| Boundary | Controls |
+### Who can access a display
+
+A controller administrator (`controller_admin`) manages global identities,
+credentials, tenants and tenant administrator assignments. Protect this
+account carefully. It can grant itself roles in any tenant.
+
+A tenant administrator (`tenant_admin`) manages enrollment, groups, display
+settings, sounds and other accounts' functional roles in one tenant. Both
+types of administrator need explicit roles to issue commands, view a screen
+or read logs.
+
+- Grant `viewer` for a read-only live preview and `support` for diagnostics.
+  Neither role authorizes host commands.
+- The controller checks the session or token, tenant access and display
+  ownership before streaming, after capture starts and every five seconds.
+  Revocation or a failed check ends the stream. A frame write can delay a
+  check by up to 15 seconds. Authorization lookups time out after six seconds.
+
+### Sign-in and automation
+
+The dashboard uses revocable, in-memory sessions with secure HttpOnly cookies,
+CSRF headers, idle timeouts and an absolute time limit. The controller hashes
+local passwords with salted Argon2id. Two-step verification (TOTP) can be
+optional or required for both local and directory accounts.
+
+LDAP uses verified TLS. The controller checks direct group membership by
+default, supports nested Active Directory groups when enabled and rechecks
+membership every minute.
+
+Give each integration a separate service account with only the roles it
+needs. API clients use scoped bearer tokens over HTTPS. The controller
+stores token hashes and sets a 90-day expiry by default. A token is a
+single factor even when dashboard users must use TOTP. At the `info` log
+level, changes, stream openings and access denials produce redacted audit
+records.
+
+### Connections and local services
+
+Each display opens a secure WebSocket to the controller. The agent listener
+handles enrollment, commands, sound downloads, website permissions and proxy
+streams on one address family. Enrolled devices use a P-256 client key and
+TLS 1.3. The controller checks channel-bound keys, session IDs, sequence
+numbers and expiry.
+
+The management API uses loopback or a private IPv4 address. The content proxy
+listens on IPv4 loopback. Connection limits apply to the actual source address
+before HTTP or TLS processing and include upgraded connections until they
+close. The API and local proxy authorization have separate connection limits.
+Per-display proxy quotas apply after authentication.
+
+| Component | Protection |
 | --- | --- |
-| Dashboard | Revocable in-memory sessions, secure HttpOnly cookies, CSRF headers and idle and absolute timeouts. Local passwords use salted Argon2id. [TOTP](docs/CONFIGURATION.md#two-step-verification-totp) supports optional or required enrollment for local and directory users. Direct API bearer credentials remain single-factor. Optional LDAP uses verified TLS, direct membership by default, opt-in nested AD groups and one-minute rechecks. |
-| Operator API | HTTPS, scoped bearer tokens with hashed storage and a default 90-day lifetime. Redacted audit records for changes, stream openings and denials at `info`. |
-| Controller administration | `controller_admin` manages global identities, credentials, tenants and tenant admin grants. It can assign itself explicit tenant roles. Protect controller administrator credentials and use separate service accounts for automation. Root can restore access with `neodse-server recover-admin`. |
-| Tenant administration | `tenant_admin` manages display enrollment, groups, settings, sounds and other accounts’ functional roles in one tenant. Neither administrative role grants live screen access or operator commands. |
-| Database at rest | Default SQLite stores public-key fingerprints, token digests, playlists and operational data. Optional AES-256-XTS encryption covers SQLite, WAL and journal. A passphrase-derived Argon2id key protects the database key with AES-256-GCM. Encrypted controllers require a local root unlock. |
-| Agent messages | Enrolled P-256 client key, TLS 1.3 channel-bound keys, session IDs, sequence and expiry checks. |
-| Network | An agent-only TLS listener accepts enrollment, control, sound downloads, origin checks and session-bound proxy streams on one address family. The management API uses private or loopback IPv4. The content proxy binds to IPv4 loopback. |
-| Connection admission | TCP socket limits apply before HTTP/TLS parsing, use the actual source address, and count upgraded connections until close. Management API traffic has a separate budget from local proxy authorization; per-display proxy quotas apply only after authentication |
-| Web content | WebKit uses a loopback relay; the proxy checks each destination, resolves IPv4 and rejects prohibited address classes |
-| Local control | Restricted Unix sockets, peer credentials, fixed executables and a privileged systemd stop hook for reserved agent exits |
-| Local live capture | Certificate-verified VeNCrypt TLS before one-use PAM authentication; root-controlled trust and private key delivered only to Weston |
-| Services | Separate Unix identities, systemd confinement and Enterprise Linux SELinux policy |
+| Web content | WebKit uses a loopback relay. The proxy checks each destination, resolves IPv4 and rejects prohibited addresses. |
+| Local commands | Restricted Unix sockets, peer credentials, fixed executables and a privileged systemd stop hook for reserved agent exits. |
+| Live capture | Weston uses VeNCrypt TLS with certificate verification and one-use PAM authentication. Root controls trust and only Weston receives the private key. |
+| Services | Separate Unix accounts, systemd confinement and SELinux policy on Enterprise Linux. |
 
-Grant `viewer` for live images and `support` for diagnostic logs. Neither grant
-authorizes host commands. Each stream checks session or token validity, tenant access and display ownership before streaming,
-after capture starts and every five seconds. Revocation or a failed authorization
-lookup ends the stream. A frame write can delay a periodic check by up to its
-15-second deadline; authorization lookups time out after six seconds.
+During a connection loss, a display keeps loaded pages in memory. After the
+grace period it shows the disconnection screen. After a restart it waits
+for the controller to authenticate it and send its playlist.
 
-A disconnected display
-can continue its in-memory content; after restart it waits for authenticated
-reconciliation.
+### Storage
 
-Clients use the distribution's WebKitGTK runtime. Apply distribution security
-updates; package SBOMs do not cover host libraries. Releases include packages and
-checksums; public releases also provide build provenance attestations. SPDX SBOMs
-and build-time vulnerability reports are checked before publication and kept as
-GitHub Actions artifacts for 90 days; access follows repository permissions.
+SQLite stores device key fingerprints, token digests, playlists and operational
+data. The default database is unencrypted. Optional AES-256-XTS encryption
+covers SQLite, its write-ahead log and journal. A passphrase-derived Argon2id
+key protects the database key with AES-256-GCM. An encrypted controller
+requires a local root unlock each time it starts.
 
-Generic analysis uses maintained GitHub Actions; NeoDSE does not maintain the
-analyzers' dependency graphs. Dependabot follows NeoDSE dependencies and the
-Actions. Runtime source/binary scans, package SBOM coverage and high/critical
-package findings remain publication gates. See the
-[tooling policy](docs/DEVELOPMENT.md#dependencies) for configuration and updates.
+### Software updates
 
-## Host hardening (out of scope)
+Apply distribution security updates, including WebKitGTK. Package software
+bills of materials (SBOMs) exclude host libraries. Releases include packages
+and checksums. Public releases also provide build provenance attestations.
 
-Additional operating-system and physical-access hardening of controller servers
-and display clients is outside NeoDSE's scope. Measures such as disabling unused
-USB ports or devices, restricting local TTY consoles, hardening SSH access,
-disabling unnecessary host services and configuring host storage encryption
-(disks or volumes) are the deployment administrator's responsibility, according
-to the site's security policy and hosting environment.
-NeoDSE packages do not configure or enforce these measures; apply and validate
-them separately. Host storage encryption complements NeoDSE's built-in database
-encryption. The documented host prerequisites and NeoDSE service-level controls,
-including controller swap and configuration-secret protection, still apply.
+The release process checks SPDX SBOMs and build-time vulnerability reports
+before publication. GitHub Actions retains them for 90 days. Access follows
+repository permissions.
+
+## Host hardening
+
+Disable or encrypt swap on the controller and protect configuration files.
+NeoDSE's Go services, maintenance commands and the VNC authentication helper
+disable core dumps before loading secrets. Root maintenance commands handle
+secrets outside the controller service's swap limit.
+
+Site administrators are responsible for physical access, disk encryption,
+SSH and console restrictions, unused USB devices and unnecessary services.
+Apply and verify these measures separately on each host. The packages
+configure NeoDSE services only.
 
 ## Secrets and rotation
 
-Configuration loading rejects symlinks, unexpected ownership, overly broad
-permissions and unknown fields. Keep passwords, setup codes, session cookies, tokens, PSKs, signatures, nonces and
-pairing codes out of source code, command arguments, logs and support records.
-NeoDSE's Go services, maintenance commands and VNC authentication helper disable
-process core dumps before loading secrets. Host swap protection remains
-necessary for maintenance commands, as described under
-[residual risks](#residual-risks).
+Keep passwords, setup and pairing codes, session cookies, tokens, pre-shared
+keys, signatures and nonces out of source code, command arguments, logs and
+support records. Configuration loading rejects symlinks, unexpected owners,
+excessive permissions and unknown fields.
 
-- Rotate service-account tokens through the API. Rotation keeps the [account expiry](docs/OPERATIONS.md#accounts-and-roles). Dashboard logout revokes only the browser session.
-- Protect LDAP group administration as a source of controller privileges. When enabling [nested AD groups](docs/CONFIGURATION.md#active-directory-nested-groups-agdlp), review who can modify each group in the chain. Once the directory reflects a membership change, it may take a minute to reach an active session, plus the next stream check. Restart the controller to invalidate all dashboard sessions immediately.
-- Local password resets revoke sessions and require a new password at the next sign-in. Share temporary passwords securely. They expire after 30 minutes. Existing two-step verification still applies.
-- Replace a compromised key through **Enroll display** in the original tenant. Verify the display and choose the existing ID before approving the new key.
-- Pairing codes expire in five minutes. Check the device in person or via a trusted installer. Hostnames, versions and suggested labels are self-reported. Limit access to the device listener and set `server.disable_pairing` when provisioning is complete. The controller caps pending requests at 256 and limits both requests and administrator attempts by source address and across the controller.
-- Rotate internal service PSKs during a maintenance window and restart both peers.
-- Rotate the local VNC TLS identity using the [display configuration procedure](docs/CONFIGURATION.md#weston-drm-and-vnc-outputs); protect its private key in backups.
-- The API and agent WSS bootstrap certificates have separate keys and are valid for three years. Renew the selected pair with `neodse-server renew-certificate --listener api` or `--listener agent` as described in [certificate renewal](docs/OPERATIONS.md#certificate-renewal), then redistribute trust. Prefer an organizational CA in production.
-- If administrator access is lost, run `neodse-server recover-admin` on the controller. It restores a local administrator with a one-time setup code and revokes that account’s previous credentials and authenticator. Re-enable local sign-in if needed.
-- Change the database passphrase with `neodse-server change-passphrase`, as described in [unlocking the controller](docs/OPERATIONS.md#unlocking-the-controller). The database key stays the same, so an older keyslot backup still opens with its old passphrase.
+### Accounts
+
+- **Local passwords.** A reset ends existing sessions. Give the user the
+  temporary password securely. It expires in 30 minutes. The user must choose
+  a new password at sign-in and still needs any enrolled second factor.
+- **Directory groups.** Review who can change group membership, including each
+  group in a [nested AD group chain](docs/CONFIGURATION.md#active-directory-nested-groups-agdlp).
+  Allow up to a minute after a directory change, plus the next stream check.
+  Restarting the controller invalidates all dashboard sessions immediately.
+- **API tokens.** Rotate service-account tokens through the API. Rotation keeps
+  the account expiry. Dashboard logout revokes only the browser session.
+- **Administrator recovery.** Run `sudo neodse-server recover-admin` on the
+  controller. Recovery revokes that account's credentials and authenticator.
+  Re-enable local sign-in if necessary.
+
+### Displays
+
+- Check the physical screen yourself or use a trusted installer. Pairing codes
+  expire in five minutes. Devices supply their own hostnames, versions and
+  suggested labels.
+- Restrict access to the agent listener. Set `server.disable_pairing` after
+  provisioning. The controller allows 256 pending requests and limits requests
+  and administrator attempts per source address and across the controller.
+- To replace a compromised key, open **Enroll display** in the original
+  tenant. Verify the display and choose its existing ID before approval.
+- Rotate the local VNC certificate using the [display configuration procedure](docs/CONFIGURATION.md#weston-drm-and-vnc-outputs).
+  Protect the private key in backups.
+
+### Controller
+
+- Rotate internal pre-shared keys during a maintenance window. Restart both
+  services that share each key.
+- Bootstrap creates separate keys and three-year certificates for the API
+  and agent listeners. Renew the selected pair with
+  `neodse-server renew-certificate --listener api` or `--listener agent` and
+  redistribute trust. Prefer an organizational certificate authority in production.
+- Change the database passphrase with `neodse-server change-passphrase`.
+  The database key stays the same. A saved keyslot still works with the
+  passphrase in use when you backed it up.
 
 ## Operations
 
-For [backups and restoration](docs/OPERATIONS.md#backup-and-recovery), stop database writers,
-encrypt saved state and configuration, and test restoration on an isolated host.
-Restored credentials regain their authority; rotate them if custody is uncertain.
+**Backups.** Stop database writers, encrypt saved state and configuration,
+and [test restoration](docs/DEPLOYMENT.md#backup-and-recovery) on an isolated
+host. Restoring a backup can reinstate revoked credentials. Rotate them if
+you cannot account for every copy.
 
-If you suspect a compromise, isolate the peer, disable affected accounts, preserve
-the database and journals read-only, verify the release checksum and rotate
-credentials at the affected boundaries. Rebuild hosts whose integrity is uncertain.
+**Suspected compromise.** Isolate the affected host, disable affected accounts
+and preserve the database and journals read-only. Verify the release checksum,
+rotate exposed credentials and rebuild hosts whose integrity is uncertain.
 
-To [decommission a display](docs/DEPLOYMENT.md#rotate-or-remove-a-display), revoke
-its enrollment in **Display inventory**, then run `sudo neodse-agent remove-config` locally.
+**Retiring a display.** Revoke its enrollment in **Display inventory**, then
+run `sudo neodse-agent remove-config` on the display.
 
 ## Residual risks
 
-- The public agent listener runs in the controller process with access to the open fleet database.
-- A compromised controller, root account or release path can control the fleet.
-- Endpoint compromise and traffic analysis remain possible on encrypted links.
-- The public WSS listener remains exposed to packet-rate and bandwidth flooding. Application socket limits do not protect an upstream link from saturation; use suitable upstream protection or explicitly accept that availability risk.
-- Browser, graphics-driver and displayed-content vulnerabilities remain possible.
-- [Local egress](docs/CONFIGURATION.md#local-egress-advanced) is disabled by default. Enabling it lets authorized origins reach networks visible from that display. Restrict the local IPv4 list and firewall carefully, especially when the display can reach private services. The controller still checks origin grants, but its proxy network restrictions and traffic logs no longer cover this display.
-- HTTPS CONNECT allows an approved host and port. The proxy does not inspect TLS SNI or the encrypted HTTP Host header, so it cannot separate virtual hosts sharing that endpoint. Use dedicated trusted upstreams when you need this separation, and never approve an endpoint that provides an unrestricted relay.
-- A copied database and keyslot are only as strong as the passphrase. The running controller holds the database key in memory, so root or memory access on that host exposes the data. Its unit disables swap and core dumps for that reason; do not override them. Root maintenance commands handle the same secrets outside the service's swap limit, so keep controller swap disabled or encrypted. NeoDSE does not encrypt the configuration secrets, controller and device TLS keys under `/etc`; protect them with disk encryption.
-- XTS encryption hides contents but does not detect tampering, and copies taken at different times reveal which 512-byte sectors changed. Restoring an older database and keyslot can bring back revoked authority.
-- CEC, serial, audio, DNS and upstream content extend the trust boundary.
+### Controller and network
 
-Review logs, backups, firewall rules and proxy grants regularly. Further guidance:
-[operations](docs/OPERATIONS.md), [security review for code changes](docs/DEVELOPMENT.md#security-review)
-and [release checks](docs/RELEASE.md).
+The public agent listener runs in the controller process with access to the
+open database. A compromised controller, root account or release process can
+give an attacker control of the fleet.
+
+Encrypted connections remain vulnerable to traffic analysis and compromise
+at either endpoint. Socket limits cannot prevent packet floods or saturation
+of the upstream link. Use upstream protection or account for that availability
+risk when exposing the listener.
+
+### Web content and devices
+
+An HTTPS CONNECT grant covers a host and port. The proxy does not inspect
+TLS SNI or the encrypted HTTP Host header. It cannot distinguish virtual
+hosts sharing that endpoint. Use dedicated trusted servers where separation
+matters. Never approve an unrestricted relay.
+
+Local egress is off by default. When enabled, the controller still checks the
+website permissions, but the display can reach services on its own network.
+The controller proxy's network restrictions and traffic logs no longer apply.
+Restrict the display's IPv4 list and firewall, especially near private services.
+
+Consider the security of the browser, graphics driver, DNS, displayed content
+and attached HDMI-CEC, serial and audio devices. Review logs, backups, firewall
+rules and proxy permissions regularly.
+
+### Data at rest
+
+- A copied database and keyslot depend on the strength of the passphrase.
+  The running controller holds the database key in memory. Root access or
+  access to process memory exposes the data. Keep the service's swap and
+  core dump restrictions in place.
+- XTS encryption conceals contents without detecting tampering. Comparing
+  copies reveals which 512-byte sectors changed.
+- Database encryption leaves configuration secrets and controller and
+  device TLS keys under `/etc` unencrypted. Protect them with disk encryption.

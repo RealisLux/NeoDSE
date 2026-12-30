@@ -19,6 +19,16 @@ COLORS = {
     "Tenant": "#0f766e", "Members": "#854d0e", "Schedules": "#a21caf",
 }
 
+# Show the access requirement on every row so readers need not match colors.
+ACCESS = {
+    "Identity": "authenticated account", "Targets": "any functional role",
+    "Groups": "tenant admin or functional role", "Scope": "content or schedule manager",
+    "Members": "controller or tenant admin", "Controller": "controller_admin",
+    "Tenant": "tenant_admin", "View": "viewer", "Support": "support",
+    "Content": "content_manager", "Schedules": "schedule_manager",
+    "Alert": "alert_operator", "CEC": "cec_manager", "System": "system_operator",
+}
+
 
 ICONS = {
     'monitor': '<rect x="0" y="0" width="37" height="25" rx="2" fill="none" stroke="currentColor" stroke-width="4" /><path d="M18 25V33M10 34H27" fill="none" stroke="currentColor" stroke-width="4" stroke-linejoin="round" stroke-linecap="round" />',
@@ -76,7 +86,7 @@ def icon(name, x, y, color, scale=0.7):
 
 
 def render():
-    """Render all authenticated operations exactly once, plus public liveness."""
+    """Render the control routes, browser session methods and public liveness check."""
     routes = registered_routes()
     seen = set()
     out = [
@@ -91,7 +101,7 @@ def render():
                           for name, markup in ICONS.items()) + '</defs>',
         rect(0, 0, 2400, 2820, "#ffffff", radius=0),
         text(24, 65, "NeoDSE API routes and request flow", 52, weight=700),
-        text(26, 103, "Methods and role capabilities from internal/server/routes.go · Endpoint contracts: internal/swagger/openapi.yaml", 19, "#475569"),
+        text(26, 103, "Find a method and its required access in the side columns. The center follows a display command from request to result.", 21, "#475569"),
     ]
 
     def card(x, y, title, subtitle, capability, rows):
@@ -121,6 +131,7 @@ def render():
                 text(x + 64, row_y + 26, method, 16, "#ffffff", 700, anchor="middle"),
                 text(x + 124, row_y + 17, path, 16, weight=600, mono=True),
                 text(x + 124, row_y + 36, description, 14, "#475569"),
+                text(x + 854, row_y + 27, ACCESS[routes[key]], 15, role_color, 600, anchor="end"),
                 '</g>',
             ))
         return y + height + 18
@@ -133,14 +144,14 @@ def render():
         ("GET", "/session", "Global account ID and explicit global and tenant roles"),
         ("GET", tenant + "/agents", "List displays in the selected tenant"),
         ("GET", agent, "Last reported agent status and authentication state"),
-        ("GET", agent + "/state", "content_manager · Desired content and revision"),
+        ("GET", agent + "/state", "Saved playlist and revision"),
         ("GET", agent + "/display/status", "Last reported HDMI-CEC display status"),
-        ("GET", agent + "/display/stream", "viewer · Read-only live stream, one viewer per display"),
+        ("GET", agent + "/display/stream", "Read-only live preview, one viewer per display"),
         ("GET", tenant + "/system/status", "Controller database readiness"),
         ("GET", tenant + "/events/{eventId}", "Durable delivery outcomes and receipts for one tenant"),
     ])
     y = card(24, y, "CONTENT CONTROL", "content_manager · Individual displays", "Content", [
-        ("PUT", agent + "/playlist", "Replace the saved playlist and authorize its web destinations"),
+        ("PUT", agent + "/playlist", "Replace pages, durations, web permissions and clock overlay"),
         ("DELETE", agent + "/playlist", "Clear the saved playlist and restore the waiting screen"),
         ("POST", agent + "/playlist/sync", "Update saved playlist timing"),
         ("POST", agent + "/playlist/reload", "Reload active pages without changing playback timing"),
@@ -161,16 +172,16 @@ def render():
         ("PUT", tenant + "/members/{accountId}", "Replace tenant roles for a global account"),
         ("DELETE", tenant + "/members/{accountId}", "Remove tenant access"),
     ])
-    y = card(1496, 130, "DEVICE AND HOST CONTROL", "Roles: cec_manager for display actions · system_operator for host actions", "System", [
-        ("GET", agent + "/diagnostics", "Read recent and live service logs with support"),
+    y = card(1496, 130, "DEVICE AND HOST CONTROL", "Diagnostics, screen controls and Linux host actions", "System", [
+        ("GET", agent + "/diagnostics", "Read recent and live service logs"),
         ("POST", agent + "/{operation}", "restart (renderer), reboot or shutdown (Linux host)"),
         ("POST", agent + "/display/{operation}", "on / off / active / mute / volup / voldown via HDMI-CEC"),
         ("POST", agent + "/display/volume", "Set the absolute HDMI-CEC audio volume"),
     ])
-    y = card(1496, y, "ALERTS AND PERIPHERALS", "Role: alert_operator · Independent commands for an online, authenticated agent", "Alert", [
-        ("POST", agent + "/banner", "Message, severity and duration; info / warning / critical"),
-        ("POST", agent + "/border", "Screen border: severity and duration; independent of the banner"),
-        ("POST", agent + "/sound/{profile}", "Notification audio: info / warning / critical"),
+    y = card(1496, y, "ALERTS AND PERIPHERALS", "Send each command separately to an online, authenticated display", "Alert", [
+        ("POST", agent + "/banner", "Show a message with a severity and duration"),
+        ("POST", agent + "/border", "Show a timed border and optional center symbol"),
+        ("POST", agent + "/sound/{profile}", "Play the info, warning or critical sound"),
         ("POST", agent + "/serial", "Structured beacon, buzzer, relay, device-info or status action"),
     ])
 
@@ -186,7 +197,7 @@ def render():
             ("POST", scope + "/display/{operation}", "on / off / active / mute / volup / voldown via HDMI-CEC"),
             ("POST", scope + "/display/volume", "Set the absolute HDMI-CEC audio volume"),
             ("POST", scope + "/banner", "Send a message banner"),
-            ("POST", scope + "/border", "Highlight scoped screens with a screen border"),
+            ("POST", scope + "/border", "Show a timed border and optional center symbol"),
             ("POST", scope + "/sound/{profile}", "Play info / warning / critical notification audio"),
             ("POST", scope + "/serial", "Send a structured peripheral action"),
         ] + ([] if scope == broadcast else [("POST", scope + "/{operation}", "restart / reboot / shutdown for reviewed members")])
@@ -229,19 +240,19 @@ def render():
 
     out.extend((rect(932, 130, 536, 100, "#eff6ff"),
                 text(1200, 174, PREFIX, 38, weight=700, mono=True, anchor="middle"),
-                text(1200, 209, "All listed control routes use this prefix.", 18, anchor="middle")))
+                text(1200, 209, "Prefix for all routes except /healthz", 18, anchor="middle")))
     steps = [
         ("HTTPS request", "Bearer token or session cookie + CSRF"),
         ("Authenticate", "Resolve the current identity and grants."),
-        ("Authorize the operation", "Check the required role capability."),
+        ("Authorize the operation", "Check the required permissions."),
         ("Check tenant ownership", "Verify single-agent targets exist.", "Select targets within this tenant."),
-        ("Validate and dispatch", "Save desired content or queue actions."),
-        ("Deliver to displays", "Transient actions need online agents.", "Saved content can wait for reconnect."),
-        ("Command accepted", "202 + event_id", "Acceptance does not confirm execution."),
+        ("Validate and record", "Save the command and its targets."),
+        ("Check the response", "202 with an event_id means accepted.", "Delivery can still fail."),
+        ("Deliver to displays", "Alerts require an online display.", "Saved playlists can wait for reconnect."),
         ("Retrieve outcomes", "GET /tenants/{tenantId}/events/{eventId}", "Check delivery state and agent receipts."),
     ]
     step_icons = ("monitor", "document", "shield", "accounts", "gear",
-                  "dispatch", "document", "results")
+                  "document", "dispatch", "results")
     for index, lines in enumerate(steps):
         top = 254 + index * 112
         out.extend((rect(932, top, 536, 96, "#eff6ff" if index % 2 == 0 else "#f5f3ff"),
@@ -259,10 +270,10 @@ def render():
                 text(952, 1206, "PUBLIC PROCESS LIVENESS", 21, "#475569", 700),
                 '<g data-method="GET" data-path="/healthz">',
                 text(952, 1240, "GET /healthz", 22, weight=600, mono=True), '</g>',
-                text(952, 1275, "No bearer token; separate from readiness.", 17),
+                text(952, 1275, "Readiness uses /tenants/{tenantId}/system/status.", 17),
                 rect(932, 1314, 536, 146, "#f8fafc", "#cbd5e1"),
                 text(952, 1348, "SCOPE AND ROLES", 21, "#475569", 700),
-                text(952, 1380, "Method colors identify the required capability.", 17),
+                text(952, 1380, "Each row shows the access required.", 17),
                 text(952, 1410, "Controller admins can select any tenant.", 17),
                 text(952, 1440, "All event targets belong to one tenant.", 17),
                 rect(932, 1478, 536, 248, "#eff6ff"),
@@ -280,10 +291,15 @@ def render():
                 text(952, 1878, "Tenant admins assign functional roles to others.", 17),
                 text(952, 1912, "Display operations require explicit functional roles.", 17)))
     out.extend((rect(932, 1950, 536, 150, "#f8fafc", "#475569"),
-                text(952, 1982, "DASHBOARD SIGN-IN", 21, "#475569", 700),
-                text(952, 2014, "/auth/session", 18, mono=True),
-                text(952, 2046, "GET methods and resume · POST sign in (202 challenge)", 17),
-                text(952, 2078, "DELETE revoke browser session", 17)))
+                text(952, 1982, "DASHBOARD SIGN-IN", 21, "#475569", 700)))
+    browser = [("GET", "Methods and session"),
+               ("POST", "Sign in or verify a code"),
+               ("DELETE", "Sign out")]
+    for i, (method, label) in enumerate(browser):
+        y = 2014 + i * 32
+        out.extend((f'<g data-method="{method}" data-path="{PREFIX}/auth/session">',
+                    text(952, y, method + " /auth/session", 17, mono=True),
+                    text(1190, y, label, 17), '</g>'))
     out.extend((rect(932, 2118, 536, 382, "#eef2ff", COLORS["Groups"]),
                 icon("monitor", 952, 2137, COLORS["Groups"]),
                 text(994, 2160, "DISPLAY GROUPS", 22, COLORS["Groups"], 700),
@@ -297,17 +313,18 @@ def render():
                 text(952, 2438, "including empty groups in the tenant.", 17),
                 text(952, 2474, "New ungrouped displays start blank.", 17)))
     out.append(rect(24, 2544, 2352, 236, "#eff6ff"))
-    legend = [("Identity", "authenticated account"), ("Targets", "any functional role"), ("View", "viewer"), ("Support", "support"), ("Scope", "content or schedule access"),
-              ("Content", "content_manager"), ("CEC", "cec_manager"), ("Alert", "alert_operator"),
-              ("System", "system_operator"), ("Schedules", "schedule_manager"), ("Controller", "controller_admin"),
-              ("Tenant", "tenant_admin"), ("Members", "membership management"), ("Groups", "tenant admin or functional role")]
-    for index, (capability, label) in enumerate(legend):
-        x, y = 66 + (index % 5) * 460, 2594 + (index // 5) * 66
-        out.extend((f'<circle cx="{x}" cy="{y}" r="12" fill="{COLORS[capability]}"/>',
-                    text(x + 24, y + 6, label, 19)))
+    out.extend((text(60, 2596, "FUNCTIONAL ROLES", 23, "#1d4ed8", 700),
+                text(60, 2638, "Any of these roles grants access to fleet status and delivery results in its tenant.", 20),
+                text(60, 2688, "viewer · support · content_manager · schedule_manager", 21, mono=True),
+                text(60, 2734, "alert_operator · cec_manager · system_operator", 21, mono=True),
+                text(1240, 2596, "ADMINISTRATIVE ROLES", 23, "#1d4ed8", 700),
+                text(1240, 2638, "controller_admin manages accounts, tenants and tenant administrators.", 20),
+                text(1240, 2688, "tenant_admin manages enrollment, groups, settings, sounds and functional roles.", 20),
+                text(1240, 2734, "Administrators need a functional role to operate displays.", 20)))
     out.append('</svg>')
     (ROOT / "neodse-api-routes.svg").write_text("\n".join(out) + "\n")
-    print(f"Rendered neodse-api-routes.svg: {len(seen)} authenticated methods + public /healthz.")
+    print(f"Rendered neodse-api-routes.svg: {len(seen)} control methods, "
+          f"{len(browser)} browser methods and public /healthz.")
 
 
 if __name__ == "__main__":

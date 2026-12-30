@@ -6,8 +6,8 @@
 
 """Render the silent display-management demo with FFmpeg's librsvg decoder.
 
-The scene follows unsynchronized startup, a shared playlist start time, banners,
-screen borders, an optional external beacon, a broadcast, link loss and screen power.
+The scene follows startup, synchronized playlists, alerts, recovery from an
+outage, scheduled power and a full-screen clock. All monitoring data is simulated.
 Run from any directory; --preview-dir also saves selected SVG/PNG review frames.
 """
 
@@ -17,13 +17,14 @@ from html import escape
 import math
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
 
 WIDTH, HEIGHT = 1280, 720
 INTRO, DURATION = 3.0, 61.0
-FPS, LOGO_LOOP = 10, 3.6
+FPS = 8  # Two frames per GTK activity tick (250 ms).
 # Visible glass bounds in docs/images/monitoring-room.jpg, measured before
 # placing the photograph beneath the 84 px masthead.
 PHOTO_TOP = 84
@@ -31,32 +32,32 @@ PANELS = ((58, 62, 386, 223), (457, 62, 392, 223), (863, 62, 399, 224))
 
 # Illustrative timings. Each display starts on its own (renderer start, then
 # authenticated); only the playlist start time is shared, as in the renderer.
-STARTUP = ((0.0, 2.8), (1.4, 5.4), (3.0, 6.6))
-PLAYLIST_START, ROTATION = 8.0, 4.0
+STARTUP = ((0, 3), (1, 4), (2, 5))
+PLAYLIST_START, ROTATION = 8, 5
 # Each banner, border, serial beacon and sound is a separate command.
 ALERTS = (
-    {"start": 16.0, "end": 23.0, "severity": "warning", "message": "Link congestion",
-     "border": (16.1, 24.1), "sound": (16.4, 17.12)},
-    {"start": 19.5, "end": 26.0, "severity": "critical", "message": "Database latency",
-     "border": (19.6, 27.6), "sound": (19.9, 20.98)},
-    {"start": 23.0, "end": 28.0, "severity": "info", "message": "Deployment in progress",
-     "border": (23.1, 29.1), "sound": (23.4, 23.95)},
+    {"start": 16, "end": 21, "severity": "warning", "message": "High CPU on node 12",
+     "border": (16.25, 22.25), "sound": (16.5, 17.5)},
+    {"start": 19, "end": 23, "severity": "critical", "message": "Database latency",
+     "border": (19.25, 25.25), "sound": (19.5, 20.75)},
+    {"start": 22, "end": 26, "severity": "info", "message": "Deployment in progress",
+     "border": (22.25, 27.25), "sound": (22.5, 23.5)},
 )
-BEACON_ACTIVE = (19.7, 27.0)
-BROADCAST = {"start": 30.5, "end": 35.5, "severity": "info",
-             "message": "Maintenance tonight at 22:00", "sound": (30.7, 31.25)}
-# The loaded pages keep rotating; the status N turns red once the loss is detected.
-LINK_LOSS = {"display": 1, "start": 36.0, "detected": 36.6, "restored": 43.0}
+BEACON_ACTIVE = (19.5, 26)
+BROADCAST = {"start": 28, "end": 33, "severity": "info",
+             "message": "Maintenance tonight at 22:00", "sound": (28.25, 29.25)}
+PAGE_FAILURE = (33, 36)
+LINK_LOSS = (36, 44)
+DISCONNECT_GRACE = 5
 # The controller's own wording one minute before a scheduled power-off.
-REMINDER = {"start": 46.0, "end": 50.0, "severity": "warning",
+REMINDER = {"start": 47, "end": 51, "severity": "warning",
             "message": "Screen will turn off in 1 minute"}
-POWER_OFF, POWER_ON = 50.0, 54.0
+POWER_OFF, POWER_ON = 51, 54
 BANNER_COLORS = {"info": "#1565c0", "warning": "#ef6c00", "critical": "#c62828"}
-PHASES = ((0.0, 8.0, "STARTUP"), (8.0, 16.0, "PLAYLISTS"), (16.0, 30.0, "ALERTS"),
-          (30.0, 36.0, "BROADCAST"), (36.0, 46.0, "LINK LOSS"),
-          (46.0, 58.0, "SCREEN POWER"))
+PHASES = ((0, 8, "STARTUP"), (8, 16, "PLAYLISTS"), (16, 28, "ALERTS"),
+          (28, 33, "BROADCAST"), (33, 47, "CONNECTION"), (47, 58, "SCHEDULES"))
 # Displays 02 and 03 rotate with one interval and start time, so they change together.
-PLAYLISTS = (("Infrastructure",), ("Network", "Database", "Throughput"),
+PLAYLISTS = (("Infrastructure",), ("Network", "Throughput", "Database"),
              ("Service health", "Storage"))
 PAGES = {
     "Infrastructure": ("Hosts and service capacity", "HOSTS ONLINE", "24 / 24",
@@ -99,16 +100,14 @@ def _during(t, window):
     return window[0] <= t < window[1]
 
 
-def _link_down(display, t):
-    """Report whether one display's network link is down, detected or not."""
-    return (display == LINK_LOSS["display"]
-            and _during(t, (LINK_LOSS["start"], LINK_LOSS["restored"])))
-
-
-def _link_lost(display, t):
-    """Report whether one display's status N shows a detected link loss."""
-    return (display == LINK_LOSS["display"]
-            and _during(t, (LINK_LOSS["detected"], LINK_LOSS["restored"])))
+def _status(display, t):
+    """Match ui/status_logo.c. Alert severity never changes connection health."""
+    if display == 1:
+        if _during(t, LINK_LOSS):
+            return "critical"
+        if _during(t, PAGE_FAILURE):
+            return "warning"
+    return "info" if t < STARTUP[display][1] else "success"
 
 
 def _local_seconds(t):
@@ -132,11 +131,11 @@ def _clock(t):
 def _header(brand):
     """Identify the product and setting above the room view."""
     return "".join((
-        _rect(0, 0, WIDTH, PHOTO_TOP, "#faf9f6"),
-        _image(23, 10, 184, 62, brand),
-        '<path d="M229 25v34" stroke="#c4c9ca"/>',
-        _text(254, 51, "Display management", 27, "#192729", 600),
-        _text(1240, 47, "Monitoring room   /   Integration demo", 15, "#465658", 500, "end"),
+        _rect(0, 0, WIDTH, PHOTO_TOP, "#ffffff"),
+        _image(23, 5, 240, 80, brand),
+        '<path d="M285 22v40" stroke="#cbd5e1" stroke-width="2"/>',
+        _text(312, 52, "Display management", 27, "#0f172a", 700),
+        _text(1240, 49, "Monitoring room demo", 18, "#475569", 500, "end"),
     ))
 
 
@@ -159,52 +158,74 @@ def _chart(color, phase, t):
     return "".join(out)
 
 
-def _dashboard(page, display, t, logos):
-    """Illustrative monitoring pages with native-style corner and status overlays."""
-    data_t = LINK_LOSS["start"] if _link_down(display, t) else t
+def _dashboard(page, display, t):
+    """Sample web content. The GTK overlays are drawn separately."""
+    status = _status(display, t)
+    data_t = LINK_LOSS[0] if status == "critical" else t
     subtitle, key1, val1, key2, val2, chart, color, phase = PAGES[page]
-    out = [_rect(0, 0, 400, 224, "#172125"),
-           _text(18, 48, page, 22, "#eef2f1", 700),
-           _text(18, 63, subtitle, 10, "#aab8b9"),
-           '<path d="M18 72h362M18 123h362M201 80v35" stroke="#39464a"/>']
-    for x, key, val in ((18, key1, val1), (216, key2, val2)):
+    if page == "Database" and 18 <= t < 23:
+        val2 = "860 ms"
+    out = [_rect(0, 0, 400, 224, "#101e30"),
+           _text(200, 44, page, 19, "#f1f5fa", 700, "middle"),
+           _text(200, 64, subtitle, 11, "#b8c6d7", 400, "middle"),
+           '<path d="M18 72h362M18 123h362M201 80v35" stroke="#344760"/>']
+    for x, key, val in ((18, key1, val1), (234, key2, val2)):
         out += [_text(x, 87, key, 9, "#bdc9c9", 700), _text(x, 114, val, 24, color, 600)]
     out.append(_text(18, 141, chart, 11, "#d5dfdd", 600))
     left_label, right_label = "−15 min", "Now"
-    if page == "Infrastructure":
+    if status == "warning":
+        out.append(_text(200, 174, "Chart unavailable", 14, "#eeab4e", 600, "middle"))
+    elif page == "Infrastructure":
         left_label, right_label = "Node 01", "Node 24"
         for i in range(24):
             load = 0.42 + 0.18 * math.cos(i * .71) + 0.12 * math.sin(i + int(t // 2) * .27)
+            spike = i == 11 and 15 <= t < 21
+            if spike:
+                load = 0.98
             height = 45 * load
-            out.append(_rect(18 + i * 15.2, 188 - height, 11.8, height, color))
+            out.append(_rect(18 + i * 15.2, 188 - height, 11.8, height,
+                             "#eeab4e" if spike else color))
     elif page == "Service health":
         for i in range(30):
             out.append(_rect(18 + i * 12.1, 152, 9.8, 34, color))
     else:
         out.append(_chart(color, phase, data_t))
-    out += [_text(18, 201, left_label, 9, "#aab8b9"),
-            _text(380, 201, right_label, 9, "#aab8b9", anchor="end"),
-            _rect(6, 0, 73, 17, "#070909"),
-            _text(12, 12, f"Display {display + 1:02}", 10, "#f4f7f6", 700),
-            _rect(331, 0, 63, 17, "#070909"),
-            _text(362, 12, _clock(t), 10, "#f4f7f6", 700, "middle"),
-            _image(377, 207, 19, 13, logos["lost" if _link_lost(display, t) else "health"])]
-    banner = _active_banner(display, t)
-    if banner:
-        out.append(_banner(banner))
+    out += [_text(18, 200, left_label, 9, "#b8c6d7"),
+            _text(380, 200, right_label, 9, "#b8c6d7", anchor="end")]
+    return "".join(out)
+
+
+def _symbol(severity, x, y, size, accent=None):
+    """Use the same paths and inverted information mark as ui/alert.c."""
+    shape = {
+        "info": "M42 0a42 42 0 1 0 -84 0a42 42 0 1 0 84 0Z",
+        "warning": "M-44 37L-4 -35Q0 -43 4 -35L44 37Q47 43 40 43H-40Q-47 43 -44 37Z",
+        "critical": "M-17 -42H17L42 -17V17L17 42H-17L-42 17V-17Z",
+    }[severity]
+    transform = {"info": "scale(1 -1)", "warning": "translate(0 10) scale(.85)",
+                 "critical": ""}[severity]
+    out = [f'<g transform="translate({x} {y}) scale({size/100})" '
+           'stroke-linecap="round" stroke-linejoin="round">']
+    if accent:
+        out.append(f'<path d="{shape}" fill="#141f2e" stroke="#141f2e" '
+                   'stroke-width="10" opacity=".68"/>')
+    out += [f'<path d="{shape}" fill="none" stroke="{accent or "white"}" '
+            f'stroke-width="{5 if accent else 8}"/>',
+            f'<g transform="{transform}"><path d="M0 -20V4" stroke="white" '
+            f'stroke-width="{9 if accent else 11}"/>',
+            f'<circle cy="20" r="{5 if accent else 6}" fill="white"/></g></g>']
     return "".join(out)
 
 
 def _banner(alert):
-    width = 43 + len(alert["message"]) * 7.5
+    width = 48 + len(alert["message"]) * 7.5
     left = (400 - width) / 2
     return "".join((
         _rect(left + 1, 26, width, 27, "#000", 6, extra='opacity=".25"'),
         _rect(left, 23, width, 27, BANNER_COLORS[alert["severity"]], 6,
               "#fff", 'stroke-opacity=".28"'),
-        f'<circle cx="{left+14}" cy="36.5" r="5.5" fill="none" stroke="white"/>',
-        _text(left + 14, 40, "i", 9, "#fff", 700, "middle"),
-        _text(208, 41, alert["message"], 12, "#fff", 700, "middle"),
+        _symbol(alert["severity"], left + 16, 36.5, 15),
+        _text(210, 41, alert["message"], 12, "#fff", 700, "middle"),
     ))
 
 
@@ -216,14 +237,87 @@ def _active_banner(display, t):
     return None
 
 
-def _waiting_logo(display, t, logos):
-    """Restart the waiting animation whenever a display's status color changes."""
-    started, connected = STARTUP[display]
-    if t < started:
-        return ""
-    phase, since = ("info", started) if t < connected else ("success", connected)
-    frames = logos[phase]
-    return frames[int(round((t - since) * FPS)) % len(frames)]
+def _waiting_screen(display, t, accent):
+    """Draw the three states of the monitor illustration in ui/waiting_screen.c."""
+    start, connected = STARTUP[display]
+    offline = t >= PLAYLIST_START
+    if offline:
+        title = "Connection lost"
+        subtitle = "Trying to reconnect to the control server."
+    elif t < start + 1:
+        title = "Starting display"
+        subtitle = "Waiting for the local control agent."
+    elif t < connected:
+        title = "Connecting to controller"
+        subtitle = "Waiting for a connection to the control server."
+    else:
+        title = "Playlist scheduled"
+        subtitle = "Playback will begin at the configured time."
+
+    # The native artwork has a 336 x 144 drawing area above two centered labels.
+    out = [_rect(0, 0, 400, 224, "#0b1019"),
+           '<g transform="translate(112 31) scale(.525)" stroke-width="2" '
+           'stroke-linecap="round" stroke-linejoin="round">',
+           _rect(127, 22, 196, 110, "black", 5, extra='opacity=".45"')]
+    for x in (150, 274):
+        out += [_rect(x, 5, 16, 16, "#40526b", 3),
+                f'<circle cx="{x+8}" cy="10" r="2" fill="#172130"/>']
+    cable = "H63M101 81H122" if offline else "H122"
+    out += [_rect(122, 16, 196, 110, "#263347", 5, "#4d6380"),
+            _rect(127, 21, 186, 98, "#141f2e", 2),
+            f'<path d="M22 115C22 88 37 81 56 81{cable}" fill="none" stroke="#4d6380"/>',
+            _rect(17, 111, 10, 10, accent, 3),
+            _rect(116, 76, 11, 10, accent, 2),
+            f'<circle cx="305" cy="122.5" r="1.5" fill="{accent}"/>']
+    if offline:
+        out += [f'<path d="M76 75l12 12M76 87l12 -12M220 59V71" stroke="{accent}"/>',
+                f'<circle cx="220" cy="70" r="22" fill="none" stroke="{accent}"/>',
+                f'<circle cx="220" cy="80" r="1.5" fill="{accent}"/>']
+    elif t >= connected:
+        out += [_rect(185, 48, 70, 44, "none", 6, accent),
+                _rect(166, 54, 12, 32, "none", 3, accent),
+                _rect(262, 54, 12, 32, "none", 3, accent),
+                f'<path d="M215 61L230 70L215 79Z" fill="{accent}"/>']
+    else:
+        for i, y in enumerate((53, 70, 87)):
+            out += [f'<path d="M190 {y}H250" stroke="{accent}"/>',
+                    _rect(200 + 25 * (i % 2), y - 5, 14, 10, accent, 3)]
+    out += ['</g>', _text(200, 133, title, 20, "#f1f5fa", 700, "middle"),
+            _text(200, 154, subtitle, 11.5, "#b8c6d7", 400, "middle")]
+    phase = int((t - start) * 4) % 3
+    for i in range(3):
+        out.append(f'<circle cx="{190 + i * 10}" cy="177" r="2.4" fill="{accent}" '
+                   f'opacity="{1 if i == phase else .3}"/>')
+    return "".join(out)
+
+
+def _playback(display, t, colors):
+    """Draw the current page and the default overlays in GTK stacking order."""
+    pages = PLAYLISTS[display]
+    elapsed = (_local_seconds(t) - _local_seconds(PLAYLIST_START)) % 86400
+    page = pages[elapsed // ROTATION % len(pages)]
+    # Display 01 has an hourly, three-second clock overlay with seconds enabled.
+    fullscreen = display == 0 and _local_seconds(t) % 3600 < 3
+    if fullscreen:
+        out = [_rect(0, 0, 400, 224, "black"), '<g font-family="DejaVu Sans Mono">',
+               _text(200, 138, _clock(t), 72, "white", 700, "middle"), '</g>']
+    else:
+        out = [_dashboard(page, display, t)]
+    alert = ALERTS[display]
+    if _during(t, alert["border"]):
+        out.append(_symbol(alert["severity"], 200, 112, 45, colors[alert["severity"]]))
+    out += [_rect(10, 0, 73, 18, "black"),
+            _text(46.5, 13, f"Display {display + 1:02}", 10, "white", 700, "middle")]
+    if not fullscreen:
+        out += [_rect(327, 0, 63, 18, "black"), '<g font-family="DejaVu Sans Mono">',
+                _text(358.5, 13, _clock(t), 10, "white", 700, "middle"), '</g>']
+    banner = _active_banner(display, t)
+    if banner:
+        out.append(_banner(banner))
+    if _during(t, alert["border"]):
+        out.append(_rect(1.5, 1.5, 397, 221, "none", stroke=BANNER_COLORS[alert["severity"]],
+                         extra='stroke-width="3"'))
+    return "".join(out)
 
 
 def _monitor(display, t, logos):
@@ -231,22 +325,14 @@ def _monitor(display, t, logos):
     x, y, width, height = PANELS[display]
     if t < STARTUP[display][0] or POWER_OFF <= t < POWER_ON:
         return ""
-    out = [f'<g transform="translate({x} {PHOTO_TOP+y}) scale({width/400} {height/224})" '
-           'opacity=".96">']
-    if t < PLAYLIST_START:
-        out += [_rect(0, 0, 400, 224, "#0a0c0d"),
-                _image(65, 67, 270, 90, _waiting_logo(display, t, logos))]
+    status = _status(display, t)
+    if t < PLAYLIST_START or (status == "critical" and t >= LINK_LOSS[0] + DISCONNECT_GRACE):
+        screen = _waiting_screen(display, t, logos["colors"][status])
     else:
-        pages = PLAYLISTS[display]
-        elapsed = _local_seconds(t) - _local_seconds(PLAYLIST_START)
-        page = pages[int(elapsed // ROTATION) % len(pages)]
-        out.append(_dashboard(page, display, t, logos))
-    alert = ALERTS[display]
-    if _during(t, alert["border"]):
-        out.append(_rect(1, 1, 398, 222, "none", stroke=BANNER_COLORS[alert["severity"]],
-                         extra='stroke-width="2"'))
-    out.append('</g>')
-    return "".join(out)
+        screen = _playback(display, t, logos["colors"])
+    mark = _image(370, 201, 22, 15, logos[status])
+    return (f'<g transform="translate({x} {PHOTO_TOP+y}) scale({width/400} {height/224})">'
+            f'{screen}{mark}</g>')
 
 
 def _beacon(t):
@@ -269,78 +355,84 @@ def _caption(t):
     """Explain the current action without inventing any product screen."""
     if t < 0:
         return ("One controller, three displays",
-                "An administrator’s webhook sends alerts from the monitoring system to the NeoDSE API.")
+                "The first screen shows infrastructure. The other two rotate through live dashboards.")
     if t < 4:
-        return ("The displays connect one at a time",
-                "The logo is blue while connecting and turns green once the controller authenticates the display.")
+        return ("Each display connects to the controller",
+                "The blue N in the lower right turns green when the display is ready.")
     if t < PLAYLIST_START:
-        return ("All playlists are scheduled for 09:00:08",
-                "Each display preloads its pages and holds the waiting screen until the scheduled start.")
-    if t < 12:
+        return ("Playback starts at 09:00:08",
+                "All three displays have the same start time. Each waits for its own clock to reach it.")
+    if t < 13:
         return ("Three dashboards start together",
-                "Display 01 stays on infrastructure. The other two each have several pages in their playlist.")
+                "Display 01 has one page. Displays 02 and 03 have different playlists.")
     if t < 16:
-        return ("Two playlists rotate in sync",
-                "Every four seconds, displays 02 and 03 advance to the next page.")
-    if t < 19.5:
-        return ("A link warning on display 01",
-                "The webhook sends separate commands for the orange banner, screen border and sound.")
-    if t < 23:
-        return ("A database alert on display 02",
-                "A separate serial command activates the optional amber beacon below the middle screen.")
-    if t < 26:
-        return ("A deployment notice on display 03",
-                "The blue banner and border appear while the other displays finish their own alerts.")
+        return ("Two screens change pages in sync",
+                "Displays 02 and 03 advance every five seconds.")
+    if t < 19:
+        return ("High CPU usage on node 12",
+                "A monitoring script sends a warning banner, a border and a sound to Display 01.")
+    if t < 22:
+        return ("Database latency triggers a critical alert",
+                "Display 02 shows the alert. A separate serial command switches on the beacon below it.")
+    if t < 25:
+        return ("Display 03 announces a deployment",
+                "The blue information symbol stays visible as the page changes.")
     if t < BROADCAST["start"]:
-        return ("The alerts clear independently",
-                "Each banner and border has its own timer. A serial command switches off the beacon.")
-    if t < 36:
-        return ("A maintenance notice reaches all three displays",
-                "The controller broadcasts the banner and sound separately. Each display reports its own result.")
-    if t < LINK_LOSS["restored"]:
-        return ("Display 02 loses its network connection",
-                "The status logo turns red. Loaded pages keep rotating in step with Display 03.")
+        return ("Each alert has its own timer",
+                "Banners and borders expire independently. A serial command turns off the beacon.")
+    if t < PAGE_FAILURE[0]:
+        return ("A maintenance notice reaches the whole room",
+                "The controller broadcasts a banner and a sound. Each display reports its own result.")
+    if t < LINK_LOSS[0]:
+        return ("A chart fails to load on Display 02",
+                "The amber N indicates a content error. The controller connection is still healthy.")
+    if t < LINK_LOSS[0] + DISCONNECT_GRACE:
+        return ("Display 02 loses its connection",
+                "The N turns red. Loaded pages keep rotating during the five-second grace period.")
+    if t < LINK_LOSS[1]:
+        return ("The connection is still down",
+                "After five seconds the middle screen hides the dashboard and shows the connection error.")
     if t < REMINDER["start"]:
         return ("Display 02 reconnects",
-                "The status logo returns to green. The playlist has kept its place.")
+                "The N turns green. The screen rejoins the playlist at the current time.")
     if t < POWER_OFF:
-        return ("One minute until power-off",
-                "The weekly schedule sends an on-screen reminder ahead of the 18:00 shutdown.")
+        return ("One minute until the screens switch off",
+                "At 17:59 the controller sends the last reminder in the weekly power schedule.")
     if t < POWER_ON:
-        return ("The displays switch off at 18:00",
-                "HDMI-CEC puts the displays in standby. Their Linux clients stay running.")
-    return ("The displays switch on at 08:00",
-            "The next morning, each screen shows the page scheduled for that time.")
+        return ("The screens switch off at 18:00",
+                "HDMI-CEC puts the screens in standby. The Linux computers keep running.")
+    return ("The screens switch on at 08:00",
+            "Display 01 shows its hourly clock for three seconds while the playlist continues underneath.")
 
 
 def _footer(t):
     """Typeset the narration and chapter index outside the physical installation."""
     main, detail = _caption(t)
-    out = [_rect(0, 554, WIDTH, 166, "#faf9f6"),
-           _text(39, 601, main, 29, "#182728", 600),
-           _text(40, 631, detail, 15, "#465658")]
+    out = [_rect(0, 554, WIDTH, 166, "#ffffff"),
+           _text(39, 601, main, 29, "#0f172a", 600),
+           _text(40, 631, detail, 17, "#475569")]
     # The silent GIF transcribes each actual sound at its trigger time.
     sounding = [f"{i + 1:02}" for i, alert in enumerate(ALERTS) if _during(t, alert["sound"])]
     if _during(t, BROADCAST["sound"]):
         sounding = ["01", "02", "03"]
     if sounding:
         out.append(_text(1239, 630, "♪  Audio  /  " + " · ".join(sounding), 13,
-                         "#385a70", 600, "end"))
+                         "#1d4ed8", 600, "end"))
     for i, (start, end, title) in enumerate(PHASES):
         left, width = 40 + i * 202, 190
         active = start <= t < end
-        out += [_rect(left, 663, width, 2, "#d8ddda"),
-                _text(left, 694, title, 12, "#1d5581" if active else "#5b686a",
+        out += [_rect(left, 663, width, 4, "#e2e8f0"),
+                _text(left, 694, title, 13, "#1d4ed8" if active else "#475569",
                       700 if active else 500)]
         fraction = min(1, max(0, (t - start) / (end - start)))
         if fraction:
-            out.append(_rect(left, 663, width * fraction, 2, "#3d779e"))
+            out.append(_rect(left, 663, width * fraction, 4, "#2563eb"))
     return "".join(out)
 
 
 def scene_svg(t, logos, room):
     """Composite the editorial frame, physical installation and timed display output."""
-    t = round(t - INTRO, 1)
+    t -= INTRO
     display_time = PLAYLIST_START if t < 0 else t
     out = ['<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720">',
            '<title>NeoDSE display management in a monitoring room</title>',
@@ -372,32 +464,36 @@ def image_uri(path, mime="image/png"):
 
 
 def prepare_logos(root, work):
-    """Sample the shipped waiting animations and completed green and red health N."""
-    animations = {}
-    for name in ('info', 'success'):
-        directory = work / name
-        directory.mkdir()
-        run_ffmpeg('-i', root / f'assets/images/logo-status-{name}.gif',
-                   '-vf', f'fps={FPS},scale=256:-1', '-frames:v', str(int(LOGO_LOOP * FPS)),
-                   '-start_number', '0', directory / '%02d.png')
-        frames = sorted(directory.glob('*.png'))
-        if len(frames) != int(LOGO_LOOP * FPS):
-            raise RuntimeError(
-                f'{name}: expected {int(LOGO_LOOP * FPS)} frames '
-                f'from the {LOGO_LOOP}-second logo loop')
-        animations[name] = [image_uri(path) for path in frames]
-    # Frame 59 contains the completed mark, before the native fade-out.
+    """Keep the product wordmark separate from the renderer's tinted status N."""
     brand = work / 'brand.png'
-    run_ffmpeg('-i', root / 'assets/images/logo-status-info.gif',
-               '-vf', 'select=eq(n\\,59),scale=256:-1', '-frames:v', '1', brand)
-    health = {}
-    for name in ('success', 'critical'):
-        path = work / f'health-{name}.png'
-        run_ffmpeg('-i', root / f'assets/images/logo-status-{name}.gif',
-                   '-vf', 'select=eq(n\\,59),crop=650:430:40:100,scale=48:-1',
-                   '-frames:v', '1', path)
-        health[name] = image_uri(path)
-    return animations, image_uri(brand), health
+    run_ffmpeg('-i', root / 'neodse-logo.png', '-vf', 'scale=480:-1:flags=lanczos', brand)
+    header = (root / 'ui/renderer_state.h').read_text()
+    colors = {}
+    logos = {'brand': image_uri(brand), 'colors': colors}
+    for name in ('info', 'success', 'warning', 'critical'):
+        macro = f'STATUS_COLOR_{name.upper()}'
+        match = re.search(rf'#define\s+{macro}\s+"(#[0-9a-fA-F]{{6}})"', header)
+        if not match:
+            raise RuntimeError(f'Cannot read {macro} in ui/renderer_state.h')
+        colors[name] = match[1]
+        red, green, blue = bytes.fromhex(colors[name][1:])
+        path = work / f'{name}.png'
+        run_ffmpeg('-i', root / 'assets/images/logo-status-mask.png',
+                   '-vf', f'format=rgba,lutrgb=r={red}:g={green}:b={blue},scale=66:-1', path)
+        logos[name] = image_uri(path)
+    return logos
+
+
+def palette_filter(colors):
+    """Reserve the last palette row for small details lost to the room photo."""
+    # The first eight swatches sample the navy wordmark and its blue-violet ramp.
+    # FFmpeg fills a 16 x 16 palette in row order and keeps entry 255 transparent.
+    swatches = ("#0b151f", "#1e64fc", "#305dfe", "#4558ff", "#5253ff", "#684cff",
+                "#7a45ff", "#913fff", *colors.values(), *BANNER_COLORS.values())
+    filters = ['fps=1', 'palettegen=max_colors=241', 'format=rgba']
+    for x, color in enumerate(swatches):
+        filters.append(f'drawbox=x={x}:y=15:w=1:h=1:color={color}:t=fill')
+    return ','.join(filters)
 
 
 def render_demo(root, output, preview):
@@ -408,28 +504,27 @@ def render_demo(root, output, preview):
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='.neodse-demo-', dir=output.parent) as directory:
         work = Path(directory)
-        animations, brand, health = prepare_logos(root, work)
+        logos = prepare_logos(root, work)
         frames = work / 'frames'
         frames.mkdir()
         if preview:
             preview.mkdir(parents=True, exist_ok=True)
-        samples = {0, 20, 40, 60, 75, 80, 130, 170, 210, 240, 280, 315,
-                   350, 370, 400, 440, 470, 520, 560}
-        logos = {**animations, 'brand': brand,
-                 'health': health['success'], 'lost': health['critical']}
+        # Seconds relative to the start of the room sequence, after the opening shot.
+        samples = (0, 2, 4, 6, 8, 13, 17, 20, 22.5, 26, 29, 34, 38, 42, 45, 48, 52, 55, 57)
+        preview_frames = {0, *(int((INTRO + t) * FPS) for t in samples)}
         room = image_uri(root / 'docs/images/monitoring-room.jpg', 'image/jpeg')
         for number in range(int(DURATION * FPS)):
             t = number / FPS
             source = scene_svg(t, logos, room)
             frame = frames / f'{number:04d}.svg'
             frame.write_text(source)
-            if preview and (number == 0 or number - int(INTRO * FPS) in samples):
+            if preview and number in preview_frames:
                 saved = preview / f'{number:04d}.svg'
                 saved.write_text(source)
                 run_ffmpeg('-i', saved, '-frames:v', '1', saved.with_suffix('.png'))
         palette = work / 'palette.png'
         run_ffmpeg('-framerate', str(FPS), '-i', frames / '%04d.svg',
-                   '-vf', 'fps=1,palettegen=stats_mode=full',
+                   '-vf', palette_filter(logos['colors']),
                    '-frames:v', '1', palette)
         result = work / 'demo.gif'
         run_ffmpeg('-framerate', str(FPS), '-i', frames / '%04d.svg', '-i', palette,

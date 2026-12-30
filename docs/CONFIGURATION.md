@@ -1,16 +1,25 @@
 # NeoDSE configuration
 
-[All documentation](README.md)
+## Where settings live
 
-Start with the files generated during [deployment](DEPLOYMENT.md). This reference
-matches the current source version; update all components together when configuration
-changes. YAML loaders reject unknown fields, multiple documents, symlinks, non-regular
-files, unexpected ownership and excessive permissions.
+Start with the files created by bootstrap and enrollment. Change a setting
+in the dashboard when possible. Only a host administrator can change
+connection details, trust settings and network permissions.
 
-[Agent](#agent) · [Local egress](#local-egress-advanced) · [Display settings](#controller-managed-settings) ·
-[Dashboard authentication](#dashboard-authentication) · [Server and transport](#server-and-transport) · [LAN API access](#lan-api-access) ·
-[Proxy](#proxy) · [Content compatibility](#content-compatibility) ·
-[Logging](#logging-and-applying-changes)
+| What you need to change | Where to change it |
+| --- | --- |
+| Appearance, rotation, scale, agent logging or peripherals | **Tenant administration → Display settings** |
+| Extra sites a page needs for scripts, images or redirects | **Playlists → Supporting web origins** |
+| Display connection or local egress | `/etc/neodse/agent.yaml` on the display |
+| Directory sign-in or two-step verification | `authentication` in `/etc/neodse/server.yaml` |
+| Controller listeners and connection limits | `server` in `/etc/neodse/server.yaml` |
+| Permitted networks and proxy limits | `/etc/neodse/proxy.yaml` on the controller |
+
+## Files and permissions
+
+Preserve ownership and modes when editing YAML. Each file must be a regular
+file with a single document and recognized fields. The services reject
+symlinks, unexpected owners and excessive permissions.
 
 | File | Owner/mode |
 | --- | --- |
@@ -28,16 +37,19 @@ files, unexpected ownership and excessive permissions.
 Bootstrap and enrollment use the packaged paths above. The agent and renderer
 both check for `/etc/neodse/agent.yaml` at startup.
 
-Edit each file on its service's host, preserve ownership and modes, then restart
-the service and check its journal. Keep secrets out of issue reports and examples.
+After editing a file, restart the affected service
+and check its journal. Keep secrets out of issue reports and examples.
 
-The shared controller-to-proxy key is 64 hexadecimal characters. Bootstrap writes it to both service configuration files.
+Bootstrap writes the same 64-character hexadecimal key to both service
+configuration files. The controller and proxy use it to authenticate their
+requests.
 
 ## Agent
 
-After installing the client, create `/etc/neodse/agent.yaml` with the
-controller's agent listener URL. This is the entire file when the controller
-certificate is trusted by the operating system.
+Interactive enrollment writes
+`/etc/neodse/agent.yaml` for you. For file-based setup
+on a new display, use this minimal file if the operating system trusts
+the controller certificate.
 
 ```yaml
 transport:
@@ -71,7 +83,7 @@ and restart the agent. A new key requires [replacement enrollment](DEPLOYMENT.md
 The packaged IPC endpoint is `/run/neodse/ui.sock`. Tests and custom packaging
 can set `agent.ui_socket` to match the renderer's `NEODSE_UI_SOCKET`.
 
-[Enroll the display](DEPLOYMENT.md#provision-displays) in its tenant.
+Enroll the display in its tenant.
 Configure logging, hardware and sound in the dashboard. The agent rejects
 these settings in `agent.yaml`.
 
@@ -101,10 +113,10 @@ remove the section or set `enabled: false` and restart the agent again.
 
 - The agent resolves DNS and opens HTTP connections and HTTPS tunnels from
   the display. WebKit remains confined to the loopback relay. Allow the agent
-  to reach DNS and the required destinations in the [site firewall](FIREWALL.md).
+  to reach DNS and the required destinations in the site firewall.
 - The local list replaces `proxy.authorized_networks` for this display.
   Enabling requires at least one IPv4 CIDR with no host bits set. Use `/32`
-  for a single address. The same [forbidden addresses](#proxy) apply.
+  for a single address. Loopback, link-local, multicast and unspecified destinations are blocked.
 - The controller still authorizes playlist and `proxy_allow` origins. Use a
   matching controller build. A missing session, denied origin or unavailable
   authorization service blocks the request. Local egress provides no offline
@@ -112,7 +124,7 @@ remove the section or set `enabled: false` and restart the agent again.
 - The dashboard, API and cached settings cannot change this option. Enrollment,
   control, sound downloads and live viewing keep their existing routes.
 
-### Controller-managed settings
+## Controller-managed settings
 
 Select a tenant where you hold `tenant_admin` and open **Tenant administration → Display settings**.
 Choose **Tenant defaults** or an individual display. A checked **Use tenant**
@@ -210,9 +222,6 @@ controllers, therefore restarts only on the first command after it is connected
 or the host boots. That command can time out while the board starts; send it
 again.
 
-Remote WebKit views always use the agent's content relay. For web destinations, see
-[proxy](#proxy) and [content compatibility](#content-compatibility).
-
 ### Weston DRM and VNC outputs
 
 Weston runs its stock DRM and VNC backends. At startup,
@@ -237,7 +246,7 @@ sudo journalctl -b -u neodse-weston.service
 ```
 
 Use **Tenant administration → Display settings → Output** for the selected tenant
-or display. On a cold boot Weston uses the [cached output settings](#offline-startup).
+or display. On a cold boot Weston uses the cached output settings.
 Without a valid cache it starts at 1× with no rotation.
 
 | Setting | Default | Accepted values |
@@ -260,9 +269,7 @@ status** to see a mismatch. Save a different rotation or integer scale before
 retrying a failed mode.
 
 VNC listens only on `127.0.0.1:5900`. The live-view stream is one-way; neither
-the operator nor controller needs direct VNC access. See
-[live display](ARCHITECTURE.md#live-display) for authentication, JPEG framing and
-loopback encryption. The package configures Weston's PAM service to use
+the operator nor controller needs direct VNC access. The package configures Weston's PAM service to use
 `/usr/lib/neodse/neodse-vnc-auth` through `pam_exec.so` and restores the distribution
 PAM file on removal.
 
@@ -352,7 +359,7 @@ sudo systemctl restart neodse-weston.service neodse-ui.service
 
 Edit appearance and alerts in **Display settings**. Save to update running
 widgets and WebKit zoom. The individual appearance scales and zoom range from 0.5 through 3
-and multiply the [output scale](#weston-drm-and-vnc-outputs).
+and multiply the output scale.
 The following names also apply to the management API.
 
 | Setting | Default | Effect |
@@ -372,7 +379,7 @@ The following names also apply to the management API.
 | `status_message` | false | Detailed status diagnostics on the waiting screen |
 | `status_overlays` | false | Allow banners, border, center symbol, name and corner clock on status screens |
 
-The corner clock is independent of the [full-screen clock](OPERATIONS.md#show-the-clock-every-hour)
+The corner clock is independent of the full-screen clock
 published with a playlist.
 
 Native GTK status screens cover display startup, connecting to the controller,
@@ -400,11 +407,11 @@ The dashboard supports local passwords and optional LDAP. Enter the bootstrap
 code in the local password field and choose a new password. Reserve bearer
 tokens for direct API access by separate service accounts. Create
 tenants and copy their IDs from `GET /api/v1/session` before configuring group
-grants. See [local account setup](OPERATIONS.md#dashboard).
+grants.
 
 Edit `authentication` alongside `server` in `/etc/neodse/server.yaml`.
 Merge the settings below into that section, preserving the generated
-`totp_key`. See [two-step verification](#two-step-verification-totp).
+`totp_key`.
 This example grants one team access to two tenants and another team content
 management in the first tenant. Replace the example IDs and DNs.
 
@@ -434,7 +441,7 @@ authentication:
           "0123456789abcdef0123456789abcdef": [content_manager]
 ```
 
-Use the exact group DN. Each matching group adds its [tenant roles](OPERATIONS.md#accounts-and-roles)
+Use the exact group DN. Each matching group adds its tenant roles
 to the user's effective permissions. An unmapped group grants nothing. A user
 without a matching group cannot sign in. For controller administration, set
 `controller_admin: true` alongside the group's `dn`. This grants global control,
@@ -450,7 +457,7 @@ Protect the directory ACLs governing group membership, group names and user IDs.
 The reader must find exactly one user in the configured subtree and be able to
 search the membership attribute at each mapped group DN. Configure 1–64 groups
 in one directory. By default, only direct membership counts. Active Directory
-also supports [nested membership per mapping](#active-directory-nested-groups-agdlp).
+also supports nested membership per mapping.
 AD primary groups and referral chasing are unsupported. The controller checks group
 membership at login and again on first use after one minute. It uses the reader
 for refreshes and compares the immutable user identifier. A failed lookup,
@@ -471,8 +478,8 @@ secrets. Verify tenant access with a mapped account and check that an unmapped
 user is denied. Confirm a working administrator login before disabling any
 method. `disable_local` hides local sign-in. Keep at least one dashboard
 method enabled. If directory access fails, a host administrator can set
-`disable_local: false`, restart the service and use
-[administrator recovery](OPERATIONS.md#accounts-and-roles).
+`disable_local: false`, restart the service and run
+`sudo neodse-server recover-admin`.
 
 Sessions expire after 30 idle minutes or eight hours by default. Configure
 both limits in whole minutes from 1 to 1440, with the idle limit no greater
@@ -489,7 +496,7 @@ By default, `authentication.require_totp` is false. Local and LDAP/AD users
 can enroll voluntarily. Once enrolled, an account needs its second factor
 on every sign-in, including after a password reset.
 
-To require TOTP, first [enroll an administrator](OPERATIONS.md#dashboard)
+To require TOTP, first enroll an administrator under **My profile**
 and verify that they can sign in. Set `authentication.require_totp: true`
 and restart. Unenrolled users must confirm a new authenticator at their
 next password sign-in. The first enrollment relies on the primary credential,
@@ -603,8 +610,7 @@ LAN interface.
    must validate it. API renewal preserves the agent listener certificate and its display pins.
 
    With encryption enabled, the controller starts locked after either procedure. Run
-   `sudo neodse-server unlock` before verifying access; see
-   [unlocking the controller](OPERATIONS.md#unlocking-the-controller).
+   `sudo neodse-server unlock` before verifying access.
 
 3. **Allow access through the firewall.** An administrator must apply and verify
    the [source-restricted LAN rules](FIREWALL.md#lan-api-access). That guide covers
@@ -717,12 +723,17 @@ unavailable authorization closes the connection at the next check.
 
 ## Logging and applying changes
 
-Logging goes to journald:
+| Change | How to apply it |
+| --- | --- |
+| Display settings | Save in the dashboard. Check **Display settings → Check status** after the next heartbeat. |
+| `agent.yaml` | On the display, run `sudo systemctl restart neodse-agent`. |
+| `proxy.yaml` | On the controller, run `sudo systemctl restart neodse-proxy`. |
+| `server.yaml` | Run `sudo systemctl restart neodse-server`. Run `sudo neodse-server unlock` if encrypted, then sign in again. |
 
-- `info`: lifecycle and actionable failures.
-- `verbose`: one redacted completion summary per request or tunnel.
-- `debug`: connection-stage details; the controller currently uses the same
-  operation summaries as `verbose`.
+Read the service journals after restarting.
+At `info`, services log lifecycle events and actionable failures. At `verbose`,
+they add redacted request or tunnel summaries. At `debug`, the agent and proxy
+add connection details. The controller keeps the same summaries as `verbose`.
 
 At the default `info` level, the controller logs `API audit` records for changes,
 denials and the start of live preview and diagnostics streams. Match the action,
@@ -730,7 +741,7 @@ actor, tenant and request ID to the event ID when present. The controller limits
 repeated unauthenticated failure logs by source address.
 
 Set **Diagnostics history** in **Display settings** to limit how far back
-[Display diagnostics](OPERATIONS.md#display-diagnostics) can read. Changing the
+Display diagnostics can read. Changing the
 window closes any current stream. The setting does not change local journald
 storage or delete entries. Increasing it can expose older entries still in the
 local journal for the same enrollment. **Agent logging** separately controls
@@ -749,8 +760,7 @@ initiated by NeoDSE. Repeated successful probes with an unchanged state remain
 silent at `verbose`.
 
 Use `sudo journalctl -u neodse-agent --since '-5 minutes' --no-pager` to
-inspect client logs. Restart the agent after editing its local bootstrap
-file. Dashboard changes take effect while the agent is running.
+inspect recent client logs.
 
 ## Enterprise Linux
 
@@ -763,7 +773,7 @@ For a custom controller listener, choose an unused, unprivileged port from
 `sudo semanage port -l | grep '^http_port_t '`. Keep the agent and management
 ports distinct. If a port belongs to another service, preserve its label and
 choose a different port. Update the advertised agent URL or the proxy backend
-as appropriate, along with the [firewall rules](FIREWALL.md).
+as appropriate, along with the firewall rules.
 
 The SELinux policy labels the packaged paths. Files copied into `/etc/neodse`,
 such as a certificate from your CA, inherit the right label; after moving files
@@ -782,3 +792,5 @@ Persist each mapping with `semanage fcontext`, then apply it with `restorecon`:
 sudo semanage fcontext -a -t neodse_etc_t '/srv/neodse-tls(/.*)?'
 sudo restorecon -RFv /srv/neodse-tls
 ```
+
+[All guides](../README.md#documentation)

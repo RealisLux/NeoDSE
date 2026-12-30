@@ -1,10 +1,15 @@
 # Firewall
 
-[All documentation](README.md)
-
 ## Network isolation
 
-Displays need outbound TCP to the controller agent listener plus deployment infrastructure such as DNS and NTP. Restrict this path to the intended device networks where possible. Isolate displays from one another and unrelated services using network ACLs or switch client isolation. Firewall changes are administered by the site.
+For the quick start, displays initiate the connection.
+Allow them to reach the controller on TCP 8443 and infrastructure such as
+DNS and NTP. Keep the dashboard and proxy on the controller's loopback
+interface. Use an SSH tunnel for remote administration.
+
+Restrict access to the intended device networks. Isolate displays from one
+another and unrelated services using network access rules or switch client
+isolation. The site administrator manages firewall changes.
 
 ## Controller traffic
 
@@ -14,12 +19,24 @@ Displays need outbound TCP to the controller agent listener plus deployment infr
 | TCP 9000 | Management API on loopback or a source-restricted management LAN. |
 | 127.0.0.1 TCP 3128 | Content proxy reached locally by the controller. |
 
-Permit the controller proxy to reach approved content networks and DNS. Restrict display browser egress to the agent loopback relay. Site routing and firewall policy control unrelated host traffic.
+Allow the controller proxy to reach DNS and approved content networks.
+The display browser sends requests through the agent's loopback relay.
 
-For displays with [local egress](CONFIGURATION.md#local-egress-advanced),
+For displays with local egress,
 also permit `neodse-agent` to reach the site's DNS resolver and approved IPv4
 content addresses and ports. Keep `neodse-ui` restricted to loopback in both
 modes. Authorization uses the existing controller agent listener.
+
+## Verify firewall access
+
+1. On the controller, run `ss -ltn`. Check the agent listener address and
+   confirm the proxy and management listeners use loopback for a default setup.
+2. From the display, verify that the advertised agent port is reachable and
+   the management and proxy ports are inaccessible.
+3. Check that an enrolled display reports status and loads an approved page.
+   After a reboot, test management from an authorized workstation again.
+
+The remaining steps apply only to sites with direct management LAN access.
 
 ## LAN API access
 
@@ -63,15 +80,13 @@ rich rules. The rule above cannot override them or a zone target of `ACCEPT`.
 Enforce the same restrictions with other firewall managers. Keep the raw content
 proxy on loopback.
 
-Run the [LAN verification steps](CONFIGURATION.md#lan-api-access) from an
-allowed workstation. Direct LAN access to `9000` must fail from outside the
+Test the dashboard from an allowed workstation. Direct LAN access to `9000` must fail from outside the
 permitted network. Repeat the permitted-client check after a controller reboot.
 
 ## Remove LAN API access
 
 First restore `server.api_listen: 127.0.0.1:9000` and restart `neodse-server`.
-If the database is encrypted, run `sudo neodse-server unlock` as described in
-[LAN API configuration](CONFIGURATION.md#lan-api-access).
+If the database is encrypted, run `sudo neodse-server unlock` before testing access.
 Then remove the firewall rule, using the same zone and exact rule as when you
 added it:
 
@@ -84,6 +99,4 @@ sudo firewall-cmd --reload
 sudo firewall-cmd --zone="$lan_zone" --list-all
 ```
 
-## Verify firewall access
-
-From a display, verify that the advertised agent TCP port is reachable and that the management API and raw proxy ports are inaccessible. Confirm an enrolled display can publish status and load an approved page. On the controller use `ss -ltn` to verify listener addresses and test management from an authorized source after reboot.
+[All guides](../README.md#documentation)

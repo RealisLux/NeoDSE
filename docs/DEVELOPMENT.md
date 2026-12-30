@@ -1,12 +1,8 @@
 # Development
 
-[All documentation](README.md)
-
-For an overview, read the [README](../README.md).
-
-[Prerequisites](#prerequisites) · [Build and test](#build-and-test) ·
-[Build packages](#build-packages) · [Dependencies](#dependencies) ·
-[Make changes](#make-changes) · [Security review](#security-review)
+Use a native Linux build host. For an installable client or server, follow
+the prerequisites and then [build packages](#build-packages). For a source
+change, run the checks in **Build and test** before opening a pull request.
 
 ## Prerequisites
 
@@ -131,8 +127,7 @@ pixel buffer in the same process as the controller.
 Routine pull requests and pushes run each fleet mode for one minute (three-minute
 test timeout). Release builds and the weekly scheduled CI run use ten minutes
 per mode (fifteen-minute test timeout). Both modes remain required and retain
-separate logs and JSON evidence in every profile. This reduces routine timed
-workload from twenty minutes to two, excluding setup and compilation.
+separate logs and JSON evidence in every profile.
 
 To request full soaks outside a release, select **CI → Run workflow** and enable
 `full-integration`. Manual CI defaults to the short profile; the release workflow
@@ -148,36 +143,36 @@ profile measures peak memory or long-term capacity.
 Use a longer soak when lifecycle, timer or retention changes carry a risk that
 needs more time to appear, when resource growth is unexplained, or when a
 deployment needs endurance evidence. Choose a duration that covers the relevant
-timers and workload. [RELEASE.md](RELEASE.md#evidence) gives an example and
-installed-target acceptance criteria.
+timers and workload. The release checklist includes an extended test and
+acceptance criteria for each platform.
 
 ## Build packages
 
-Build on the target distribution, major version and architecture:
-
-- Debian 13 / Ubuntu 26.04: client/server DEBs for amd64 and arm64.
-- EL9 / EL10: server RPMs for amd64.
-
-The client uses the distribution's Weston packages. Local builds run tests unless
-`--skip-tests` is supplied, then write packages and per-package checksums to
-`dist/`. Release CI also checks and retains SPDX SBOMs and vulnerability reports,
-and adds build provenance attestations for public releases. Downloads contain
-packages and checksums only.
+Build on the target distribution, major version and architecture. Use Debian 13
+or Ubuntu 26.04 on `amd64` or `arm64` for DEB packages.
+For both packages on Debian or Ubuntu, run from the repository root.
 
 ```bash
-make package-local VERSION=1.1.0 COMPONENT=all FORMAT=deb
+make package-local COMPONENT=all FORMAT=deb
+(cd dist && sha256sum --check NeoDSE-server_*.deb.sha256 NeoDSE-client_*.deb.sha256)
 ```
 
-Replace `1.1.0` with your version. Run `bash scripts/build-local-packages.sh --help`
-for options. Filenames include the version, such as
-`NeoDSE-client_1.1.0_debian13_amd64.deb`. Sidecars append `.sha256`, `.spdx.json`
-or `.vulnerabilities.json` to the full package filename.
+The builder runs tests and writes packages and checksums to `dist/`.
+Use a clean output directory so the patterns match only this build.
+For a specific semantic version, pass `VERSION="$version"` with the version
+set in your shell. See `bash scripts/build-local-packages.sh --help` for
+other options.
 
-To produce local SBOM and vulnerability evidence for a Debian 13 client package:
+### Package scan evidence
+
+Release CI checks and retains SPDX software bills of materials (SBOMs) and
+vulnerability reports. Public releases provide provenance attestations for
+the packages. To generate local evidence for the Debian 13
+`amd64` client above, install Syft and Grype, then run the following.
 
 ```bash
-# Install syft and grype using their upstream instructions first.
-package=dist/NeoDSE-client_1.1.0_debian13_amd64.deb
+packages=(dist/NeoDSE-client_*_debian13_amd64.deb)
+package=${packages[0]}
 bash scripts/stage-package-sbom.sh build/package-sbom "${package}"
 read -r package_sha256 _ < <(sha256sum "${package}")
 syft scan dir:build/package-sbom --source-name "sha256:${package_sha256}" \
@@ -190,14 +185,7 @@ grype "sbom:${package}.spdx.json" --distro debian:13 \
 For other targets, change the package path and Grype distribution as in the
 [release workflow](../.github/workflows/release.yml). The SBOM name and Grype
 source must both contain the package archive's SHA-256. Keep evidence from the
-same build and scan; [RELEASE.md](RELEASE.md) lists the matrix and publication checks.
-
-Check only the artifacts you built:
-
-```bash
-(cd dist && sha256sum --check NeoDSE-client_*.deb.sha256)
-(cd dist && sha256sum --check NeoDSE-server_*.deb.sha256)
-```
+same build and scan.
 
 ### Server RPMs
 
@@ -209,7 +197,7 @@ SELinux policies are compiled against the target's development files.
 sudo dnf install -y git-core ca-certificates make curl python3 tar gzip bsdtar rpm \
   selinux-policy-devel policycoreutils-devel
 go env GOARCH  # must report amd64
-make package-local VERSION=1.1.0 COMPONENT=server FORMAT=rpm
+make package-local COMPONENT=server FORMAT=rpm
 (cd dist && sha256sum --check NeoDSE-server_*.rpm.sha256)
 rpm -qpl dist/NeoDSE-server_*.rpm
 ```
@@ -217,8 +205,7 @@ rpm -qpl dist/NeoDSE-server_*.rpm
 Set `SELINUX_DEVEL=/path/to/selinux/devel` for a nonstandard policy directory.
 Install on a disposable matching host with SELinux enforcing, verify the module
 and package, and review AVC denials. Never accept generated `audit2allow` rules
-without inspecting each requested access. See [deployment](DEPLOYMENT.md#install)
-and the [release checklist](RELEASE.md).
+without inspecting each requested access.
 
 ## Documentation illustrations
 
@@ -228,25 +215,34 @@ Regenerate the API route map with Python's standard library:
 python3 scripts/render-api-routes.py
 ```
 
-The generator reads methods and capabilities from `internal/server/routes.go`
-and checks that every registered operation appears exactly once. Update its
-presentation groups when adding or removing routes, and keep the descriptions
-aligned with `internal/swagger/openapi.yaml`.
+The generator reads control methods and permissions from `internal/server/routes.go`
+and checks that each appears exactly once. Keep the role labels, browser
+session methods and health check in sync with `internal/server/api.go` and
+`internal/swagger/openapi.yaml`.
 
-The README GIF combines a [generated monitoring-room backdrop](images/monitoring-room.jpg)
-with the shipped logo animations. The [renderer](../scripts/render-demo.py)
-fits sample monitoring pages and timed overlays to the three displays.
-To regenerate it, install FFmpeg with its `librsvg` decoder, then run:
+The README demo uses `docs/images/monitoring-room.jpg` and the dashboard's
+full-color wordmark from `neodse-logo.png`. For the small N on each screen,
+the generator applies the colors from `ui/renderer_state.h` to
+`assets/images/logo-status-mask.png`. It reserves space for those colors
+in the GIF palette.
+
+To regenerate the demo, install FFmpeg with its `librsvg` decoder and the
+DejaVu Sans and DejaVu Sans Mono fonts. Run this from the repository root.
 
 ```bash
 python3 scripts/render-demo.py --preview-dir build/demo
 ```
 
-The preview directory contains selected SVG/PNG frames. Keep the timeline aligned
-with the waiting screen, playlist and overlay code in `ui/`. Banners, screen
-borders, sound and the optional external beacon are separate per-display
-commands. Banners and borders expire independently; beacon-off is explicit and
-requires a compatible serial controller.
+Compare the SVG and PNG previews with the encoded GIF. Check startup,
+scheduled playback and connection loss against `ui/waiting_screen.c`. A
+content error turns the N amber. Connection loss turns it red immediately
+and hides the page after the grace period. Alert severity affects the
+banner, border and center symbol independently of the connection status.
+
+The two hand-drawn SVGs in the repository root use the same terminology as
+the README. Keep the database example in `neodse-overview.svg` aligned with
+the middle screen in the demo. Check ports and connection directions in
+`neodse-architecture.svg` against the default configuration.
 
 ## Dependencies
 
@@ -272,7 +268,7 @@ its no-follow file opens. Keep `TestOpenRefusesSymlinks` passing when updating
 the driver: root maintenance commands also open this service-owned database.
 
 NeoDSE synchronizes the parent directory after reserving the database and
-when creating a WAL or journal. In `go-sqlite3 v0.38.1`, `(*vfsFile).Sync`
+when creating a WAL or journal. In `go-sqlite3`, `(*vfsFile).Sync`
 in `vfs/file.go` syncs the directory but ignores a failure to open it.
 NeoDSE treats that failure as an error because the new directory entry could
 be lost on power failure. Keep `TestJournalDirectorySyncPrecedesWrites`
@@ -301,7 +297,7 @@ and production-only gosec analysis; it does not enable unrelated linter presets.
 The source scan saves its text report to `security.log`; the next step prints
 it even when the scan fails, and the coverage artifact retains it. Exit code 3
 means govulncheck found reachable vulnerabilities. For standard-library findings,
-update the Go version in `go.mod` as described under [Update Go](#update-go).
+follow the **Update Go** procedure below.
 
 Release scanner versions are explicit inputs to their Actions. Keep package
 identity (`SYFT_SOURCE_NAME`), target distribution (`GRYPE_DISTRO`), all fix
@@ -316,19 +312,15 @@ in Makefile using versioned `go install`. It does not add dependencies to NeoDSE
 or override nFPM's transitive versions. The native package builder calls this
 target and continues to build payloads and SELinux policy on the target OS.
 
-Dependabot follows the root Go module and GitHub Actions weekly. With the four
-tool modules removed, there are no tool manifests to produce Docker SDK alerts
-in this repository. This does not remove vulnerabilities from the tools: review
-upstream advisories and update the corresponding Action or tool version.
-Dependency review runs in CI for eligible public pull requests; private personal
-repositories skip that API check. Require the CI quality jobs (including workflow
-validation) and dependency review where available. There is no separate tooling
-audit workflow to require or maintain.
+Dependabot checks the root Go module and GitHub Actions weekly. Review
+upstream advisories for tools and update their owning Action or tool version.
+CI runs dependency review for eligible public pull requests. Require the
+quality jobs and dependency review where available.
 
 Before adding a dependency, check its maintenance, license, vulnerabilities and
 transitive modules, and explain why existing code or libraries are insufficient.
 Record analyzer exceptions and accepted advisories for runtime or vendored
-components in [SECURITY_EXCEPTIONS.md](SECURITY_EXCEPTIONS.md).
+components in `docs/SECURITY_EXCEPTIONS.md`.
 
 ### Update Go dependencies
 
@@ -340,7 +332,7 @@ runtime updates; CI and release builds use the committed versions.
 1. **Update the direct runtime modules** from the repository root. Like Make and
    CI, set `GOTOOLCHAIN=local`: an update that needs a newer Go release then
    stops with `requires go >= ...` instead of downloading another toolchain and
-   raising the `go` line. In that case, [update Go](#update-go) first.
+   raising the `go` line. In that case, update Go first.
 
    ```bash
    export GOTOOLCHAIN=local
@@ -423,7 +415,7 @@ Run `make verify` for every change. Add `make verify-security` for Go or
 dependency changes and `make verify-native verify-native-sanitize` for C changes.
 Run the browser, Weston or fleet checks when those paths change. Changes to
 authentication, authorization, protocol, proxy, provisioning, schema, workflows
-or privilege policy also need a [security review](#security-review).
+or privilege policy also need a security review.
 
 Text uses UTF-8 and LF; JavaScript and Python use two and four spaces
 respectively. Keep binaries, packages, logs, credentials and deployment databases
@@ -433,8 +425,6 @@ Shell and Python scripts owned by the project start with their shebang, then
 `File purpose:`, `Copyright`, `SPDX-License-Identifier:` and `Project:` comment
 lines in that order, then a blank line. Keep Python module docstrings after this
 header. Preserve upstream headers in third-party files.
-
-Follow the [release checklist](RELEASE.md) before tagging.
 
 ## Maintain contracts
 
@@ -485,9 +475,15 @@ control-character neutralization and secret/source/path/query exclusion.
 Coverage floors catch regressions but cannot prove every decision outcome.
 Test denials and dependency failures, and review package floors when extending
 security-sensitive code. Each analyzer suppression needs a unique `EXC-*` entry
-with owner, scope, rationale and evidence in
-[SECURITY_EXCEPTIONS.md](SECURITY_EXCEPTIONS.md).
+with owner, scope, rationale and evidence in `docs/SECURITY_EXCEPTIONS.md`.
 
-Review source and history for credentials before publication; rotate any exposed
-secrets. See [SECURITY.md](../SECURITY.md) for reporting/response and
-[RELEASE.md](RELEASE.md) for publication gates.
+Review source and history for credentials before publication. Rotate any
+exposed secrets.
+
+## Maintainer references
+
+Use the [release checklist](RELEASE.md) for verification and publication.
+The [analyzer exceptions register](SECURITY_EXCEPTIONS.md) records the
+scope and evidence for each suppression.
+
+[All guides](../README.md#documentation)

@@ -1,7 +1,5 @@
 # Security analyzer exceptions
 
-[All documentation](README.md)
-
 This register is the authority for source-level security analyzer suppressions. A
 suppression is accepted only when its identifier appears exactly once in production Go
 or C source and once in this file. The quality test rejects missing, duplicated, or
@@ -65,3 +63,5 @@ Controller bootstrap creates a missing configuration directory with mode `0711` 
 - Scope: `internal/proxy/handler.go`, `forwardHTTP`
 - Rationale: SQLite policy authorization occurs before forwarding. The custom transport resolves once, rejects every prohibited address, and dials the approved IP directly, preventing DNS rebinding between validation and connection.
 - Regression evidence: `TestSafeDialRejectsLocalAndMalformedDestinations`, `TestAuthorizeFailsClosedOnInvalidBackendResponses`, and `TestHTTPRedirectIsReturnedToClient`.
+
+[All guides](../README.md#documentation)
