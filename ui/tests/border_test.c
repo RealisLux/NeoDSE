@@ -161,7 +161,7 @@ static void test_border_lifecycle(void)
     setup();
     g_assert_false(border.visible);
     g_assert_cmpint(state.appearance.border_width, ==, 6);
-    g_assert_false(state.appearance.border_flash);
+    state.appearance.border_flash = FALSE;
     webview_show_border("info", 1);
     g_assert_true(border.visible);
     assert_pixels(100, 80, 0xff1565c0);
@@ -185,6 +185,7 @@ static void test_border_lifecycle(void)
 static void test_waiting_visibility(void)
 {
     setup();
+    state.appearance.border_flash = FALSE;
     visible_screen = state.waiting_view;
     g_assert_false(webview_show_border("warning", 30));
     guint original_timer = state.border_timer;
@@ -232,7 +233,7 @@ static void advance_flash(guint elapsed_ms, gboolean expected)
 static void test_flashing(void)
 {
     setup();
-    state.appearance.border_flash = TRUE;
+    g_assert_true(state.appearance.border_flash);
     webview_show_border("warning", 30);
     g_assert_true(border.visible);
     g_assert_cmpuint(state.border_timer, !=, 0);
@@ -267,7 +268,6 @@ static void test_flashing(void)
 static void test_flashing_finishes_visible_phase(void)
 {
     setup();
-    state.appearance.border_flash = TRUE;
     webview_show_border("warning", 2);
     g_assert_true(border.visible);
     advance_flash(500, FALSE);
@@ -284,6 +284,7 @@ static void test_flashing_finishes_visible_phase(void)
 static void test_flash_setting(void)
 {
     setup();
+    state.appearance.border_flash = FALSE;
     webview_show_border("info", 10);
     gint64 deadline = state.border_flash_deadline;
     guint original = state.border_timer;
@@ -316,6 +317,7 @@ static void test_border_width(void)
 static void test_alert_symbol(void)
 {
     setup();
+    state.appearance.border_flash = FALSE;
 
     /* A higher-severity banner cannot start or recolor the center symbol. */
     g_assert_true(webview_show_banner("Outage", "critical", 30));

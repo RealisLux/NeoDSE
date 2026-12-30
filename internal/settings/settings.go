@@ -62,7 +62,7 @@ type Values struct {
 func Defaults() Values {
 	return Values{
 		WestonScale: 1, WestonTransform: "normal", DiagnosticsMinutes: 60,
-		Appearance: Appearance{Grace: 5, Artwork: 1, LogoScale: 1, NameScale: 1, ClockScale: 1, BannerScale: 1, Zoom: 1, Width: 6, Animation: true, Logo: true, Symbol: true, Name: true, Clock: true},
+		Appearance: Appearance{Grace: 5, Artwork: 1, LogoScale: 1, NameScale: 1, ClockScale: 1, BannerScale: 1, Zoom: 1, Width: 6, Flash: true, Animation: true, Logo: true, Symbol: true, Name: true, Clock: true},
 		LogLevel:   "info", Adapter: "cec0", Port: "ttyUSB0", Baud: 9600, Timeout: 5000,
 		Info: "info", Warning: "warning", Critical: "critical",
 	}

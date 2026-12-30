@@ -1657,7 +1657,7 @@ components:
         status_overlays: { type: boolean }
         status_message: { type: boolean }
         device_info: { type: boolean }
-        border_flash: { type: boolean }
+        border_flash: { type: boolean, default: true, description: Alternate border visibility every 500 ms }
         sound_info: { type: string, pattern: '^(info|warning|critical|[0-9a-f]{64})$' }
         sound_warning: { type: string, pattern: '^(info|warning|critical|[0-9a-f]{64})$' }
         sound_critical: { type: string, pattern: '^(info|warning|critical|[0-9a-f]{64})$' }

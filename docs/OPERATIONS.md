@@ -200,8 +200,10 @@ hard to distinguish.
 | `warning` | Amber triangle with an exclamation mark |
 | `critical` | Red octagon with an exclamation mark |
 
-Change border width, flashing and the center symbol in **Display settings
-→ Alerts**. A flashing border and its symbol alternate every half-second.
+By default, the border and its center symbol flash together, alternating
+visibility every half-second. For a steady border, turn off **Flash border**
+under **Display settings → Alerts**. You can also change the width and hide
+the center symbol there.
 The banner stays steady. The border runs behind the friendly name and corner
 clock. When the timer expires, the current flash finishes.
 

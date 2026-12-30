@@ -12,6 +12,9 @@ import (
 
 func TestOverrides(t *testing.T) {
 	defaults := Defaults()
+	if !defaults.Flash {
+		t.Fatal("alert borders should flash by default")
+	}
 	if defaults.DiagnosticsMinutes != 60 {
 		t.Fatal("unexpected diagnostics default")
 	}
@@ -22,8 +25,8 @@ func TestOverrides(t *testing.T) {
 			t.Errorf("unexpected validation at %d minutes", limit)
 		}
 	}
-	v, err := Merge(defaults, Overrides{"clock": json.RawMessage("false"), "disconnect_grace_seconds": json.RawMessage("0")})
-	if err != nil || v.Clock || v.Grace != 0 || v.Width != defaults.Width {
+	v, err := Merge(defaults, Overrides{"clock": json.RawMessage("false"), "border_flash": json.RawMessage("false"), "disconnect_grace_seconds": json.RawMessage("0")})
+	if err != nil || v.Clock || v.Flash || v.Grace != 0 || v.Width != defaults.Width {
 		t.Fatal("explicit overrides lost", err)
 	}
 	for _, p := range []Overrides{

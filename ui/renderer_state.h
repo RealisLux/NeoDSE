@@ -107,6 +107,7 @@ static inline DisplayAppearance default_appearance(void)
     return (DisplayAppearance) {
         .disconnect_grace_seconds = 5,
         .border_width = 6,
+        .border_flash = TRUE,
         .output_factor = 1.0,
         .artwork_scale = 1.0,
         .logo_scale = 1.0,

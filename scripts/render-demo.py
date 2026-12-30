@@ -306,7 +306,8 @@ def _playback(display, t, colors):
                 _text(200, 116, _clock(t), 43, "white", 700, "middle"), '</g>',
                 _text(200, 142, "2026-12-30", 19, "#cce0ff", 400, "middle")]
     alert = ALERTS[display]
-    if _during(t, alert["border"]):
+    # The default border and center symbol share a 500 ms visible phase.
+    if _during(t, alert["border"]) and (t - alert["border"][0]) % 1 < 0.5:
         out.append(_rect(1.5, 1.5, 397, 221, "none", stroke=BANNER_COLORS[alert["severity"]],
                          extra='stroke-width="3"'))
         out.append(_symbol(alert["severity"], 200, 112, 45, colors[alert["severity"]]))

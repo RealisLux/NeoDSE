@@ -370,7 +370,7 @@ The following names also apply to the management API.
 | `banner_scale` | 1 | Banner and icon size |
 | `zoom` | 1 | WebKit page zoom |
 | `border_width` | 6 | Border width in logical pixels, from 1 through 64 |
-| `border_flash` | false | Alternate visibility every 500 ms |
+| `border_flash` | true | Alternate visibility every 500 ms |
 | `alert_symbol` | true | Center symbol synchronized with the border |
 | `animation` | true | Animate the waiting dots when GTK animations are enabled |
 | `logo` | true | Status N in the lower corner |
