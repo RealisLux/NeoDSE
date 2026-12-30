@@ -13,7 +13,7 @@ import re
 ROOT = Path(__file__).resolve().parent.parent
 PREFIX = "/api/v1"
 COLORS = {
-    "Targets": "#1d4ed8", "Support": "#92400e", "Scope": "#365314",
+    "Targets": "#1d4ed8", "Support": "#92400e", "Scope": "#365314", "GroupState": "#365314",
     "Groups": "#4338ca", "Identity": "#036982", "View": "#2563eb", "Content": "#15803d", "Alert": "#7c3aed",
     "CEC": "#c2410c", "System": "#be123c", "Controller": "#475569",
     "Tenant": "#0f766e", "Members": "#854d0e", "Schedules": "#a21caf",
@@ -23,6 +23,7 @@ COLORS = {
 ACCESS = {
     "Identity": "authenticated account", "Targets": "any functional role",
     "Groups": "tenant admin or functional role", "Scope": "content or schedule manager",
+    "GroupState": "tenant admin, content manager or schedule manager",
     "Members": "controller or tenant admin", "Controller": "controller_admin",
     "Tenant": "tenant_admin", "View": "viewer", "Support": "support",
     "Content": "content_manager", "Schedules": "schedule_manager",
@@ -131,7 +132,9 @@ def render():
                 text(x + 64, row_y + 26, method, 16, "#ffffff", 700, anchor="middle"),
                 text(x + 124, row_y + 17, path, 16, weight=600, mono=True),
                 text(x + 124, row_y + 36, description, 14, "#475569"),
-                text(x + 854, row_y + 27, ACCESS[routes[key]], 15, role_color, 600, anchor="end"),
+                # Align the longer group-state role list with the shorter description.
+                text(x + 854, row_y + (36 if routes[key] == "GroupState" else 27),
+                     ACCESS[routes[key]], 15, role_color, 600, anchor="end"),
                 '</g>',
             ))
         return y + height + 18
@@ -187,7 +190,8 @@ def render():
 
     def operations(scope):
         return [
-            ("GET", scope + "/state", "Inspect common settings and differences"),
+            ("GET", scope + "/state", "Inspect common settings and differences" if scope == broadcast
+             else "Settings and playlist compliance"),
             ("PUT", scope + "/schedule", "Publish weekly power times"),
             ("DELETE", scope + "/schedule", "Remove weekly power times"),
             ("PUT", scope + "/playlist", "Replace playlists across selected displays"),
@@ -203,7 +207,7 @@ def render():
         ] + ([] if scope == broadcast else [("POST", scope + "/{operation}", "restart / reboot / shutdown for reviewed members")])
 
     group = tenant + "/groups/{groupId}"
-    card(24, left, "DISPLAY GROUPS", "Use the current revision for group actions · The matching single-display role applies", "Groups", [
+    card(24, left, "DISPLAY GROUPS", "If the group list shows revision 5, append ?revision=5 to requests that include {groupId}.", "Groups", [
         ("GET", tenant + "/groups", "List groups, members and revisions"),
         ("POST", tenant + "/groups", "Create a group"),
         ("PUT", group, "Update name and membership"),
@@ -300,18 +304,25 @@ def render():
         out.extend((f'<g data-method="{method}" data-path="{PREFIX}/auth/session">',
                     text(952, y, method + " /auth/session", 17, mono=True),
                     text(1190, y, label, 17), '</g>'))
-    out.extend((rect(932, 2118, 536, 382, "#eef2ff", COLORS["Groups"]),
+    out.extend((rect(932, 2118, 536, 144, "#eef2ff", COLORS["Groups"]),
                 icon("monitor", 952, 2137, COLORS["Groups"]),
                 text(994, 2160, "DISPLAY GROUPS", 22, COLORS["Groups"], 700),
-                text(952, 2196, "Each display can belong to one group.", 17),
-                text(952, 2230, "Use ?revision=N to confirm group membership.", 17),
-                text(952, 2270, "Playlists and weekly power schedules", 18, weight=700),
-                text(952, 2304, "The latest publication wins for each item.", 17),
-                text(952, 2340, "Single updates only the selected display.", 17),
-                text(952, 2376, "Group updates current and future members.", 17),
-                text(952, 2412, "Broadcast updates all displays and groups,", 17),
-                text(952, 2438, "including empty groups in the tenant.", 17),
-                text(952, 2474, "New ungrouped displays start blank.", 17)))
+                text(952, 2192, "Each display can belong to one group.", 17),
+                text(952, 2220, "If the group changes, the API rejects the old revision", 17),
+                text(952, 2244, "with HTTP 409. Review the members before retrying.", 17),
+                rect(932, 2278, 536, 242, "#f8fafc", "#cbd5e1"),
+                icon("broadcast", 952, 2292, "#475569"),
+                text(994, 2316, "PUBLISHING TARGETS", 21, "#475569", 700),
+                text(952, 2347, "Publishing a playlist or weekly power schedule replaces", 17),
+                text(952, 2370, "only that item for the selected target.", 17),
+                text(952, 2402, "Single display", 16, weight=600),
+                text(1096, 2402, "Only the selected display.", 17),
+                text(952, 2432, "Group", 16, weight=600),
+                text(1096, 2432, "Current and future group members.", 17),
+                text(952, 2462, "Broadcast", 16, weight=600),
+                text(1096, 2462, "All displays and groups in the tenant,", 17),
+                text(1096, 2484, "including empty groups.", 17),
+                text(952, 2507, "New ungrouped displays start blank.", 16, "#475569")))
     out.append(rect(24, 2544, 2352, 236, "#eff6ff"))
     out.extend((text(60, 2596, "FUNCTIONAL ROLES", 23, "#1d4ed8", 700),
                 text(60, 2638, "Any of these roles grants access to fleet status and delivery results in its tenant.", 20),
