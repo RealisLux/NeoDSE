@@ -182,6 +182,7 @@
       return json({
         generation: "test", content_version: target === "lobby" || target === "broadcast" ? "content-1" : undefined,
         schedule_version: "schedule-1",
+        playlist_compliance: target === "lobby" ? { alpha: "compliant" } : undefined,
         displays: target === "lobby" ? 1 : 2, defaults: target === "lobby" ? 1 : 3,
         revision: target === "alpha" ? 11 : 22,
         content: {
@@ -977,14 +978,14 @@
         $("playlist-overlays").open = true;
         $("playlist-clock").click();
         assert($("playlist-clock-interval").value === "60" && $("playlist-clock-duration").value === "15" &&
-          $("playlist-clock-seconds").checked && !$("playlist-clock-date").checked, "clock defaults");
-        input($("playlist-clock-duration"), "301");
+          $("playlist-clock-offset").value === "0" && !$("playlist-clock-seconds") && !$("playlist-clock-date") &&
+          Array.from($("playlist-clock-interval").options, o => o.value).join() === "5,10,15,30,60", "clock defaults");
+        input($("playlist-clock-duration"), "61");
         $("publish").click();
         assert(!playlistRequest && !$("playlist-clock-duration").checkValidity(), "invalid clock published");
         input($("playlist-clock-duration"), "20");
-        input($("playlist-clock-interval"), "120");
+        input($("playlist-clock-interval"), "10");
         input($("playlist-clock-offset"), "5");
-        $("playlist-clock-date").click();
         assert($("playlist-total").textContent.includes("57s"), "clock changed the loop");
         input($("playlist-allow"), "wrong-origin");
         $("publish").click();
@@ -998,8 +999,8 @@
         assert(playlistRequest.durations.join() === "42,0" && playlistRequest.urls[0] === "https://ops.example/",
           "duration separated from page");
         const clock = playlistRequest.overlays.clock;
-        assert(clock.interval_minutes === 120 && clock.offset_minutes === 5 && clock.duration_seconds === 20 &&
-          clock.show_seconds && clock.show_date && !$("playlist-clock").checked, "clock publication or reset");
+        assert(clock.interval_minutes === 10 && clock.offset_minutes === 5 && clock.duration_seconds === 20 &&
+          Object.keys(clock).length === 3 && !$("playlist-clock").checked, "clock publication or reset");
         assert($("playlist-total").textContent.includes("continuously"), "single-page timer retained");
         playlistRequest = null;
         document.querySelector('[data-view="fleet"]').click();
@@ -1107,12 +1108,12 @@
         await until(() => state.called, "playlist state request");
         const url = "https://example.test/?label=<em>display</em>";
         state.release({ revision: 2, content: { mode: "playlist", urls: [url, url], interval: 30, start_at: 1800000000,
-          overlays: { clock: { interval_minutes: 30, offset_minutes: 10, duration_seconds: 25, show_seconds: false, show_date: true } } } });
+          overlays: { clock: { interval_minutes: 30, offset_minutes: 10, duration_seconds: 25 } } } });
         await until(() => $("content-detail").textContent.includes(url), "literal playlist URL");
         assert(!$("content-detail").childElementCount, "playlist details created HTML elements");
         document.querySelector('[data-view="playlists"]').click();
         assert($("playlist-clock").checked && $("playlist-clock-interval").value === "30" &&
-          !$("playlist-clock-seconds").checked && $("playlist-clock-date").checked, "saved playlist clock missing");
+          $("playlist-clock-offset").value === "10" && $("playlist-clock-duration").value === "25", "saved playlist clock missing");
         $("playlist-clock").click();
         playlistRequest = null;
         $("publish").click();
@@ -1784,6 +1785,48 @@
           "fleet did not restore the selector in broadcast mode");
         $("target-single").click();
         assert($("selected-title").textContent === "beta", "previous display lost");
+      });
+      await test("group compliance follows saved settings while preserving playlist drafts", async () => {
+        await login("content_manager");
+        document.querySelector('[data-view="playlists"]').click();
+        const path = "GET /api/v1/tenants/demo/groups/lobby/state?revision=2";
+        const current = hold(path);
+        $("current-target").click();
+        $("target-group").click();
+        $("group-list").querySelector("button").click();
+        await until(() => current.called, "group state");
+        current.release({ displays: 2, defaults: 1, content_version: "first", mixed_content: true,
+          playlist_compliance: { alpha: "compliant", beta: "modified" } });
+        const panel = $("playlist-compliance");
+        await until(() => panel.textContent.includes("1 of 2 displays compliant"), "group comparison");
+        panel.open = true;
+        const rows = panel.querySelectorAll("li");
+        assert(rows[0].textContent.includes("beta") && rows[0].textContent.includes("Locally modified") &&
+          rows[1].textContent.includes("Left lobby") && $("playlist-note").textContent.includes("differ"), "member details");
+        $("urls").value = "https://draft.example/";
+        $("urls").dispatchEvent(new Event("input", { bubbles: true }));
+        const refresh = hold(path);
+        $("refresh").click();
+        await until(() => refresh.called, "group refresh");
+        refresh.release({ displays: 2, defaults: 1, content_version: "second", mixed_content: false,
+          playlist_compliance: { alpha: "compliant", beta: "compliant" } });
+        await until(() => panel.textContent.includes("2 of 2 displays compliant"), "compliance refresh");
+        assert(panel.open && $("urls").value === "https://draft.example/", "draft lost during refresh");
+        $("current-target").click();
+        $("target-broadcast").click();
+        await until(() => panel.classList.contains("hidden") && !panel.querySelector("li"), "old group cleared");
+      });
+      await test("tenant administrators can check a group's saved playlist status", async () => {
+        await login("tenant_admin");
+        document.querySelector('[data-view="groups"]').click();
+        const check = () => Array.from($("administration").querySelectorAll("button")).find(b => b.textContent === "Check playlist");
+        await until(check, "playlist check button");
+        const read = hold("GET /api/v1/tenants/demo/groups/lobby/state?revision=2");
+        check().click();
+        await until(() => read.called, "group check");
+        read.release({ playlist_compliance: { alpha: "no_default" } });
+        await until(() => $("administration").textContent.includes("Left lobby") &&
+          $("administration").textContent.includes("No group default"), "group compliance in administration");
       });
       await test("groups share a target across playlists, borders and schedules", async () => {
         await login();

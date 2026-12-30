@@ -285,16 +285,18 @@ func (s *Store) ScopeCommand(ctx context.Context, tenant, event string, q Scope,
 	})
 }
 
-// ScopeState exposes only one editable template and whether recipients differ.
+// ScopeState exposes one editable template. Only group reads compare members
+// against a specific published default.
 type ScopeState struct {
-	ContentVersion  string                    `json:"content_version,omitempty"`
-	ScheduleVersion string                    `json:"schedule_version,omitempty"`
-	Displays        int                       `json:"displays"`
-	Defaults        int                       `json:"defaults"`
-	Content         *instruction.ContentState `json:"content"`
-	Schedule        *Schedule                 `json:"schedule"`
-	MixedContent    bool                      `json:"mixed_content"`
-	MixedSchedule   bool                      `json:"mixed_schedule"`
+	PlaylistCompliance map[string]string         `json:"playlist_compliance,omitzero"`
+	ContentVersion     string                    `json:"content_version,omitempty"`
+	ScheduleVersion    string                    `json:"schedule_version,omitempty"`
+	Displays           int                       `json:"displays"`
+	Defaults           int                       `json:"defaults"`
+	Content            *instruction.ContentState `json:"content"`
+	Schedule           *Schedule                 `json:"schedule"`
+	MixedContent       bool                      `json:"mixed_content"`
+	MixedSchedule      bool                      `json:"mixed_schedule"`
 }
 
 func (s *Store) ScopeState(ctx context.Context, tenant string, q Scope) (ScopeState, error) {
@@ -343,11 +345,23 @@ func readScope(ctx context.Context, tx *sql.Tx, tenant string, q Scope) (ScopeSt
 	}
 	defer rows.Close()
 	var firstContent, firstSchedule string
-	compare := func(c *instruction.ContentState, j *Schedule, scheduleSet bool) error {
+	var defaultContent bool
+	compare := func(agent string, c *instruction.ContentState, j *Schedule, scheduleSet bool) error {
 		if c != nil {
 			raw, e := json.Marshal(c)
 			if e != nil {
 				return e
+			}
+			if agent != "" && out.PlaylistCompliance != nil {
+				// Without a default, firstContent can be a member's template.
+				switch {
+				case !defaultContent:
+					out.PlaylistCompliance[agent] = "no_default"
+				case firstContent == string(raw):
+					out.PlaylistCompliance[agent] = "compliant"
+				default:
+					out.PlaylistCompliance[agent] = "modified"
+				}
 			}
 			if firstContent == "" {
 				firstContent = string(raw)
@@ -402,7 +416,7 @@ func readScope(ctx context.Context, tx *sql.Tx, tenant string, q Scope) (ScopeSt
 				return out, err
 			}
 		}
-		if err = compare(content, job, j.Valid); err != nil {
+		if err = compare("", content, job, j.Valid); err != nil {
 			return out, err
 		}
 	}
@@ -414,7 +428,10 @@ func readScope(ctx context.Context, tx *sql.Tx, tenant string, q Scope) (ScopeSt
 	}
 	// Only a published group default can be presented as a template when
 	// members differ. Never pick an arbitrary member to overwrite the rest.
-	defaultContent := q.GroupID != "" && firstContent != ""
+	if q.GroupID != "" {
+		out.PlaylistCompliance = make(map[string]string)
+		defaultContent = firstContent != ""
+	}
 	defaultSchedule := q.GroupID != "" && firstSchedule != ""
 	members, err := tx.QueryContext(ctx, desiredColumns+`,
  s.version,s.days,coalesce(s.power_on,''),coalesce(s.power_off,''),coalesce(s.enabled,0),coalesce(s.reminder_enabled,0)`+desiredFrom+`
@@ -442,7 +459,7 @@ func readScope(ctx context.Context, tx *sql.Tx, tenant string, q Scope) (ScopeSt
 			}
 			job = &j
 		}
-		if err = compare(&r.State.Content, job, true); err != nil {
+		if err = compare(r.AgentID, &r.State.Content, job, true); err != nil {
 			return out, err
 		}
 	}

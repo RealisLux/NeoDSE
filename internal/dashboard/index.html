@@ -283,6 +283,13 @@
                 <div id="playlist-summary"></div>
               </div>
               <div class="stack-body">
+                <template id="compliance-template">
+                  <details class="playlist-compliance hidden">
+                    <summary>Playlist compliance <span></span></summary>
+                    <p class="caption">Compares saved playlists with the group default, including offline displays.</p>
+                    <ul></ul>
+                  </details>
+                </template>
                 <fieldset id="playlist-editor" disabled>
                   <div class="playlist-line">
                     <h2>Page order</h2>
@@ -315,26 +322,21 @@
                       <div class="clock-schedule">
                         <label>Frequency
                           <select class="field" id="playlist-clock-interval">
+                            <option value="5">Every 5 minutes</option>
+                            <option value="10">Every 10 minutes</option>
                             <option value="15">Every 15 minutes</option>
                             <option value="30">Every 30 minutes</option>
                             <option value="60" selected>Every hour</option>
-                            <option value="120">Every 2 hours</option>
-                            <option value="180">Every 3 hours</option>
-                            <option value="360">Every 6 hours</option>
                           </select>
                         </label>
                         <label>Minute offset (0–59)
                           <input class="field" id="playlist-clock-offset" type="number" min="0" max="59" required />
                         </label>
-                        <label>Duration (seconds)
-                          <input class="field" id="playlist-clock-duration" type="number" min="1" max="300" required />
+                        <label>Duration (1–60 seconds)
+                          <input class="field" id="playlist-clock-duration" type="number" min="1" max="60" required />
                         </label>
                       </div>
-                      <div class="clock-format">
-                        <label class="switch-line"><input type="checkbox" id="playlist-clock-seconds" /> Show seconds</label>
-                        <label class="switch-line"><input type="checkbox" id="playlist-clock-date" /> Show date</label>
-                      </div>
-                      <p class="caption">Intervals start at the display’s local midnight plus the minute offset. The playlist keeps playing under the clock.</p>
+                      <p class="caption">The clock shows local time with seconds and the date. The playlist keeps playing underneath. Intervals start at local midnight plus the minute offset.</p>
                     </div>
                   </details>
                   <details id="playlist-proxy">

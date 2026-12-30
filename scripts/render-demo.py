@@ -296,15 +296,19 @@ def _playback(display, t, colors):
     pages = PLAYLISTS[display]
     elapsed = (_local_seconds(t) - _local_seconds(PLAYLIST_START)) % 86400
     page = pages[elapsed // ROTATION % len(pages)]
-    # Display 01 has an hourly, three-second clock overlay with seconds enabled.
+    # Display 01 shows its hourly clock just after the next morning’s power-on.
     fullscreen = display == 0 and _local_seconds(t) % 3600 < 3
+    out = [_dashboard(page, display, t)]
     if fullscreen:
-        out = [_rect(0, 0, 400, 224, "black"), '<g font-family="DejaVu Sans Mono">',
-               _text(200, 138, _clock(t), 72, "white", 700, "middle"), '</g>']
-    else:
-        out = [_dashboard(page, display, t)]
+        out += [_rect(80, 64, 240, 96, "#0a1426", 10, "white",
+                      'fill-opacity=".75" stroke-opacity=".24"'),
+                '<g font-family="DejaVu Sans Mono">',
+                _text(200, 116, _clock(t), 43, "white", 700, "middle"), '</g>',
+                _text(200, 142, "2026-12-30", 19, "#cce0ff", 400, "middle")]
     alert = ALERTS[display]
     if _during(t, alert["border"]):
+        out.append(_rect(1.5, 1.5, 397, 221, "none", stroke=BANNER_COLORS[alert["severity"]],
+                         extra='stroke-width="3"'))
         out.append(_symbol(alert["severity"], 200, 112, 45, colors[alert["severity"]]))
     out += [_rect(10, 0, 73, 18, "black"),
             _text(46.5, 13, f"Display {display + 1:02}", 10, "white", 700, "middle")]
@@ -314,9 +318,6 @@ def _playback(display, t, colors):
     banner = _active_banner(display, t)
     if banner:
         out.append(_banner(banner))
-    if _during(t, alert["border"]):
-        out.append(_rect(1.5, 1.5, 397, 221, "none", stroke=BANNER_COLORS[alert["severity"]],
-                         extra='stroke-width="3"'))
     return "".join(out)
 
 

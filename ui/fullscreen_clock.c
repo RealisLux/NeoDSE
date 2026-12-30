@@ -7,8 +7,8 @@
 
 #include "renderer_state.h"
 
-/* All supported intervals divide a day. Include yesterday's last window when
- * the offset and duration carry it across midnight. */
+/* Anchor each interval to the offset, including offsets larger than the
+ * interval at the beginning of the day. */
 static gboolean clock_due(const FullscreenClock* clock, GDateTime* now)
 {
     int minutes = g_date_time_get_hour(now) * 60 + g_date_time_get_minute(now);
@@ -33,10 +33,10 @@ gboolean update_fullscreen_clock(RendererState* state, GDateTime* now)
 
 /* Fit the same layout to portrait and landscape outputs without reflowing WebKit. */
 static void draw_line(cairo_t* cr, const char* text, double center_x, double center_y,
-    double max_width, double max_height)
+    double max_width, double max_height, const char* face)
 {
     g_autoptr(PangoLayout) layout = pango_cairo_create_layout(cr);
-    g_autoptr(PangoFontDescription) font = pango_font_description_from_string("Monospace Bold 96");
+    g_autoptr(PangoFontDescription) font = pango_font_description_from_string(face);
     pango_layout_set_font_description(layout, font);
     pango_layout_set_text(layout, text, -1);
     PangoRectangle logical;
@@ -59,20 +59,29 @@ static void draw_clock(GtkDrawingArea* area, cairo_t* cr, int width, int height,
     {
         return;
     }
-    cairo_set_source_rgb(cr, 0, 0, 0);
-    cairo_paint(cr);
+    /* Keep everything outside the panel transparent. Use more of the available
+     * width on portrait screens and limit the height on ultrawide ones. */
+    double w = MIN(CLAMP(height * 0.60, width * 0.60, width * 0.88), height * 1.20);
+    double h = w * 0.40;
+    double x = width / 2.0, y = height / 2.0;
+    double dx = w / 2.0, dy = h / 2.0, r = h * 0.10;
+    cairo_arc(cr, x + dx - r, y - dy + r, r, -G_PI_2, 0);
+    cairo_arc(cr, x + dx - r, y + dy - r, r, 0, G_PI_2);
+    cairo_arc(cr, x - dx + r, y + dy - r, r, G_PI_2, G_PI);
+    cairo_arc(cr, x - dx + r, y - dy + r, r, G_PI, 3 * G_PI_2);
+    cairo_close_path(cr);
+    cairo_set_source_rgba(cr, 0.04, 0.08, 0.15, 0.75);
+    cairo_fill_preserve(cr);
+    cairo_set_line_width(cr, MAX(1.0, h * 0.005));
+    cairo_set_source_rgba(cr, 1, 1, 1, 0.24);
+    cairo_stroke(cr);
+
+    g_autofree char* time = g_date_time_format(now, "%H:%M:%S");
+    g_autofree char* date = g_date_time_format(now, "%F");
     cairo_set_source_rgb(cr, 1, 1, 1);
-    g_autofree char* time
-        = g_date_time_format(now, state->playlist.clock.seconds ? "%H:%M:%S" : "%H:%M");
-    double size = MIN(width * (state->playlist.clock.seconds ? 0.22 : 0.35), height * 0.44);
-    double center = height / 2.0;
-    if (state->playlist.clock.date)
-    {
-        center -= size * 0.18;
-        g_autofree char* date = g_date_time_format(now, "%F");
-        draw_line(cr, date, width / 2.0, center + size * 0.64, width * 0.48, size * 0.32);
-    }
-    draw_line(cr, time, width / 2.0, center, width * 0.88, size);
+    draw_line(cr, time, x, y - h * 0.12, w * 0.86, h * 0.55, "Monospace Bold 96");
+    cairo_set_source_rgb(cr, 0.80, 0.88, 1);
+    draw_line(cr, date, x, y + h * 0.24, w * 0.72, h * 0.23, "Sans 96");
 }
 
 void create_fullscreen_clock(GtkOverlay* overlay)

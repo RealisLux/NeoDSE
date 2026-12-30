@@ -715,7 +715,8 @@ paths:
     parameters: [ { $ref: '#/components/parameters/TenantID' }, { $ref: '#/components/parameters/GroupID' }, { $ref: '#/components/parameters/GroupRevision' } ]
     get:
       tags: [Display groups]
-      summary: Read saved content and power schedule for this scope
+      summary: Read group playlist compliance, saved content and power schedule
+      description: Content managers and tenant admins can check compliance. Reading the playlist requires content_manager. Reading the schedule requires schedule_manager.
       responses:
         '200':
           description: Read saved content and power schedule for this scope
@@ -1966,6 +1967,11 @@ components:
           oneOf:
             - { $ref: '#/components/schemas/Schedule' }
             - { type: object, nullable: true, enum: [null] }
+        playlist_compliance:
+          type: object
+          readOnly: true
+          description: Group members keyed by display ID. Compares saved content with the published group default, independent of connectivity. Only included for content managers and tenant administrators reading a group.
+          additionalProperties: { type: string, enum: [compliant, modified, no_default] }
         mixed_content: { type: boolean }
         mixed_schedule: { type: boolean }
         content_version: { type: string, readOnly: true }
@@ -1990,15 +1996,13 @@ components:
         clock:
           type: object
           additionalProperties: false
-          description: Full-screen local clock over the playing playlist. Rotation continues underneath.
+          description: Translucent clock showing local HH:MM:SS and YYYY-MM-DD. Rotation continues underneath.
           required: [interval_minutes, duration_seconds]
           properties:
-            interval_minutes: { type: integer, enum: [15, 30, 60, 120, 180, 360], description: Minutes between appearances from local midnight plus the offset }
+            interval_minutes: { type: integer, enum: [5, 10, 15, 30, 60], description: Minutes between appearances from local midnight plus the offset }
             offset_minutes: { type: integer, minimum: 0, maximum: 59, default: 0 }
-            duration_seconds: { type: integer, minimum: 1, maximum: 300 }
-            show_seconds: { type: boolean, default: false }
-            show_date: { type: boolean, default: false, description: Include the local date in YYYY-MM-DD format }
-          example: { interval_minutes: 60, offset_minutes: 0, duration_seconds: 15, show_seconds: true, show_date: false }
+            duration_seconds: { type: integer, minimum: 1, maximum: 60 }
+          example: { interval_minutes: 60, offset_minutes: 0, duration_seconds: 15 }
     PlaylistContentState:
       type: object
       additionalProperties: false

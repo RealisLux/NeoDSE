@@ -106,7 +106,7 @@ ui-test ui-test-sanitize: verify-native-dependencies
 	$(CC) $(UI_TEST_CFLAGS) -DG_DISABLE_CAST_CHECKS ui/tests/border_test.c \
 		ui/border.c ui/overlays.c ui/fullscreen_clock.c ui/alert.c \
 		-o "$(BUILD_DIR)/neodse-ui-border-test$(UI_SUFFIX)" \
-		$(call system_cflags,gtk4 webkitgtk-6.0) $$(pkg-config --libs gtk4) \
+		$(call system_cflags,gtk4 webkitgtk-6.0 fontconfig) $$(pkg-config --libs gtk4 fontconfig) \
 		-Wl,--wrap=g_timeout_add_seconds,--wrap=g_timeout_add,--wrap=g_get_monotonic_time,--wrap=g_source_remove,--wrap=g_date_time_new_now_local \
 		$(UI_LDFLAGS)
 	"$(BUILD_DIR)/neodse-ui-border-test$(UI_SUFFIX)"

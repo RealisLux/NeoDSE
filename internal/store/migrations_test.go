@@ -6,7 +6,6 @@
 package store
 
 import (
-	"database/sql"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -16,63 +15,17 @@ import (
 	"time"
 )
 
-func TestRefactoredBaseline(t *testing.T) {
+func TestMissingMigrationHistory(t *testing.T) {
+	db := openTestStore(t)
 	ctx := t.Context()
-	path := filepath.Join(t.TempDir(), "controller.db")
-	// Simulate the refactored build that installed this schema directly.
-	schema, err := migrationFiles.ReadFile("migrations/0001_initial.sql")
-	if err != nil {
+	if _, err := db.db.Exec("DROP TABLE schema_migrations"); err != nil {
 		t.Fatal(err)
 	}
-	db, err := sql.Open("sqlite3", path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.Exec(string(schema)); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.Exec("PRAGMA journal_mode=WAL"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.Exec("INSERT INTO tenants VALUES(?, 'keep', '', 'created', 'updated')", testTenant); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.Exec(`INSERT INTO display_settings(tenant_id,overrides,version)
-		VALUES(?, '{"clock":false,"fullscreen_clock":true,"fullscreen_clock_duration":15,"border_width":12}', 'old')`, testTenant); err != nil {
-		t.Fatal(err)
-	}
-	if err := db.Close(); err != nil {
-		t.Fatal(err)
-	}
-
-	wantUID, wantGID := serviceOwner(t, path)
-	if maintenance, err := OpenForMaintenance(ctx, path, nil, true); !errors.Is(err, errUpgradeRequired) {
-		_ = maintenance.Close()
-		t.Fatalf("maintenance attempted to initialize history: %v", err)
-	}
-	for _, suffix := range []string{"-wal", "-shm"} {
-		if uid, gid := fileOwner(t, path+suffix); uid != wantUID || gid != wantGID {
-			t.Fatalf("maintenance left %s owned by %d:%d", suffix, uid, gid)
+	for _, mode := range []openMode{upgrade, requireCurrent} {
+		if err := migrate(ctx, db.db, mode, migrationFiles); !errors.Is(err, errUnsupportedFormat) {
+			t.Fatalf("unexpected result for database without migration history: %v", err)
 		}
 	}
-	upgraded, err := OpenPlaintext(ctx, path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer upgraded.Close()
-	var name string
-	if err := upgraded.db.QueryRow("SELECT name FROM tenants WHERE id=?", testTenant).Scan(&name); err != nil || name != "keep" {
-		t.Fatalf("lost existing tenant: %q, %v", name, err)
-	}
-	cfg, err := upgraded.Settings(ctx, testTenant, "")
-	if err != nil || len(cfg.Overrides) != 2 || cfg.Values.Clock || cfg.Values.Width != 12 {
-		t.Fatalf("unexpected settings after retiring the display clock schedule: %+v, %v", cfg, err)
-	}
-	current, err := OpenForMaintenance(ctx, path, nil, true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer current.Close()
 }
 
 // TestPendingMigrations simulates a future build without shipping any test DDL.

@@ -347,16 +347,15 @@ static gboolean read_fullscreen_clock(JsonObject* obj, FullscreenClock* clock)
         return FALSE;
     }
     obj = object_value(json_object_get_member(group, "clock"));
-    if (!obj || json_object_get_size(obj) != 5)
+    if (!obj || json_object_get_size(obj) != 3)
     {
         return FALSE;
     }
     gint64 interval = integer_member(obj, "interval_minutes", -1);
     gint64 offset = integer_member(obj, "offset_minutes", -1);
     gint64 duration = integer_member(obj, "duration_seconds", -1);
-    if ((interval != 15 && interval != 30 && interval != 60 && interval != 120 && interval != 180
-            && interval != 360)
-        || offset < 0 || offset > 59 || duration < 1 || duration > 300)
+    if ((interval != 5 && interval != 10 && interval != 15 && interval != 30 && interval != 60)
+        || offset < 0 || offset > 59 || duration < 1 || duration > 60)
     {
         return FALSE;
     }
@@ -364,8 +363,7 @@ static gboolean read_fullscreen_clock(JsonObject* obj, FullscreenClock* clock)
     clock->offset_minutes = (int)offset;
     clock->duration_seconds = (int)duration;
     clock->enabled = TRUE;
-    return read_toggle(obj, "show_seconds", &clock->seconds)
-        && read_toggle(obj, "show_date", &clock->date);
+    return TRUE;
 }
 
 /* All fields are required. Validate the complete snapshot before GTK sees it. */

@@ -18,7 +18,7 @@
 
 typedef struct
 {
-    gboolean enabled, seconds, date;
+    gboolean enabled;
     int interval_minutes, offset_minutes, duration_seconds;
 } FullscreenClock;
 

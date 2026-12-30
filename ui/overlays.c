@@ -191,7 +191,9 @@ void create_overlays(GtkOverlay* overlay)
     gtk_style_context_add_provider_for_display(gdk_display_get_default(),
         GTK_STYLE_PROVIDER(state->overlay_style), GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
 
+    /* GTK paints overlays in insertion order. Keep the border behind the corner labels. */
     create_fullscreen_clock(overlay);
+    create_border(overlay);
     create_alert_symbol(overlay);
 
     /* GTK measures the corner row at the taller visible label's actual height,
@@ -212,7 +214,6 @@ void create_overlays(GtkOverlay* overlay)
     state->clock = create_corner_label(GTK_OVERLAY(corners), "clock", GTK_ALIGN_END);
 
     create_status_logo(overlay);
-    create_border(overlay);
     apply_overlay_settings();
     g_signal_connect(
         state->stack, "notify::visible-child", G_CALLBACK(visible_screen_changed), NULL);

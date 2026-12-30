@@ -45,6 +45,7 @@ const (
 	capSupport    capability = "support"
 	capTargets    capability = "targets"
 	capScope      capability = "scope"
+	capGroupState capability = "group_state"
 	capContent    capability = "content"
 	capAlert      capability = "alert"
 	capCEC        capability = "cec"
@@ -83,6 +84,8 @@ func (p Principal) has(c capability) bool {
 		return p.Roles[RoleViewer]
 	case capSupport:
 		return p.Roles[RoleSupport]
+	case capGroupState:
+		return p.has(capTenant) || p.has(capScope)
 	case capScope:
 		return p.has(capContent) || p.has(capSchedules)
 	case capTargets:

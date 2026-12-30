@@ -439,11 +439,11 @@ func TestRealAgentIntegration(t *testing.T) {
 		}
 	}
 	const pages = `{"urls":["https://display.example/b","https://display.example/a"],"interval":15,"durations":[42,0]`
-	event := fleetRequest(t, client, api.URL, token, "PUT", route+"/playlist", pages+`,"overlays":{"clock":{"interval_minutes":60,"offset_minutes":5,"duration_seconds":15,"show_seconds":true,"show_date":false}}}`)
+	event := fleetRequest(t, client, api.URL, token, "PUT", route+"/playlist", pages+`,"overlays":{"clock":{"interval_minutes":60,"offset_minutes":5,"duration_seconds":15}}}`)
 	fleetWaitEvent(t, controller, failures, event, 1, "accepted")
 	ui.mu.Lock()
 	matched := slices.Equal(ui.urls, []string{"https://display.example/b", "https://display.example/a"}) && slices.Equal(ui.durations, []int{42, 0})
-	matched = matched && ui.clock != nil && *ui.clock == (instruction.ClockOverlay{IntervalMinutes: 60, OffsetMinutes: 5, DurationSeconds: 15, ShowSeconds: true})
+	matched = matched && ui.clock != nil && *ui.clock == (instruction.ClockOverlay{IntervalMinutes: 60, OffsetMinutes: 5, DurationSeconds: 15})
 	beforeClockEdit := ui.updates
 	ui.mu.Unlock()
 	if !matched {

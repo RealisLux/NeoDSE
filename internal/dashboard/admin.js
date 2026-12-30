@@ -4,6 +4,7 @@
 // Project: https://github.com/RealisLux/NeoDSE
 
 import { displayLabel, displayLabels } from "./display.js";
+import { createCompliancePanel, showCompliance } from "./playlists.js";
 import { displayConfiguration } from "./settings.js";
 import { isCancelled } from "./api.js";
 
@@ -400,10 +401,26 @@ export async function showAdministration(root, view, tenant, accountID, controll
         const row = element("div", "", "admin-row");
         const info = element("div");
         info.append(element("strong", g.name), element("p", g.members.length + " displays"));
-        row.append(info, button("Edit members", () => editGroup(g)), button("Delete", () => {
+        // Tenant administrators may inspect compliance without permission to edit content.
+        const compliance = createCompliancePanel();
+        const check = button("Check playlist", async () => {
+          check.disabled = true;
+          try {
+            const state = await read(base + "/groups/" + g.id + "/state?revision=" + g.revision);
+            signal.throwIfAborted();
+            showCompliance(compliance, state.playlist_compliance, id => labels.get(id) || id);
+            compliance.open = true;
+          } catch (error) {
+            showCompliance(compliance);
+            report(error);
+          } finally {
+            check.disabled = false;
+          }
+        });
+        row.append(info, check, button("Edit members", () => editGroup(g)), button("Delete", () => {
           if (confirm("Delete " + g.name + "? Displays keep their current settings.")) save(path(g), "DELETE");
         }));
-        panel.append(row);
+        panel.append(row, compliance);
       }
       return;
     }

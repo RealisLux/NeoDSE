@@ -149,16 +149,16 @@ For example, this single-page playlist shows the time every hour.
     "clock": {
       "interval_minutes": 60,
       "offset_minutes": 0,
-      "duration_seconds": 15,
-      "show_seconds": true,
-      "show_date": false
+      "duration_seconds": 15
     }
   }
 }
 ```
 
-The API requires the interval and duration when a clock is present. Omitted
-offsets default to zero and omitted display options default to false.
+Choose an interval of 5, 10, 15, 30 or 60 minutes and a duration of 1–60
+seconds. Both are required. The optional minute offset ranges from 0 to 59
+and defaults to zero. The clock always shows local time with seconds and the
+date on a translucent panel.
 
 Synchronization and reload preserve the clock. Publishing without a clock or
 restoring the waiting screen removes it.
@@ -176,6 +176,18 @@ append `?revision=N` to the full path. For tenant-wide publication use
 `agents/broadcast`. Read `/state` to check `displays`, `defaults`, `mixed_content`
 and `mixed_schedule`. Each manager sees only the settings their roles grant.
 Publishing a playlist to an empty group returns 204 without a delivery event.
+
+For a group, `GET /groups/{groupId}/state?revision=N` includes
+`playlist_compliance` for content managers and tenant admins. The object
+maps each display ID to `compliant`, `modified` or `no_default`. An empty
+group returns `{}`. A tenant admin needs the content manager role to read
+the playlist itself or change it.
+
+The comparison uses the saved group default and each member's saved
+configuration, including offline members. A saved removal counts as a
+default. If the group has never published content, every member has
+`no_default` even when members have identical playlists. See
+[Groups and publication](OPERATIONS.md#groups-and-publication).
 
 ### Protect concurrent edits
 

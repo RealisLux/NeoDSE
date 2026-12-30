@@ -71,11 +71,15 @@ func TestGroupPlaylistClock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	clock := instruction.ClockOverlay{IntervalMinutes: 120, OffsetMinutes: 5, DurationSeconds: 20, ShowDate: true}
+	clock := instruction.ClockOverlay{IntervalMinutes: 10, OffsetMinutes: 5, DurationSeconds: 20}
 	playlist := instruction.ContentState{Mode: instruction.ContentPlaylist, URLs: []string{"https://example.test/"}, Overlays: instruction.PlaylistOverlays{Clock: &clock}}
 	q := Scope{group.ID, group.Revision}
 	if _, err = s.PublishScope(ctx, testTenant, "empty", q, DesiredChange{Content: &playlist}, now); err != nil {
 		t.Fatal(err)
+	}
+	empty, err := s.ScopeState(ctx, testTenant, q)
+	if err != nil || empty.PlaylistCompliance == nil || len(empty.PlaylistCompliance) != 0 {
+		t.Fatalf("empty group compliance: %+v %v", empty, err)
 	}
 	badStart := int64(instruction.MaxPlaylistStartAt + 1)
 	if _, err = s.PublishScope(ctx, testTenant, "bad", q, DesiredChange{StartAt: &badStart}, now); !errors.Is(err, ErrInvalidState) {
@@ -93,7 +97,8 @@ func TestGroupPlaylistClock(t *testing.T) {
 		t.Fatalf("sync: %+v %v", rows, err)
 	}
 	state, err := s.ScopeState(ctx, testTenant, q)
-	if err != nil || state.MixedContent || state.Content == nil || state.Content.StartAt != start || state.Content.Overlays.Clock == nil || *state.Content.Overlays.Clock != clock {
+	if err != nil || state.MixedContent || state.PlaylistCompliance["one"] != "compliant" ||
+		state.Content == nil || state.Content.StartAt != start || state.Content.Overlays.Clock == nil || *state.Content.Overlays.Clock != clock {
 		t.Fatalf("lost group clock: %+v %v", state, err)
 	}
 	playlist.StartAt = start
@@ -103,7 +108,7 @@ func TestGroupPlaylistClock(t *testing.T) {
 		t.Fatalf("clock-only removal: %+v %v", rows, err)
 	}
 	state, err = s.ScopeState(ctx, testTenant, q)
-	if err != nil || !state.MixedContent {
+	if err != nil || !state.MixedContent || state.PlaylistCompliance["one"] != "modified" {
 		t.Fatalf("clock difference not detected: %+v %v", state, err)
 	}
 	playlist.URLs = []string{"https://example.test/changed"}
@@ -323,4 +328,63 @@ func TestGroupItemPrecedence(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(false, false)
+}
+
+func TestGroupPlaylistCompliance(t *testing.T) {
+	s := openTestStore(t)
+	ctx, now := t.Context(), time.Now()
+	for _, id := range []string{"a", "b"} {
+		putTestAgent(t, s, id)
+	}
+	g, _, err := s.SaveGroup(ctx, testTenant, Group{Name: "Lobby", Members: []string{"a", "b"}}, nil, "join", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := Scope{g.ID, g.Revision}
+	check := func(a, b string, mixed bool) {
+		t.Helper()
+		state, err := s.ScopeState(ctx, testTenant, q)
+		if err != nil || state.MixedContent != mixed || !reflect.DeepEqual(state.PlaylistCompliance, map[string]string{"a": a, "b": b}) {
+			t.Fatalf("unexpected compliance: %+v %v", state, err)
+		}
+	}
+	publish := func(event string, q Scope, c instruction.ContentState) {
+		t.Helper()
+		if _, err := s.PublishScope(ctx, testTenant, event, q, DesiredChange{Content: &c}, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	edit := func(event string, c instruction.ContentState) {
+		t.Helper()
+		if _, err := s.UpdateDesiredStates(ctx, testTenant, event, "http-api", []string{"b"}, DesiredChange{Content: &c}, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check("no_default", "no_default", false)
+	c := instruction.ContentState{Mode: instruction.ContentPlaylist, URLs: []string{"https://example.org/a", "https://example.org/b"}, Interval: 10, StartAt: 123}
+	edit("first", c)
+	check("no_default", "no_default", true)
+	publish("publish", q, c)
+	check("compliant", "compliant", false)
+	for i, change := range []func(*instruction.ContentState){
+		func(v *instruction.ContentState) { v.URLs = []string{c.URLs[1], c.URLs[0]} },
+		func(v *instruction.ContentState) { v.StartAt++ },
+		func(v *instruction.ContentState) { v.Interval++ },
+		func(v *instruction.ContentState) { v.Durations = []int{0, 20} },
+		func(v *instruction.ContentState) { v.ProxyAllow = []string{"https://cdn.example.org"} },
+	} {
+		local := c
+		change(&local)
+		edit(fmt.Sprintf("edit-%d", i), local)
+		check("compliant", "modified", true)
+	}
+	c.Durations = []int{0, 0}
+	edit("restore", c)
+	check("compliant", "compliant", false)
+	publish("remove", q, instruction.DefaultState().Content)
+	check("compliant", "compliant", false)
+	edit("replace", c)
+	check("compliant", "modified", true)
+	publish("broadcast", Scope{}, c)
+	check("compliant", "compliant", false)
 }

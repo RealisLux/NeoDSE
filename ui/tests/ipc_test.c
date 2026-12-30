@@ -347,17 +347,18 @@ static void test_valid_messages(void)
 static void test_playlist_clock(void)
 {
     const char* message = "{\"cmd\":\"playlist\",\"urls\":[\"https://example.test\"],"
-                          "\"overlays\":{\"clock\":{\"interval_minutes\":120,\"offset_minutes\":5,"
-                          "\"duration_seconds\":15,\"show_seconds\":false,\"show_date\":true}}}";
+                          "\"overlays\":{\"clock\":{\"interval_minutes\":10,\"offset_minutes\":5,"
+                          "\"duration_seconds\":15}}}";
     const char* invalid[][2] = {
-        { "\"interval_minutes\":120", "\"interval_minutes\":0" },
-        { "\"interval_minutes\":120", "\"interval_minutes\":45" },
+        { "\"interval_minutes\":10", "\"interval_minutes\":0" },
+        { "\"interval_minutes\":10", "\"interval_minutes\":45" },
         { "\"offset_minutes\":5", "\"offset_minutes\":-1" },
         { "\"offset_minutes\":5", "\"offset_minutes\":60" },
         { "\"duration_seconds\":15", "\"duration_seconds\":0" },
-        { "\"duration_seconds\":15", "\"duration_seconds\":301" },
-        { "\"show_seconds\":false", "\"show_seconds\":0" },
-        { "\"show_date\":true", "\"show_date\":true,\"extra\":true" },
+        { "\"duration_seconds\":15", "\"duration_seconds\":61" },
+        { "\"interval_minutes\":10", "\"interval_minutes\":120" },
+        { "\"duration_seconds\":15", "\"duration_seconds\":15,\"show_seconds\":true" },
+        { "\"duration_seconds\":15", "\"duration_seconds\":15,\"show_date\":false" },
         { "\"clock\":", "\"unknown\":" },
     };
     assert_invalid_edits(message, invalid, G_N_ELEMENTS(invalid));
@@ -366,16 +367,14 @@ static void test_playlist_clock(void)
     g_assert_true(process(message));
     assert_playlist_applied(before);
     g_assert_true(last_clock.enabled);
-    g_assert_cmpint(last_clock.interval_minutes, ==, 120);
+    g_assert_cmpint(last_clock.interval_minutes, ==, 10);
     g_assert_cmpint(last_clock.offset_minutes, ==, 5);
     g_assert_cmpint(last_clock.duration_seconds, ==, 15);
-    g_assert_false(last_clock.seconds);
-    g_assert_true(last_clock.date);
     apply("{\"cmd\":\"playback\",\"start_at\":100,\"overlays\":{\"clock\":{"
-          "\"interval_minutes\":60,\"offset_minutes\":0,\"duration_seconds\":10,"
-          "\"show_seconds\":true,\"show_date\":false}}}");
+          "\"interval_minutes\":5,\"offset_minutes\":0,\"duration_seconds\":60}}}");
     g_assert_true(last_clock.enabled);
-    g_assert_cmpint(last_clock.duration_seconds, ==, 10);
+    g_assert_cmpint(last_clock.interval_minutes, ==, 5);
+    g_assert_cmpint(last_clock.duration_seconds, ==, 60);
     apply("{\"cmd\":\"playback\",\"start_at\":100}");
     g_assert_false(last_clock.enabled);
     remote_content_ready = FALSE;

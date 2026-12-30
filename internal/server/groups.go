@@ -100,6 +100,9 @@ func (s *Server) scopeState(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p, _ := principalFor(r)
+	if !p.has(capContent) && !p.has(capTenant) {
+		state.PlaylistCompliance = nil
+	}
 	if !p.has(capContent) {
 		state.Content, state.MixedContent, state.ContentVersion = nil, false, ""
 	}

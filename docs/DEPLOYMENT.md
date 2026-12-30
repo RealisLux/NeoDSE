@@ -487,6 +487,12 @@ Look for `"status":"ready"` and `"database":true`.
 
 ## Upgrade NeoDSE
 
+**For 1.1.0, bootstrap a fresh controller database.** Earlier releases and
+development builds have no upgrade path to this initial schema. Preserve
+the original installation for rollback, follow the [quick start](QUICKSTART.md)
+and pair displays again.
+
+The steps below apply to subsequent compatible releases.
 Before upgrading, check service groups and authorized networks on each host.
 An invalid network entry such as `10.0.0.1/24` prevents startup. Use
 `10.0.0.1/32` for a single host or `10.0.0.0/24` for the whole subnet.

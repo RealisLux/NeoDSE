@@ -23,17 +23,19 @@ func TestPlaylistClock(t *testing.T) {
 	}
 	content.Mode = ContentPlaylist
 	content.URLs = []string{"https://example.test/"}
-	for _, interval := range []int{15, 30, 60, 120, 180, 360} {
-		*clock = ClockOverlay{IntervalMinutes: interval, OffsetMinutes: 59, DurationSeconds: 300}
+	for _, interval := range []int{5, 10, 15, 30, 60} {
+		*clock = ClockOverlay{IntervalMinutes: interval, OffsetMinutes: 59, DurationSeconds: 60}
 		if err := content.Validate(); err != nil {
 			t.Fatal(err)
 		}
 	}
 	for _, invalid := range []ClockOverlay{
 		{DurationSeconds: 15}, {IntervalMinutes: 45, DurationSeconds: 15},
+		{IntervalMinutes: 120, DurationSeconds: 15}, {IntervalMinutes: 180, DurationSeconds: 15},
+		{IntervalMinutes: 360, DurationSeconds: 15},
 		{IntervalMinutes: 60, OffsetMinutes: -1, DurationSeconds: 15},
 		{IntervalMinutes: 60, OffsetMinutes: 60, DurationSeconds: 15},
-		{IntervalMinutes: 60}, {IntervalMinutes: 60, DurationSeconds: 301},
+		{IntervalMinutes: 60}, {IntervalMinutes: 60, DurationSeconds: 61},
 	} {
 		*clock = invalid
 		if content.Validate() == nil {

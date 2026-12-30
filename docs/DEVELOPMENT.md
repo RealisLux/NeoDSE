@@ -14,6 +14,7 @@ executable on `PATH` is older. Distribution Go packages may also be older.
 
 Go programs use `CGO_ENABLED=0`. The C17 renderer uses distribution packages for
 GTK 4, the `webkitgtk-6.0` API and JSON-GLib 1.10 or newer for strict parsing.
+The clock rendering tests also use Fontconfig to release the font cache.
 Enable security/updates repositories before installing development packages.
 `make verify-native-dependencies` checks these libraries through `pkg-config`.
 
@@ -25,7 +26,7 @@ sudo apt-get install --yes --no-install-recommends \
   ca-certificates curl git make gcc clang libclang-rt-dev clang-format-19 \
   clang-tidy cppcheck nodejs python3 python3-gi weston iproute2 util-linux \
   libpam-modules openssl pkg-config shellcheck dpkg libarchive-tools \
-  libgtk-4-dev libwebkitgtk-6.0-dev libjson-glib-dev
+  libgtk-4-dev libwebkitgtk-6.0-dev libjson-glib-dev libfontconfig-dev
 ```
 
 ## Build and test
@@ -437,7 +438,7 @@ string. Do not remove or weaken a guard just to make the check pass.
 - **Append database changes** to [the migrations directory](../internal/store/migrations/).
   Keep `0001_initial.sql` and every released migration unchanged. Give the
   next SQL file a consecutive four-digit prefix, for example
-  `0003_add_display_label.sql`. The build embeds these files automatically.
+  `0002_add_display_label.sql`. The build embeds these files automatically.
   The [runner](../internal/store/migrations.go) owns the transaction and
   `schema_migrations`. Leave transaction control, `application_id` and
   `user_version` out of new files. Preserve foreign keys and STRICT tables.

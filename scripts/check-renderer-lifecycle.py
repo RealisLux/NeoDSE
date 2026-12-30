@@ -239,7 +239,7 @@ def check_playlist_retry(ipc_path, process, log_path):
         send(ipc_path, "proxy_auth", agent_id="display-test", token=first_token)
         send(ipc_path, "playlist", urls=["http://playlist.example.test/"], start_at=0,
              overlays={"clock": {"interval_minutes": 60, "offset_minutes": 0,
-                                 "duration_seconds": 15, "show_seconds": True, "show_date": False}})
+                                 "duration_seconds": 15}})
         deadline = time.monotonic() + 15
         while not initial_load.is_set() or "Playlist view loaded index=0" not in log_path.read_text():
             if process.poll() is not None or time.monotonic() >= deadline:

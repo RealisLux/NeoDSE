@@ -6,6 +6,7 @@
  */
 
 #include "../renderer_state.h"
+#include <fontconfig/fontconfig.h>
 
 typedef struct
 {
@@ -307,6 +308,8 @@ static void test_border_width(void)
     state.appearance.border_width = 4;
     webview_show_border("critical", 1);
     assert_pixels(100, 80, 0xffc62828);
+    state.appearance.border_width = 64;
+    assert_pixels(320, 240, 0xffc62828);
     destroy_border();
 }
 
@@ -446,21 +449,74 @@ static void test_fullscreen_clock(void)
     assert_clock(10, 0, 9, TRUE);
     g_assert_cmpuint(state.clock_timer, >, 0);
 
-    state.playlist.clock.interval_minutes = 120;
+    state.playlist.clock.interval_minutes = 10;
     state.playlist.clock.offset_minutes = 5;
     assert_clock(10, 0, 10, FALSE);
     assert_clock(10, 5, 0, TRUE);
-    assert_clock(11, 5, 0, FALSE);
+    assert_clock(10, 10, 0, FALSE);
+    assert_clock(10, 15, 0, TRUE);
     state.playlist.clock.interval_minutes = 15;
     state.playlist.clock.offset_minutes = 59;
-    state.playlist.clock.duration_seconds = 90;
+    state.playlist.clock.duration_seconds = 60;
     assert_clock(23, 59, 0, TRUE);
-    assert_clock(0, 0, 29, TRUE);
-    assert_clock(0, 0, 30, FALSE);
+    assert_clock(23, 59, 59, TRUE);
+    assert_clock(0, 0, 0, FALSE);
     assert_clock(0, 14, 0, TRUE);
     state.playlist.clock.enabled = FALSE;
     assert_clock(0, 14, 1, FALSE);
     g_assert_cmpuint(state.clock_timer, ==, 0);
+}
+
+/* The page stays clear outside the panel, partially visible behind it and
+ * covered by two separate lines of text. Avoid font-specific pixel snapshots. */
+static void test_clock_pixels(void)
+{
+    setup();
+    create_fullscreen_clock(NULL);
+    state.clock_time = g_date_time_new_utc(2026, 12, 30, 10, 5, 37);
+    for (int portrait = 0; portrait <= 1; portrait++)
+    {
+        int width = portrait ? 540 : 960, height = portrait ? 960 : 540;
+        cairo_surface_t* surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, width, height);
+        cairo_t* cr = cairo_create(surface);
+        draw(NULL, cr, width, height, &state);
+        cairo_destroy(cr);
+        cairo_surface_flush(surface);
+        guint32* pixels = (guint32*)cairo_image_surface_get_data(surface);
+        int stride = cairo_image_surface_get_stride(surface) / (int)sizeof(guint32);
+        int time_pixels = 0, date_pixels = 0, translucent = 0;
+        for (int y = 0; y < height; y++)
+        {
+            for (int x = 0; x < width; x++)
+            {
+                int alpha = pixels[y * stride + x] >> 24;
+                if (x < width / 20 || x >= width * 19 / 20 || y < height / 4 || y >= height * 3 / 4)
+                {
+                    g_assert_cmpint(alpha, ==, 0);
+                }
+                if (alpha >= 190 && alpha <= 192)
+                {
+                    translucent++;
+                }
+                if (alpha == 255)
+                {
+                    if (y < height / 2)
+                    {
+                        time_pixels++;
+                    }
+                    if (y > height / 2 + width / 20)
+                    {
+                        date_pixels++;
+                    }
+                }
+            }
+        }
+        g_assert_cmpint(translucent, >, width * height / 10);
+        g_assert_cmpint(time_pixels, >, date_pixels);
+        g_assert_cmpint(date_pixels, >, 100);
+        cairo_surface_destroy(surface);
+    }
+    g_clear_pointer(&state.clock_time, g_date_time_unref);
 }
 
 int main(int argc, char** argv)
@@ -476,5 +532,11 @@ int main(int argc, char** argv)
     g_test_add_func("/alert/symbol", test_alert_symbol);
     g_test_add_func("/alert/pixels", test_symbol_pixels);
     g_test_add_func("/clock/fullscreen", test_fullscreen_clock);
-    return g_test_run();
+    g_test_add_func("/clock/pixels", test_clock_pixels);
+    int result = g_test_run();
+    /* Release the process-wide font caches used by the clock pixel test. */
+    pango_cairo_font_map_set_default(NULL);
+    cairo_debug_reset_static_data();
+    FcFini();
+    return result;
 }

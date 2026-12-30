@@ -58,11 +58,9 @@ const (
 
 // ClockOverlay runs on display-local time, independently of the page rotation.
 type ClockOverlay struct {
-	IntervalMinutes int  `json:"interval_minutes"`
-	OffsetMinutes   int  `json:"offset_minutes"`
-	DurationSeconds int  `json:"duration_seconds"`
-	ShowSeconds     bool `json:"show_seconds"`
-	ShowDate        bool `json:"show_date"`
+	IntervalMinutes int `json:"interval_minutes"`
+	OffsetMinutes   int `json:"offset_minutes"`
+	DurationSeconds int `json:"duration_seconds"`
 }
 
 // PlaylistOverlays contains the optional native layers of a playlist.
@@ -165,9 +163,9 @@ func (content ContentState) validate(targets map[string]struct{}) error {
 		}
 	}
 	if clock := content.Overlays.Clock; clock != nil {
-		if !slices.Contains([]int{15, 30, 60, 120, 180, 360}, clock.IntervalMinutes) ||
+		if !slices.Contains([]int{5, 10, 15, 30, 60}, clock.IntervalMinutes) ||
 			clock.OffsetMinutes < 0 || clock.OffsetMinutes > 59 ||
-			clock.DurationSeconds < 1 || clock.DurationSeconds > 300 {
+			clock.DurationSeconds < 1 || clock.DurationSeconds > 60 {
 			return errors.New("invalid playlist clock schedule")
 		}
 	}

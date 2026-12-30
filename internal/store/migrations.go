@@ -68,6 +68,9 @@ func applyMigrations(ctx context.Context, conn *sql.Conn, mode openMode, files f
 	if err != nil {
 		return err
 	}
+	if version == 0 && mode != createNew {
+		return errUnsupportedFormat
+	}
 	if version > len(entries) {
 		return fmt.Errorf("database schema version %d is newer than this binary (version %d)", version, len(entries))
 	}
@@ -86,19 +89,15 @@ func applyMigrations(ctx context.Context, conn *sql.Conn, mode openMode, files f
 	}
 	for i := version; i < len(entries); i++ {
 		name := entries[i].Name()
-		// The refactored NDSE format already contains the entire initial
-		// schema. Only a newly reserved file needs its CREATE statements.
-		if i != 0 || mode == createNew {
-			body, err := fs.ReadFile(files, "migrations/"+name)
-			if err != nil {
-				return fmt.Errorf("read migration %s: %w", name, err)
-			}
-			if len(strings.TrimSpace(string(body))) == 0 {
-				return fmt.Errorf("empty migration %s", name)
-			}
-			if _, err := tx.ExecContext(ctx, string(body)); err != nil {
-				return fmt.Errorf("apply migration %s: %w", name, err)
-			}
+		body, err := fs.ReadFile(files, "migrations/"+name)
+		if err != nil {
+			return fmt.Errorf("read migration %s: %w", name, err)
+		}
+		if len(strings.TrimSpace(string(body))) == 0 {
+			return fmt.Errorf("empty migration %s", name)
+		}
+		if _, err := tx.ExecContext(ctx, string(body)); err != nil {
+			return fmt.Errorf("apply migration %s: %w", name, err)
 		}
 		if _, err := tx.ExecContext(ctx, "INSERT INTO schema_migrations(version,applied_at) VALUES(?,?)", i+1, storeTimestamp(time.Now())); err != nil {
 			return fmt.Errorf("record migration %s: %w", name, err)
@@ -107,7 +106,7 @@ func applyMigrations(ctx context.Context, conn *sql.Conn, mode openMode, files f
 	return tx.Commit()
 }
 
-// Only a database without the history table can be initialized. An empty or
+// Only a newly reserved file can start without history. An empty or
 // discontinuous history is damage, not permission to replay schema changes.
 func migrationVersion(ctx context.Context, tx *sql.Tx) (int, error) {
 	var exists bool

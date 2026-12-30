@@ -8,7 +8,7 @@ const seconds = (n) => Number.isInteger(n) && n >= 5 && n <= 86400;
 
 function clockSummary(clock) {
   const minutes = clock.interval_minutes;
-  const frequency = minutes < 60 ? minutes + " min" : minutes === 60 ? "hour" : minutes / 60 + " hours";
+  const frequency = minutes === 60 ? "hour" : minutes + " min";
   const offset = clock.offset_minutes ? " · +" + clock.offset_minutes + " min" : "";
   return "Clock every " + frequency + offset + " · " + clock.duration_seconds + "s";
 }
@@ -20,8 +20,40 @@ export function playlistSummary(content) {
   return content.overlays?.clock ? loop + "\n" + clockSummary(content.overlays.clock) : loop;
 }
 
-export function createPlaylistEditor({ command, notify, refreshState, confirmationTarget }) {
+export function createCompliancePanel() {
+  return $("compliance-template").content.firstElementChild.cloneNode(true);
+}
+
+export function showCompliance(panel, statuses, displayLabel) {
+  const list = panel.querySelector("ul"), summaryLabel = panel.querySelector("summary span");
+  panel.classList.toggle("hidden", !statuses);
+  list.replaceChildren();
+  if (!statuses) {
+    panel.open = false;
+    summaryLabel.textContent = "";
+    return;
+  }
+  const descriptions = { modified: "Locally modified", compliant: "Compliant", no_default: "No group default" };
+  const members = Object.entries(statuses).map(([id, status]) => ({ name: displayLabel(id), status }));
+  members.sort((a, b) => (b.status === "modified") - (a.status === "modified") || a.name.localeCompare(b.name));
+  const count = members.filter(member => member.status === "compliant").length;
+  const summary = !members.length ? "No displays" : members[0].status === "no_default" ? "No group default" :
+    count + " of " + members.length + (members.length === 1 ? " display" : " displays") + " compliant";
+  summaryLabel.textContent = "· " + summary;
+  for (const { name, status } of members) {
+    const row = document.createElement("li"), badge = document.createElement("span");
+    badge.className = "status " + status;
+    badge.textContent = descriptions[status];
+    row.append(name, badge);
+    list.append(row);
+  }
+}
+
+export function createPlaylistEditor({ command, notify, refreshState, confirmationTarget, displayLabel }) {
   const editor = $("playlist-editor"), interval = $("interval"), publish = $("publish");
+  const compliance = createCompliancePanel();
+  compliance.id = "playlist-compliance";
+  editor.before(compliance);
   const rows = $("playlist-rows");
   const overlays = $("playlist-overlays"), clock = $("playlist-clock");
   const frequency = $("playlist-clock-interval"), offset = $("playlist-clock-offset");
@@ -35,8 +67,7 @@ export function createPlaylistEditor({ command, notify, refreshState, confirmati
   function clockValue() {
     return {
       interval_minutes: Number(frequency.value), offset_minutes: offset.valueAsNumber,
-      duration_seconds: duration.valueAsNumber, show_seconds: $("playlist-clock-seconds").checked,
-      show_date: $("playlist-clock-date").checked,
+      duration_seconds: duration.valueAsNumber,
     };
   }
 
@@ -189,8 +220,6 @@ export function createPlaylistEditor({ command, notify, refreshState, confirmati
     frequency.value = saved?.interval_minutes ?? 60;
     offset.value = saved?.offset_minutes ?? 0;
     duration.value = saved?.duration_seconds ?? 15;
-    $("playlist-clock-seconds").checked = saved?.show_seconds ?? true;
-    $("playlist-clock-date").checked = saved?.show_date ?? false;
     updateClock();
     interval.value = content?.interval || 15;
     $("playlist-allow").value = (content?.proxy_allow || []).join("\n");
@@ -208,6 +237,7 @@ export function createPlaylistEditor({ command, notify, refreshState, confirmati
       label = "";
       pending = null;
       mixed = loaded = false;
+      showCompliance(compliance);
       $("sync-playback-at").value = "";
       show();
     }
@@ -226,9 +256,11 @@ export function createPlaylistEditor({ command, notify, refreshState, confirmati
 
   function loadDisplay(state, force = false) {
     if (!target) return;
+    // This describes the saved playlist even while the editor holds a draft.
+    showCompliance(compliance, state.playlist_compliance, displayLabel);
+    mixed = state.mixed_content;
     if (!loaded || force || (!dirty && !pending && !editor.contains(document.activeElement))) {
       loaded = true;
-      mixed = state.mixed_content;
       version = state.content_version || state.generation + "-" + state.revision;
       label = confirmationTarget(state);
       show(state.content);

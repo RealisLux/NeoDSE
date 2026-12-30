@@ -65,6 +65,7 @@ const api = apiClient.request;
 const diagnostics = createDiagnostics(apiClient.selected);
 const preview = createPreview(apiClient.selected);
 const playlists = createPlaylistEditor({
+  displayLabel: id => labels.get(id) || id,
   command, notify, confirmationTarget: publicationTarget, refreshState: () => loadState({}, true),
 });
 

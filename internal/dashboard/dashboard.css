@@ -803,11 +803,19 @@ input[type="checkbox"] { accent-color: var(--accent); width: 16px; height: 16px;
 #playlist-bar { display: flex; height: 7px; gap: 3px; border-radius: 5px; overflow: hidden; }
 #publish { max-width: 100%; overflow-wrap: anywhere; }
 #playlist-editor details { border-top: 1px solid var(--line); margin-top: 14px; padding-top: 14px; }
-#playlist-editor summary { font-weight: 600; cursor: pointer; }
+#playlist-editor summary, .playlist-compliance summary { font-weight: 600; cursor: pointer; }
+.playlist-compliance { border-bottom: 1px solid var(--line); padding-bottom: 14px; }
+.playlist-compliance summary span { color: var(--text); font-weight: 500; }
+.playlist-compliance ul { margin: 0; padding: 0; max-height: 18rem; overflow: auto; }
+.playlist-compliance ul li {
+  display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap;
+  gap: 6px; padding: 7px 0; overflow-wrap: anywhere;
+}
+.status.compliant { color: var(--green); background: var(--green-bg); }
+.status.modified { color: var(--amber); background: var(--amber-bg); }
 .clock-schedule { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr)); gap: 12px; }
 .clock-schedule label { font-size: 13px; color: var(--text); }
 .clock-schedule .field { margin-top: 6px; }
-.clock-format { display: flex; flex-wrap: wrap; column-gap: 20px; }
 #playlist-allow { margin-top: 10px; }
 @container (max-width: 570px) {
   .playlist-page { grid-template-columns: minmax(0,1fr) auto; }

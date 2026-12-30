@@ -88,7 +88,7 @@ func (s *Server) apiRoutes() map[string]apiMethods {
 			"PUT":    {capSchedules, s.writeSchedule},
 			"DELETE": {capSchedules, s.writeSchedule},
 		},
-		"/tenants/{tenantId}/groups/{groupId}/state":       {"GET": {capScope, s.scopeState}},
+		"/tenants/{tenantId}/groups/{groupId}/state":       {"GET": {capGroupState, s.scopeState}},
 		"/tenants/{tenantId}/groups/{groupId}/{operation}": {"POST": {capSystem, s.dispatchSystemOperation}},
 		"/tenants/{tenantId}/inventory":                    {"GET": {capTenant, s.displayInventory}},
 		"/tenants/{tenantId}/members":                      {"GET": {capMembers, s.listMembers}},

@@ -89,23 +89,24 @@ page is visible because the display recalculates its place in the loop.
 ### Show the clock every hour
 
 1. Select a display, group or broadcast target and open **Playlists → Scheduled overlays**.
-2. Enable **Full-screen clock**. The editor starts with **Every hour**, a minute offset of **0** and a duration of **15** seconds. Choose whether to show seconds and the date.
+2. Enable **Full-screen clock**. The editor starts with **Every hour**, a minute offset of **0** and a duration of **15** seconds. The display always shows local time with seconds and the date.
 3. Review the pages and supporting origins, then publish the playlist.
 
 To show the time only on the hour, a tenant administrator can turn off
 **Corner clock** under **Display settings → Appearance**. The corner clock
 automatically hides while the full-screen clock is visible.
 
-The clock covers the playlist without taking a page slot or changing the loop
-duration. Rotation continues underneath and alerts stay visible. The clock
+A centered translucent panel shows **HH:MM:SS** above **YYYY-MM-DD**.
+The rest of the screen stays clear. The playlist keeps rotating on its
+original schedule and alerts stay visible. The clock
 never covers waiting or disconnection screens. A display joining partway
 through a clock window shows only the remaining seconds.
 
-Choose intervals of 15, 30, 60, 120, 180 or 360 minutes and a duration of 1
-through 300 seconds. Intervals start at the display's local midnight plus
-the offset (0 through 59 minutes). For example, every two hours with offset 5
-shows the clock at 00:05, 02:05 and so on. Skipped local times are missed
-and repeated local times repeat the clock.
+Choose intervals of 5, 10, 15, 30 or 60 minutes and a duration of 1 through
+60 seconds. Intervals start at the display's local midnight plus the
+offset (0 through 59 minutes). For example, every 15 minutes with offset 5
+shows the clock at 5, 20, 35 and 50 minutes past each hour. Skipped local
+times are missed and repeated local times repeat the clock.
 
 Reloading or synchronizing keeps the clock. Publishing without a clock or
 restoring the waiting screen removes it.
@@ -131,6 +132,22 @@ explicit removals. A single-display edit survives unrelated membership changes.
 Review the displays, group defaults and allowed web origins before publishing.
 If another operator changes the selection or settings, reload and review the
 new values before saving. Alerts and restarts affect only current targets.
+
+#### Check playlist compliance
+
+Select a group in **Playlists** and expand **Playlist compliance**. Modified
+displays appear first. Tenant admins can also use **Display groups → Check
+playlist** to see the comparison without opening the editor.
+
+| Status | Meaning |
+| --- | --- |
+| **Compliant** | The saved playlist matches the group default. Restoring the same settings clears any previous difference. |
+| **Locally modified** | The saved pages, order, timing, start time, supporting origins or clock settings differ. |
+| **No group default** | The group has never received a playlist or an explicit removal. |
+
+A saved waiting screen is a valid default. These statuses compare the
+controller's saved settings, including offline displays. Unsaved edits and
+power schedules have no effect. Check **Activity** for delivery results.
 
 ### Power schedules
 
@@ -185,7 +202,8 @@ hard to distinguish.
 
 Change border width, flashing and the center symbol in **Display settings
 → Alerts**. A flashing border and its symbol alternate every half-second.
-The banner stays steady. When the timer expires, the current flash finishes.
+The banner stays steady. The border runs behind the friendly name and corner
+clock. When the timer expires, the current flash finishes.
 
 ### Control connected devices
 
@@ -258,7 +276,7 @@ Combine roles to match each account's work. New tenants start without grants.
 | Administrative role | Scope | Permissions |
 | --- | --- | --- |
 | `controller_admin` | Controller | Manage accounts, credentials, tenants and tenant admin grants. Assign or revoke any of your own tenant roles. |
-| `tenant_admin` | Selected tenant | Manage display inventory, enrollment, groups, settings and sounds. Assign other accounts’ functional roles. |
+| `tenant_admin` | Selected tenant | Manage inventory, enrollment, groups, settings and sounds. Check group playlist compliance. Assign other accounts’ functional roles. |
 
 Administrative roles alone grant no operational access. Each functional role
 can read display and group lists, status and delivery outcomes in its tenant.

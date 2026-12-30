@@ -54,6 +54,7 @@ CREATE TABLE desired_states(
     content_mode TEXT NOT NULL CHECK(content_mode IN ('default', 'playlist')),
     interval_seconds INTEGER NOT NULL DEFAULT 0 CHECK(interval_seconds BETWEEN 0 AND 86400),
     start_at INTEGER NOT NULL DEFAULT 0 CHECK(start_at BETWEEN 0 AND 4102444800),
+    overlays TEXT NOT NULL DEFAULT '{}' CHECK(json_type(overlays) = 'object'),
     updated_at TEXT NOT NULL,
     FOREIGN KEY(agent_id) REFERENCES agent_credentials(agent_id) ON DELETE CASCADE
 ) STRICT;

@@ -198,6 +198,11 @@ Broadcast writes every current display and existing group in one transaction.
 Single-display edits leave group defaults intact. Leaving a group retains
 the last applied configuration.
 
+For a group read, the controller compares each normalized content snapshot
+with the saved group default in the same transaction. Compliance is derived
+from the current values. A common member playlist can supply an editor
+template but never establishes a group default.
+
 The dashboard submits the version it read with each playlist or schedule
 edit. The controller compares it inside the write transaction, including
 the affected displays and defaults for a group or broadcast. A stale edit
