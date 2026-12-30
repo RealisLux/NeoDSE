@@ -82,8 +82,6 @@ type Agent struct {
 	serialMu               sync.Mutex
 	cecMu                  sync.Mutex
 	cecDevice              cecAdapter
-	cecAudioAddress        uint8
-	cecAudioAddressKnown   bool
 	stateMu                sync.RWMutex
 	cecPower               string
 	cecOutput              string

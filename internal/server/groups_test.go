@@ -12,6 +12,16 @@ import (
 	"github.com/RealisLux/NeoDSE/internal/store"
 )
 
+func TestScopedAbsoluteVolumeRejected(t *testing.T) {
+	s := testServerWithAgents(t, Config{}, "alpha")
+	admin, request := tenantAPI(t, s)
+	var group store.Group
+	request(admin, "POST", testBase+"/groups", `{"name":"Hall","members":["alpha"]}`, 201, &group)
+	path := fmt.Sprintf("%s/groups/%s/display/volume?revision=%d", testBase, group.ID, group.Revision)
+	request(admin, "POST", path, `{"level":42}`, 400, nil)
+	request(admin, "POST", testBase+"/agents/broadcast/display/volume", `{"level":42}`, 400, nil)
+}
+
 func TestGroupPublication(t *testing.T) {
 	s := testServerWithAgents(t, Config{}, "alpha", "beta")
 	admin, request := tenantAPI(t, s)

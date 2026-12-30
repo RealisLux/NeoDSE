@@ -75,19 +75,6 @@ func (s *Server) handleDisplay(w http.ResponseWriter, r *http.Request) {
 	s.handleValueCommand(w, r, instruction.NewCommand(instruction.DisplayCommand{Operation: instruction.DisplayOperation(r.PathValue("operation"))}))
 }
 
-// handleDisplayVolume validates and dispatches one absolute CEC audio level.
-func (s *Server) handleDisplayVolume(w http.ResponseWriter, r *http.Request) {
-	var request displayVolumeRequest
-	if !decodeJSONBody(w, r, &request) {
-		return
-	}
-	if request.Level == nil || *request.Level > 100 {
-		writeAPIError(w, http.StatusBadRequest, "volume level must be between 0 and 100")
-		return
-	}
-	s.handleValueCommand(w, r, instruction.NewCommand(instruction.DisplayVolumeCommand{Level: *request.Level}))
-}
-
 // handleValueCommand validates a path-derived command before durable dispatch.
 func (s *Server) handleValueCommand(w http.ResponseWriter, r *http.Request, command instruction.Command) {
 	if err := command.Validate(); err != nil {

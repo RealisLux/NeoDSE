@@ -121,7 +121,6 @@ func TestCommandValidation(t *testing.T) {
 	valid := []Command{
 		NewCommand(DisplayCommand{Operation: DisplayOn}), NewCommand(DisplayCommand{Operation: DisplayOff}), NewCommand(DisplayCommand{Operation: DisplayActive}),
 		NewCommand(DisplayCommand{Operation: DisplayMute}), NewCommand(DisplayCommand{Operation: DisplayVolumeUp}), NewCommand(DisplayCommand{Operation: DisplayVolumeDown}),
-		NewCommand(DisplayVolumeCommand{Level: 0}), NewCommand(DisplayVolumeCommand{Level: 100}),
 		NewCommand(SoundCommand{Profile: "info"}), NewCommand(SoundCommand{Profile: "warning"}), NewCommand(SoundCommand{Profile: "critical"}),
 		NewCommand(SerialCommand{Command: SerialBeacon, State: PeripheralBlink, PeriodMS: 500}),
 		NewCommand(BannerCommand{Message: "Maintenance soon", Severity: BannerWarning, DurationSeconds: 30}),
@@ -133,7 +132,7 @@ func TestCommandValidation(t *testing.T) {
 		}
 	}
 	invalid := []Command{
-		{}, NewCommand(DisplayCommand{}), NewCommand(DisplayCommand{Operation: "unchanged"}), NewCommand(DisplayVolumeCommand{Level: 101}), NewCommand(SoundCommand{}),
+		{}, NewCommand(DisplayCommand{}), NewCommand(DisplayCommand{Operation: "unchanged"}), NewCommand(SoundCommand{}),
 		NewCommand(SerialCommand{}),
 		NewCommand(SerialCommand{Command: SerialBeacon, State: PeripheralBlink, PeriodMS: 99}),
 		NewCommand(SerialCommand{Command: SerialRelay, State: PeripheralOn, RelayID: 33}),
@@ -186,6 +185,7 @@ func TestCommandJSONCodec(t *testing.T) {
 		`{"type":"banner","message":"Maintenance soon","severity":"warning","duration_seconds":30}`,
 		`{"type":"banner","payload":{"message":"hello","severity":"info","duration_seconds":10,"unknown":true}}`,
 		`{"type":"banner","payload":null}`,
+		`{"type":"display_volume","payload":{"level":101}}`,
 		`{"type":"unknown","payload":{}}`,
 	} {
 		var decoded Command
@@ -229,7 +229,6 @@ func TestBorderCommandBounds(t *testing.T) {
 func TestCommandCodecCoversEveryCommandType(t *testing.T) {
 	commands := []Command{
 		NewCommand(DisplayCommand{Operation: DisplayMute}),
-		NewCommand(DisplayVolumeCommand{Level: 42}),
 		NewCommand(SoundCommand{Profile: "info"}),
 		NewCommand(SerialCommand{Command: SerialStatus}),
 		NewCommand(BannerCommand{Message: "notice", Severity: BannerInfo, DurationSeconds: 1}),

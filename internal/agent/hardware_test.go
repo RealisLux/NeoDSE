@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"strings"
 	"testing"
@@ -29,6 +30,8 @@ type diagnosticCECAdapter struct {
 	statusErr    error
 	power        cec.PowerStatus
 	audioSystem  bool
+	modeErr      error
+	keys         []string
 	logger       func(string, ...any)
 }
 
@@ -45,13 +48,27 @@ func (device *diagnosticCECAdapter) SetDebugLogger(logger func(string, ...any)) 
 	device.logger = logger
 }
 
-// Poll reports whether a separate audio system is present.
-func (device *diagnosticCECAdapter) Poll(uint8) (bool, error) { return device.audioSystem, nil }
+func (device *diagnosticCECAdapter) SystemAudioMode() (bool, error) {
+	return device.audioSystem, device.modeErr
+}
 
 // ImageViewOn returns the simulated wake-up transmission outcome.
 func (device *diagnosticCECAdapter) ImageViewOn(uint8) error { return device.commandErr }
 
-func (device *diagnosticCECAdapter) ToggleMute(uint8) error { return device.commandErr }
+func (device *diagnosticCECAdapter) ToggleMute(target uint8) error {
+	device.keys = append(device.keys, fmt.Sprintf("mute:%d", target))
+	return device.commandErr
+}
+
+func (device *diagnosticCECAdapter) VolumeUp(target uint8) error {
+	device.keys = append(device.keys, fmt.Sprintf("up:%d", target))
+	return device.commandErr
+}
+
+func (device *diagnosticCECAdapter) VolumeDown(target uint8) error {
+	device.keys = append(device.keys, fmt.Sprintf("down:%d", target))
+	return device.commandErr
+}
 
 // PowerStatus returns the simulated display observation.
 func (device *diagnosticCECAdapter) PowerStatus(uint8) (cec.PowerStatus, error) {
@@ -117,30 +134,43 @@ func TestCECCommandDiagnostics(t *testing.T) {
 	}
 }
 
-// TestCECAudioFallbackDiagnostics verifies the NACK fallback remains observable
-// and preserves the TV target for subsequent audio commands.
-func TestCECAudioFallbackDiagnostics(t *testing.T) {
+// TestCECAudioRouting changes the speaker selection without reopening the adapter.
+func TestCECAudioRouting(t *testing.T) {
 	output := captureCECLogs(t)
-	device := &diagnosticCECAdapter{audioSystem: true}
+	device := &diagnosticCECAdapter{}
 	agent := &Agent{cecDevice: device, verbose: true}
 	agent.live.Store(&settings.Snapshot{Values: settings.Values{CEC: true, Adapter: "cec1"}})
-	var targets []uint8
-	send := func(_ cecAdapter, target uint8) error {
-		targets = append(targets, target)
-		if target == cec.LogicalAddressAudioSystem {
-			return cec.ErrNotAcknowledged
+	for _, step := range []struct {
+		action           instruction.DisplayOperation
+		active           bool
+		modeErr, sendErr error
+		wantKey          string
+	}{
+		{instruction.DisplayVolumeUp, false, nil, nil, "up:0"},
+		{instruction.DisplayVolumeDown, true, nil, nil, "down:5"},
+		{instruction.DisplayMute, true, nil, cec.ErrNotAcknowledged, "mute:5"},
+		{instruction.DisplayMute, false, nil, nil, "mute:0"},
+		{instruction.DisplayVolumeUp, false, cec.ErrReplyTimeout, nil, ""},
+		{instruction.DisplayMute, false, cec.ErrFeatureAbort, nil, ""},
+		{instruction.DisplayVolumeDown, false, cec.ErrAdapterBusy, nil, ""},
+		{instruction.DisplayVolumeUp, true, nil, nil, "up:5"},
+	} {
+		device.audioSystem, device.modeErr, device.commandErr = step.active, step.modeErr, step.sendErr
+		device.keys = nil
+		result, err := agent.executeCommand(instruction.NewCommand(instruction.DisplayCommand{Operation: step.action}))
+		wantErr := step.modeErr
+		if wantErr == nil {
+			wantErr = step.sendErr
 		}
-		return nil
-	}
-	for range 2 {
-		if _, err := agent.controlCECAudio("HDMI-CEC audio", " action=mute", send); err != nil {
-			t.Fatal(err)
+		if !errors.Is(err, wantErr) || strings.Join(device.keys, ",") != step.wantKey || result.value != "" {
+			t.Fatalf("%+v: keys=%v result=%+v error=%v", step, device.keys, result, err)
+		}
+		_, target, _ := strings.Cut(step.wantKey, ":")
+		if step.wantKey != "" && !strings.Contains(result.details, "audio_target="+target) {
+			t.Fatalf("missing target in details: %q", result.details)
 		}
 	}
-	if want := []byte{5, 0, 0}; !bytes.Equal(targets, want) {
-		t.Fatalf("audio targets=%v, want %v", targets, want)
-	}
-	for _, want := range []string{"audio target=5", "audio fallback from=5 to=0", "action=mute result=sent", "audio_target=0"} {
+	for _, want := range []string{"action=mute result=failed", "audio_target=0", "audio_target=5", "system audio mode"} {
 		if !strings.Contains(output.String(), want) {
 			t.Fatalf("missing %q in %s", want, output.String())
 		}

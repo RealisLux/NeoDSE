@@ -80,7 +80,6 @@ func (a *Agent) publishSettings(s settings.Snapshot, persist bool) {
 			_ = a.cecDevice.Close()
 			a.cecDevice = nil
 		}
-		a.cecAudioAddressKnown = false
 		a.stateMu.Lock()
 		a.cecPower, a.cecOutput, a.cecCheckedAt = "", "", time.Time{}
 		a.stateMu.Unlock()

@@ -122,10 +122,5 @@ type syncRequest struct {
 	StartAt string `json:"start_at"`
 }
 
-// displayVolumeRequest is the strict HTTP payload for absolute CEC volume.
-type displayVolumeRequest struct {
-	Level *uint8 `json:"level"`
-}
-
 // authorizationContextKey prevents collisions with context keys from other packages.
 type authorizationContextKey struct{}

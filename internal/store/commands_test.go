@@ -8,6 +8,7 @@ package store
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -220,6 +221,23 @@ func TestCreateCommandRollsBackOnInvalidTarget(t *testing.T) {
 	}
 	if _, eventErr := store.Event(context.Background(), testTenant, "event-rollback"); !errors.Is(eventErr, ErrNotFound) {
 		t.Fatalf("rolled-back command event error = %v, want not found", eventErr)
+	}
+}
+
+func TestLegacyVolumeCannotBeQueued(t *testing.T) {
+	store := openTestStore(t)
+	putTestAgent(t, store, "display-01")
+	var command instruction.Command
+	if err := json.Unmarshal([]byte(`{"type":"display_volume","payload":{"level":42}}`), &command); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	_, err := store.CreateCommand(t.Context(), testTenant, "legacy", "test", []string{"display-01"}, command, now, now.Add(time.Minute))
+	if !errors.Is(err, ErrInvalidState) {
+		t.Fatalf("legacy volume error=%v, want invalid state", err)
+	}
+	if _, err := store.Event(t.Context(), testTenant, "legacy"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("legacy volume event error=%v, want not found", err)
 	}
 }
 

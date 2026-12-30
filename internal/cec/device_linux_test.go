@@ -239,7 +239,7 @@ func TestPowerStatusBuildsRequestAndParsesReply(t *testing.T) {
 	}
 }
 
-// TestAudioKeyAlwaysReleases verifies relative audio operations cannot leave a held key.
+// TestAudioKeyAlwaysReleases checks each audio key and its matching release.
 func TestAudioKeyAlwaysReleases(t *testing.T) {
 	var messages [][]uint8
 	device := testDevice(t, func(_ int, request uintptr, value unsafe.Pointer) error {
@@ -254,7 +254,17 @@ func TestAudioKeyAlwaysReleases(t *testing.T) {
 	if err := device.VolumeUp(LogicalAddressAudioSystem); err != nil {
 		t.Fatal(err)
 	}
-	want := [][]uint8{{0x45, opcodeUserControlPressed, uiVolumeUp}, {0x45, opcodeUserControlRelease}}
+	if err := device.VolumeDown(LogicalAddressTV); err != nil {
+		t.Fatal(err)
+	}
+	if err := device.ToggleMute(LogicalAddressAudioSystem); err != nil {
+		t.Fatal(err)
+	}
+	want := [][]uint8{
+		{0x45, 0x44, 0x41}, {0x45, 0x45},
+		{0x40, 0x44, 0x42}, {0x40, 0x45},
+		{0x45, 0x44, 0x43}, {0x45, 0x45},
+	}
 	if len(messages) != len(want) {
 		t.Fatalf("messages=%x, want %x", messages, want)
 	}
@@ -265,38 +275,54 @@ func TestAudioKeyAlwaysReleases(t *testing.T) {
 	}
 }
 
-// TestSetAudioVolumeLevel verifies the exact CEC 2.0 absolute-volume frame and bounds.
-func TestSetAudioVolumeLevel(t *testing.T) {
-	device := testDevice(t, func(_ int, request uintptr, value unsafe.Pointer) error {
-		if request != ioctlTransmit {
-			t.Fatalf("unexpected ioctl %#x", request)
-		}
-		message := (*cecMessage)(value)
-		got := append([]uint8(nil), message.Data[:message.Length]...)
-		want := []uint8{0x45, opcodeSetAudioVolume, 42}
-		if string(got) != string(want) {
-			t.Fatalf("message=%x, want %x", got, want)
-		}
-		message.TxStatus = txStatusOK
-		return nil
-	})
-	if err := device.SetAudioVolumeLevel(LogicalAddressAudioSystem, 42); err != nil {
-		t.Fatal(err)
-	}
-	if err := device.SetAudioVolumeLevel(LogicalAddressTV, 101); err == nil {
-		t.Fatal("invalid audio volume was accepted")
+// TestSystemAudioMode distinguishes a missing receiver from a receiver
+// that acknowledged the query but did not report a usable mode.
+func TestSystemAudioMode(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		tx, rx  uint8
+		reply   []byte
+		active  bool
+		wantErr error
+	}{
+		{"active", txStatusOK, rxStatusOK, []byte{0x54, 0x7e, 1}, true, nil},
+		{"inactive", txStatusOK, rxStatusOK, []byte{0x54, 0x7e, 0}, false, nil},
+		{"absent", txStatusNACK, 0, nil, false, nil},
+		{"abort", txStatusOK, rxStatusAbort, nil, false, ErrFeatureAbort},
+		{"timeout", txStatusOK, rxStatusTimeout, nil, false, ErrReplyTimeout},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			device := testDevice(t, func(_ int, request uintptr, value unsafe.Pointer) error {
+				message := (*cecMessage)(value)
+				if request != ioctlTransmit || message.Length != 2 || message.Data[0] != 0x45 ||
+					message.Data[1] != 0x7d || message.Reply != 0x7e {
+					t.Fatalf("invalid mode request: %#v", message)
+				}
+				message.TxStatus, message.RxStatus = test.tx, test.rx
+				message.Length = uint32(copy(message.Data[:], test.reply))
+				return nil
+			})
+			active, err := device.SystemAudioMode()
+			if active != test.active || !errors.Is(err, test.wantErr) {
+				t.Fatalf("SystemAudioMode()=%v, %v", active, err)
+			}
+		})
 	}
 }
 
-// TestPollTreatsNACKAsAbsent verifies an unacknowledged address is not an adapter error.
-func TestPollTreatsNACKAsAbsent(t *testing.T) {
-	device := testDevice(t, func(_ int, _ uintptr, value unsafe.Pointer) error {
-		message := (*cecMessage)(value)
-		message.TxStatus = txStatusNACK
-		return nil
-	})
-	present, err := device.Poll(LogicalAddressAudioSystem)
-	if err != nil || present {
-		t.Fatalf("Poll()=%v, %v; want absent without error", present, err)
+func TestSystemAudioModeRejectsMalformedReplies(t *testing.T) {
+	for _, reply := range [][]byte{
+		{0x54, 0x7e}, {0x54, 0x7e, 1, 0}, {0x54, 0x7e, 2},
+		{0x04, 0x7e, 1}, {0x58, 0x7e, 1}, {0x54, 0x72, 1},
+	} {
+		device := testDevice(t, func(_ int, _ uintptr, value unsafe.Pointer) error {
+			message := (*cecMessage)(value)
+			message.TxStatus, message.RxStatus = txStatusOK, rxStatusOK
+			message.Length = uint32(copy(message.Data[:], reply))
+			return nil
+		})
+		if _, err := device.SystemAudioMode(); err == nil {
+			t.Errorf("accepted invalid mode reply %x", reply)
+		}
 	}
 }

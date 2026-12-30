@@ -593,9 +593,10 @@ func TestTransientCommandRoutes(t *testing.T) {
 	post("banner", `{"message":"bad","severity":"error","duration_seconds":30}`, 400, nil)
 	post("banner", `null`, 400, nil)
 	post("display/on", "", 202, instruction.DisplayCommand{Operation: instruction.DisplayOn})
-	post("display/volume", `{"level":0}`, 202, instruction.DisplayVolumeCommand{Level: 0})
-	post("display/volume", `{"level":101}`, 400, nil)
-	post("display/volume", `{"level":"high"}`, 400, nil)
+	post("display/volume", `{"level":42}`, 400, nil)
+	post("display/volup", "", 202, instruction.DisplayCommand{Operation: instruction.DisplayVolumeUp})
+	post("display/voldown", "", 202, instruction.DisplayCommand{Operation: instruction.DisplayVolumeDown})
+	post("display/mute", "", 202, instruction.DisplayCommand{Operation: instruction.DisplayMute})
 	post("sound/info", "", 202, instruction.SoundCommand{Profile: instruction.SoundInfo})
 	post("sound/unknown", "", 400, nil)
 	post("serial", `{"command":"info"}`, 202, instruction.SerialCommand{Command: instruction.SerialInfo})
@@ -751,7 +752,7 @@ func TestAgentRoutesReportMissingAgentsAndUnavailableStorage(t *testing.T) {
 	server := testServerWithAgents(t, Config{}, "display-01")
 	handler, token := testAPI(t, server)
 	operations := []struct{ method, operation, body string }{
-		{http.MethodPost, "display/volume", `{"level":10}`},
+		{http.MethodPost, "display/volup", ""},
 		{http.MethodPost, "display/on", ""},
 		{http.MethodPost, "sound/info", ""},
 		{http.MethodPost, "serial", `{"command":"info"}`},

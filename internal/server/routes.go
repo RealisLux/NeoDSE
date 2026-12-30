@@ -112,7 +112,6 @@ func (s *Server) apiRoutes() map[string]apiMethods {
 	actions := map[string]apiMethods{
 		"/banner":              {"POST": {capAlert, s.handleBanner}},
 		"/border":              {"POST": {capAlert, s.handleBorder}},
-		"/display/volume":      {"POST": {capCEC, s.handleDisplayVolume}},
 		"/display/{operation}": {"POST": {capCEC, s.handleDisplay}},
 		"/playlist": {
 			"PUT":    {capContent, s.handlePlaylist},

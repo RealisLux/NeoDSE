@@ -329,6 +329,11 @@ credentials, pairing codes, content, commands and transient alerts.
 
 ## Protocol v2
 
+Agents still authenticate the legacy `display_volume` payload from older
+controllers and return an `unsupported` receipt without accessing hardware.
+The controller cannot queue new absolute levels. Previous receipts remain
+readable. Volume up, volume down and mute use the `display` command.
+
 | Agent route | Admission and lifetime |
 | --- | --- |
 | `/v2/enroll` | Present a client certificate and report hostname, version and optional friendly name. Receive an expiring code, a disabled response or the assigned identity. |

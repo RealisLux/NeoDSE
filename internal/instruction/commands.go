@@ -20,16 +20,16 @@ import (
 type CommandType string
 
 const (
-	CommandDisplay       CommandType = "display"
-	CommandDisplayVolume CommandType = "display_volume"
-	CommandSound         CommandType = "sound"
-	CommandSerial        CommandType = "serial"
-	CommandBanner        CommandType = "banner"
-	CommandBorder        CommandType = "border"
-	CommandReload        CommandType = "reload"
-	CommandRestart       CommandType = "restart"
-	CommandReboot        CommandType = "reboot"
-	CommandShutdown      CommandType = "shutdown"
+	CommandDisplay             CommandType = "display"
+	CommandLegacyDisplayVolume CommandType = "display_volume"
+	CommandSound               CommandType = "sound"
+	CommandSerial              CommandType = "serial"
+	CommandBanner              CommandType = "banner"
+	CommandBorder              CommandType = "border"
+	CommandReload              CommandType = "reload"
+	CommandRestart             CommandType = "restart"
+	CommandReboot              CommandType = "reboot"
+	CommandShutdown            CommandType = "shutdown"
 )
 
 // DisplayCommand selects one bounded HDMI-CEC display operation.
@@ -59,13 +59,14 @@ func (severity BannerSeverity) Valid() bool {
 	return severity == BannerInfo || severity == BannerWarning || severity == BannerCritical
 }
 
-// DisplayVolumeCommand sets an absolute HDMI-CEC audio level.
-type DisplayVolumeCommand struct {
+// legacyDisplayVolume preserves the signed v2 encoding for older controllers.
+// An agent can authenticate and decline this command without ending the session.
+type legacyDisplayVolume struct {
 	Level uint8 `json:"level"`
 }
 
 // Validate verifies the CEC percentage range.
-func (command DisplayVolumeCommand) Validate() error {
+func (command legacyDisplayVolume) Validate() error {
 	if command.Level > 100 {
 		return errors.New("audio volume must be between 0 and 100")
 	}
@@ -248,7 +249,7 @@ func (ShutdownCommand) Validate() error { return nil }
 
 // commandPayload is the closed set of payloads accepted by NewCommand.
 type commandPayload interface {
-	DisplayCommand | DisplayVolumeCommand | SoundCommand | SerialCommand | BannerCommand | BorderCommand |
+	DisplayCommand | legacyDisplayVolume | SoundCommand | SerialCommand | BannerCommand | BorderCommand |
 		ReloadCommand | RestartCommand | RebootCommand | ShutdownCommand
 	validator
 }
@@ -278,8 +279,8 @@ func (command Command) Type() CommandType {
 	switch command.payload.(type) {
 	case DisplayCommand:
 		return CommandDisplay
-	case DisplayVolumeCommand:
-		return CommandDisplayVolume
+	case legacyDisplayVolume:
+		return CommandLegacyDisplayVolume
 	case SoundCommand:
 		return CommandSound
 	case SerialCommand:
@@ -346,16 +347,16 @@ func (command *Command) UnmarshalJSON(data []byte) error {
 
 // payloadDecoders selects a validated payload by its wire discriminator.
 var payloadDecoders = map[CommandType]func([]byte) (Command, error){
-	CommandDisplay:       decodeTypedCommand[DisplayCommand],
-	CommandDisplayVolume: decodeTypedCommand[DisplayVolumeCommand],
-	CommandSound:         decodeTypedCommand[SoundCommand],
-	CommandSerial:        decodeTypedCommand[SerialCommand],
-	CommandBanner:        decodeTypedCommand[BannerCommand],
-	CommandBorder:        decodeTypedCommand[BorderCommand],
-	CommandReload:        decodeTypedCommand[ReloadCommand],
-	CommandRestart:       decodeTypedCommand[RestartCommand],
-	CommandReboot:        decodeTypedCommand[RebootCommand],
-	CommandShutdown:      decodeTypedCommand[ShutdownCommand],
+	CommandDisplay:             decodeTypedCommand[DisplayCommand],
+	CommandLegacyDisplayVolume: decodeTypedCommand[legacyDisplayVolume],
+	CommandSound:               decodeTypedCommand[SoundCommand],
+	CommandSerial:              decodeTypedCommand[SerialCommand],
+	CommandBanner:              decodeTypedCommand[BannerCommand],
+	CommandBorder:              decodeTypedCommand[BorderCommand],
+	CommandReload:              decodeTypedCommand[ReloadCommand],
+	CommandRestart:             decodeTypedCommand[RestartCommand],
+	CommandReboot:              decodeTypedCommand[RebootCommand],
+	CommandShutdown:            decodeTypedCommand[ShutdownCommand],
 }
 
 // decodeTypedCommand strictly decodes and validates one selected payload type.

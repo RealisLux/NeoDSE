@@ -973,22 +973,6 @@ paths:
         '500': { description: Could not create or flush an HTTP display stream, content: { application/json: { schema: { $ref: '#/components/schemas/APIError' } } } }
         '503': { description: Agent could not start display capture, content: { application/json: { schema: { $ref: '#/components/schemas/APIError' } } } }
         '504': { description: Display capture startup timed out, content: { application/json: { schema: { $ref: '#/components/schemas/APIError' } } } }
-  /api/v1/tenants/{tenantId}/agents/{agentId}/display/volume:
-    parameters: [ { $ref: '#/components/parameters/TenantID' } ]
-    post:
-      tags: [Agent]
-      summary: Set the absolute HDMI-CEC audio volume
-      description: >-
-        Sets the selected display's audio volume using the optional CEC 2.0 Set Audio Volume
-        Level command. Requires `cec_manager` and an online, authenticated agent within the
-        selected tenant. HDMI-CEC must be enabled and the audio target must support the command.
-      parameters: [ { $ref: '#/components/parameters/AgentID' } ]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: '#/components/schemas/DisplayVolumeRequest' }
-      responses: { '202': { $ref: '#/components/responses/QueuedEvent' }, '400': { description: Invalid volume level, content: { application/json: { schema: { $ref: '#/components/schemas/APIError' } } } }, '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '404': { $ref: '#/components/responses/NotFound' }, '409': { $ref: '#/components/responses/AgentOffline' }, '503': { $ref: '#/components/responses/ServiceUnavailable' } }
   /api/v1/tenants/{tenantId}/agents/{agentId}/display/{operation}:
     parameters: [ { $ref: '#/components/parameters/TenantID' } ]
     post:
@@ -997,7 +981,9 @@ paths:
       description: >-
         Controls screen power, active source, mute or relative volume through HDMI-CEC. Requires
         `cec_manager` and an online, authenticated agent within the selected tenant. Hardware
-        support varies; screen power operations do not boot or shut down the Linux host.
+        support varies. Screen power operations leave the Linux host running.
+        Audio commands send one key press and release to the active receiver or TV.
+        Completion confirms transmission. The resulting volume is unknown.
       parameters:
         - { $ref: '#/components/parameters/AgentID' }
         - name: operation
@@ -1138,21 +1124,6 @@ paths:
           application/json:
             schema: { $ref: '#/components/schemas/SyncRequest' }
       responses: { '204': { description: Saved for future members with no current recipients }, '409': { $ref: '#/components/responses/EditConflict' }, '202': { $ref: '#/components/responses/QueuedEvent' }, '400': { description: Invalid synchronization timestamp, content: { application/json: { schema: { $ref: '#/components/schemas/APIError' } } } }, '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '404': { $ref: '#/components/responses/NotFound' }, '503': { $ref: '#/components/responses/ServiceUnavailable' } }
-  /api/v1/tenants/{tenantId}/groups/{groupId}/display/volume:
-    parameters: [ { $ref: '#/components/parameters/TenantID' }, { $ref: '#/components/parameters/GroupID' }, { $ref: '#/components/parameters/GroupRevision' } ]
-    post:
-      tags: [Display groups]
-      summary: Set the absolute HDMI-CEC audio volume on all agents in the group
-      description: >-
-        Sets audio volume using the optional CEC 2.0 Set Audio Volume Level command across
-        agents in the selected group. Requires `cec_manager`. Device support varies. Offline
-        targets are rejected in the event outcomes.
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: '#/components/schemas/DisplayVolumeRequest' }
-      responses: { '409': { description: Stale group revision }, '202': { $ref: '#/components/responses/QueuedEvent' }, '400': { description: Invalid volume level, content: { application/json: { schema: { $ref: '#/components/schemas/APIError' } } } }, '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '404': { $ref: '#/components/responses/NotFound' }, '503': { $ref: '#/components/responses/ServiceUnavailable' } }
   /api/v1/tenants/{tenantId}/groups/{groupId}/display/{operation}:
     parameters: [ { $ref: '#/components/parameters/TenantID' }, { $ref: '#/components/parameters/GroupID' }, { $ref: '#/components/parameters/GroupRevision' } ]
     post:
@@ -1162,6 +1133,8 @@ paths:
         Controls screen power, active source, mute or relative volume through HDMI-CEC across
         agents in the selected group. Requires `cec_manager`. Hardware support varies. Offline
         targets are rejected in the event outcomes.
+        Audio commands send one key press and release to the active receiver or TV.
+        Completion confirms transmission. The resulting volume is unknown.
       parameters:
         - name: operation
           in: path
@@ -1280,21 +1253,6 @@ paths:
           application/json:
             schema: { $ref: '#/components/schemas/SyncRequest' }
       responses: { '204': { description: Saved for future members with no current recipients }, '202': { $ref: '#/components/responses/QueuedEvent' }, '400': { description: Invalid synchronization timestamp, content: { application/json: { schema: { $ref: '#/components/schemas/APIError' } } } }, '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '404': { $ref: '#/components/responses/NotFound' }, '409': { $ref: '#/components/responses/EditConflict' }, '503': { $ref: '#/components/responses/ServiceUnavailable' } }
-  /api/v1/tenants/{tenantId}/agents/broadcast/display/volume:
-    parameters: [ { $ref: '#/components/parameters/TenantID' } ]
-    post:
-      tags: [Agent broadcast]
-      summary: Set the absolute HDMI-CEC audio volume on all agents in the tenant
-      description: >-
-        Sets audio volume using the optional CEC 2.0 Set Audio Volume Level command across
-        agents in the selected tenant. Requires `cec_manager`. Device support varies. Offline
-        targets are rejected in the event outcomes.
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: '#/components/schemas/DisplayVolumeRequest' }
-      responses: { '202': { $ref: '#/components/responses/QueuedEvent' }, '400': { description: Invalid volume level, content: { application/json: { schema: { $ref: '#/components/schemas/APIError' } } } }, '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '404': { $ref: '#/components/responses/NotFound' }, '503': { $ref: '#/components/responses/ServiceUnavailable' } }
   /api/v1/tenants/{tenantId}/agents/broadcast/display/{operation}:
     parameters: [ { $ref: '#/components/parameters/TenantID' } ]
     post:
@@ -1304,6 +1262,8 @@ paths:
         Controls screen power, active source, mute or relative volume through HDMI-CEC across
         agents in the selected tenant. Requires `cec_manager`. Hardware support varies. Offline
         targets are rejected in the event outcomes.
+        Audio commands send one key press and release to the active receiver or TV.
+        Completion confirms transmission. The resulting volume is unknown.
       parameters:
         - name: operation
           in: path
@@ -2049,12 +2009,6 @@ components:
       required: [start_at]
       properties:
         start_at: { type: string, pattern: '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$', example: '2026-09-21T15:00', description: 'Controller-local date and time in YYYY-MM-DDTHH:mm form, without a timezone offset; interpreted using the controller timezone. Nonexistent daylight-saving minutes are rejected; repeated minutes use the timezone library selection.' }
-    DisplayVolumeRequest:
-      type: object
-      additionalProperties: false
-      required: [level]
-      properties:
-        level: { type: integer, minimum: 0, maximum: 100, example: 50 }
     SerialRequest:
       description: Structured action for a peripheral implementing the NeoDSE AT command protocol; arbitrary serial bytes are unsupported
       type: object
@@ -2111,10 +2065,10 @@ components:
       properties:
         agent_id: { type: string }
         status: { type: string, enum: [received, accepted, completed, failed, expired, unsupported] }
-        operation: { type: string, enum: [desired_state, display, display_volume, sound, serial, banner, border, reload, restart, reboot, shutdown] }
+        operation: { type: string, description: "The display_volume operation appears only in historical receipts.", enum: [desired_state, display, display_volume, sound, serial, banner, border, reload, restart, reboot, shutdown] }
         error: { type: string, maxLength: 1024 }
         details: { type: string, maxLength: 768, description: 'Bounded command diagnostics, including Linux CEC adapter details for CEC commands' }
-        value: { type: string, maxLength: 32, description: 'Normalized command result. Display power commands return the resulting power state. Accepted banners and borders return hidden.' }
+        value: { type: string, maxLength: 32, description: 'Normalized command result. Display commands omit this field. Accepted banners and borders return hidden.' }
         timestamp: { $ref: '#/components/schemas/CanonicalTimestamp' }
     CECStatus:
       type: object

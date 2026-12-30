@@ -21,7 +21,7 @@ func TestOrderedTimestampConstraints(t *testing.T) {
 	if _, _, err := s.CreateAccount(t.Context(), AccountInput{Name: "user"}, false, now); err != nil {
 		t.Fatal(err)
 	}
-	cmd := instruction.NewCommand(instruction.DisplayVolumeCommand{Level: 42})
+	cmd := instruction.NewCommand(instruction.DisplayCommand{Operation: instruction.DisplayVolumeUp})
 	if _, err := s.CreateCommand(t.Context(), testTenant, "event", "test", []string{"tv"}, cmd, now, now.Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}

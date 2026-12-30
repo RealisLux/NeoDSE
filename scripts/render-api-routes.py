@@ -179,7 +179,6 @@ def render():
         ("GET", agent + "/diagnostics", "Read recent and live service logs"),
         ("POST", agent + "/{operation}", "restart (renderer), reboot or shutdown (Linux host)"),
         ("POST", agent + "/display/{operation}", "on / off / active / mute / volup / voldown via HDMI-CEC"),
-        ("POST", agent + "/display/volume", "Set the absolute HDMI-CEC audio volume"),
     ])
     y = card(1496, y, "ALERTS AND PERIPHERALS", "Send each command separately to an online, authenticated display", "Alert", [
         ("POST", agent + "/banner", "Show a message with a severity and duration"),
@@ -199,7 +198,6 @@ def render():
             ("POST", scope + "/playlist/sync", "Synchronize saved playlist timing"),
             ("POST", scope + "/playlist/reload", "Reload active playlist pages"),
             ("POST", scope + "/display/{operation}", "on / off / active / mute / volup / voldown via HDMI-CEC"),
-            ("POST", scope + "/display/volume", "Set the absolute HDMI-CEC audio volume"),
             ("POST", scope + "/banner", "Send a message banner"),
             ("POST", scope + "/border", "Show a timed border and optional center symbol"),
             ("POST", scope + "/sound/{profile}", "Play info / warning / critical notification audio"),

@@ -207,10 +207,15 @@ fixed `/usr/bin/aplay` player and ALSA's default output. Configure speakers,
 device access and mixer levels on the host.
 
 Enable HDMI-CEC on the physical display before enabling the adapter under
-**Display settings → Hardware**. Power
-commands target TV address `0`; audio commands prefer an Audio System at address
-`5`, falling back to the TV. Screen power commands do not boot or shut down the
-Linux host.
+**Display settings → Hardware**. Power commands target TV address `0` and
+leave the Linux host running.
+
+Before each volume or mute key press, the agent asks the receiver at address
+`5` for its System Audio Mode. When the mode is on, the receiver gets the key.
+When the mode is off or no receiver acknowledges the query, the TV gets the
+key. If a receiver acknowledges the query but rejects it, times out or sends
+an invalid reply, the command fails without sending a key. Check the receiver's
+HDMI-CEC settings and the selected speaker output.
 
 Serial peripherals must implement the [NeoDSE AT
 protocol](ARCHITECTURE.md#serial-peripheral-protocol). Match the port and baud

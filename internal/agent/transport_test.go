@@ -237,12 +237,9 @@ func serveHardwareKeepaliveFixture(ws *websocket.Conn, agent *Agent, pong chan<-
 	return nil
 }
 
-// TestExpiredCommandIsReportedWithoutResettingSession reports an authentic
-// command that arrived too late instead of dropping the control session.
-func TestExpiredCommandIsReportedWithoutResettingSession(t *testing.T) {
-	agent, key := newSessionAgent(t)
-	executed := false
-	agent.displayController = func(instruction.DisplayOperation) error { executed = true; return nil }
+// commandReceipts captures signed receipts on a live control session.
+func commandReceipts(t *testing.T, agent *Agent) <-chan protocol.Frame {
+	t.Helper()
 	frames := make(chan protocol.Frame, 4)
 	fixture := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ws, err := websocket.Accept(w, r, nil)
@@ -259,13 +256,58 @@ func TestExpiredCommandIsReportedWithoutResettingSession(t *testing.T) {
 			frames <- frame
 		}
 	}))
-	defer fixture.Close()
+	t.Cleanup(fixture.Close)
 	ws, _, err := websocket.Dial(context.Background(), "ws"+strings.TrimPrefix(fixture.URL, "http"), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer ws.CloseNow()
+	t.Cleanup(func() { _ = ws.CloseNow() })
 	agent.connection.Store(newAgentConnection(t.Context(), ws))
+	return frames
+}
+
+func TestLegacyVolumeCommandReportsUnsupported(t *testing.T) {
+	agent, key := newSessionAgent(t)
+	frames := commandReceipts(t, agent)
+	now := time.Now().UTC()
+	message := protocol.Command{
+		Protocol: protocol.Version, SessionID: "session-1", Sequence: 1, EventID: "legacy",
+		AgentID: agent.config.Agent.ID, Timestamp: now.Format(time.RFC3339Nano),
+		ExpiresAt: now.Add(time.Minute).Format(time.RFC3339Nano),
+	}
+	const legacy = `{"type":"display_volume","payload":{"level":42}}`
+	if err := json.Unmarshal([]byte(legacy), &message.Command); err != nil {
+		t.Fatal(err)
+	}
+	if encoded, err := json.Marshal(message.Command); err != nil || string(encoded) != legacy {
+		t.Fatalf("legacy wire encoding=%s error=%v", encoded, err)
+	}
+	message.Signature, _ = protocol.SignCommand(message, key)
+	if err := agent.handleCommand(message); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case frame := <-frames:
+		var receipt protocol.Receipt
+		if frame.Type != "receipt" || json.Unmarshal(frame.Payload, &receipt) != nil ||
+			receipt.EventID != "legacy" || receipt.Status != "unsupported" || receipt.Operation != "display_volume" || receipt.Value != "" {
+			t.Fatalf("legacy command frame=%s %s", frame.Type, frame.Payload)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("legacy command was not reported")
+	}
+	if agent.verifyCommand(message) != commandRejected {
+		t.Fatal("replayed legacy command was accepted")
+	}
+}
+
+// TestExpiredCommandIsReportedWithoutResettingSession reports an authentic
+// command that arrived too late instead of dropping the control session.
+func TestExpiredCommandIsReportedWithoutResettingSession(t *testing.T) {
+	agent, key := newSessionAgent(t)
+	executed := false
+	agent.displayController = func(instruction.DisplayOperation) error { executed = true; return nil }
+	frames := commandReceipts(t, agent)
 
 	now := time.Now().UTC()
 	message := protocol.Command{

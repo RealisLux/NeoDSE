@@ -33,22 +33,23 @@ const (
 	cecCapLogAddresses uint32 = 1 << 1
 	cecCapTransmit     uint32 = 1 << 2
 
-	cecVersion14             uint8  = 0x05
-	primaryDevicePlayback    uint8  = 4
-	logicalAddressPlayback   uint8  = 3
-	logAddressAllowRC        uint32 = 1 << 1
-	vendorIDNone             uint32 = 0xffffffff
-	opcodeImageViewOn        uint8  = 0x04
-	opcodeStandby            uint8  = 0x36
-	opcodeUserControlPressed uint8  = 0x44
-	opcodeUserControlRelease uint8  = 0x45
-	opcodeSetAudioVolume     uint8  = 0x73
-	opcodeActiveSource       uint8  = 0x82
-	opcodeGivePowerStatus    uint8  = 0x8f
-	opcodeReportPowerStatus  uint8  = 0x90
-	uiVolumeUp               uint8  = 0x41
-	uiVolumeDown             uint8  = 0x42
-	uiMute                   uint8  = 0x43
+	cecVersion14                uint8  = 0x05
+	primaryDevicePlayback       uint8  = 4
+	logicalAddressPlayback      uint8  = 3
+	logAddressAllowRC           uint32 = 1 << 1
+	vendorIDNone                uint32 = 0xffffffff
+	opcodeImageViewOn           uint8  = 0x04
+	opcodeStandby               uint8  = 0x36
+	opcodeUserControlPressed    uint8  = 0x44
+	opcodeUserControlRelease    uint8  = 0x45
+	opcodeGiveSystemAudioMode   uint8  = 0x7d
+	opcodeSystemAudioModeStatus uint8  = 0x7e
+	opcodeActiveSource          uint8  = 0x82
+	opcodeGivePowerStatus       uint8  = 0x8f
+	opcodeReportPowerStatus     uint8  = 0x90
+	uiVolumeUp                  uint8  = 0x41
+	uiVolumeDown                uint8  = 0x42
+	uiMute                      uint8  = 0x43
 
 	txStatusOK       uint8 = 1 << 0
 	txStatusArbLost  uint8 = 1 << 1
@@ -313,15 +314,24 @@ func (device *Device) Description() string {
 	return fmt.Sprintf("device=%s driver=%s adapter=%s initiator=%s", device.path, cString(device.caps.Driver[:]), cString(device.caps.Name[:]), logicalAddressString(device.initiator))
 }
 
-// Poll reports whether a logical address acknowledged a header-only message.
-func (device *Device) Poll(target uint8) (bool, error) {
+// SystemAudioMode queries the receiver before each key press. An absent
+// receiver leaves the TV in control of volume. An acknowledged query with
+// no valid answer leaves the target unknown.
+func (device *Device) SystemAudioMode() (bool, error) {
 	device.mu.Lock()
 	defer device.mu.Unlock()
-	message, err := device.transmit([]uint8{}, target, 0)
+	message, err := device.transmit([]uint8{opcodeGiveSystemAudioMode}, LogicalAddressAudioSystem, opcodeSystemAudioModeStatus)
 	if errors.Is(err, ErrNotAcknowledged) {
 		return false, nil
 	}
-	return message != nil && err == nil, err
+	if err != nil {
+		return false, err
+	}
+	if message.Length != 3 || message.Data[0] != LogicalAddressAudioSystem<<4|device.initiator ||
+		message.Data[1] != opcodeSystemAudioModeStatus || message.Data[2] > 1 {
+		return false, errors.New("CEC receiver returned an invalid system audio mode status")
+	}
+	return message.Data[2] == 1, nil
 }
 
 // ImageViewOn asks a display to wake. An unregistered initiator is permitted
@@ -384,17 +394,6 @@ func (device *Device) VolumeDown(target uint8) error { return device.userControl
 
 // ToggleMute sends one complete mute-toggle key press.
 func (device *Device) ToggleMute(target uint8) error { return device.userControl(target, uiMute) }
-
-// SetAudioVolumeLevel sets the absolute CEC audio level from 0 through 100.
-func (device *Device) SetAudioVolumeLevel(target, level uint8) error {
-	if level > 100 {
-		return errors.New("CEC audio volume must be between 0 and 100")
-	}
-	device.mu.Lock()
-	defer device.mu.Unlock()
-	_, err := device.transmit([]uint8{opcodeSetAudioVolume, level}, target, 0)
-	return err
-}
 
 // userControl sends one complete remote-control press and release sequence.
 func (device *Device) userControl(target, command uint8) error {

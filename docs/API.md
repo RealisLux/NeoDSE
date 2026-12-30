@@ -295,6 +295,17 @@ neodse_api --request POST \
   "https://127.0.0.1:9000/api/v1/tenants/${TENANT_ID}/agents/${AGENT_ID}/display/on"
 ```
 
+For audio, replace `on` with `volup`, `voldown` or `mute` and send no body.
+Each request sends one remote key press and release. The device determines the
+step size. Mute toggles the current state. The former `POST …/display/volume`
+route for numeric levels has been removed for individual displays, groups and
+broadcasts.
+
+A completed audio receipt confirms transmission. Its `details` field identifies
+the target as `audio_target=0` (TV) or `audio_target=5` (receiver). The agent
+does not measure the resulting volume. Check the device before retrying an
+uncertain command, especially a mute toggle.
+
 Serial actions require `alert_operator`, enabled serial configuration and a
 device implementing NeoDSE's [AT command protocol](ARCHITECTURE.md#serial-peripheral-protocol).
 The configured `response_timeout_ms` bounds the command write and response

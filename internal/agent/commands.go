@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"math/big"
 	"os"
-	"strconv"
 	"time"
 
 	"github.com/RealisLux/NeoDSE/internal/instruction"
@@ -207,6 +206,10 @@ func (a *Agent) handleCommand(message protocol.Command) error {
 		return nil
 	}
 	a.rememberEvent(message.EventID)
+	if message.Command.Type() == instruction.CommandLegacyDisplayVolume {
+		a.publishCommandReceipt(message.EventID, "unsupported", operation, "absolute volume control was removed")
+		return nil
+	}
 	a.publishCommandReceipt(message.EventID, "received", operation, "")
 	if systemActionDisabled("/etc/neodse", message.Command.Type()) {
 		a.publishCommandReceipt(message.EventID, "failed", operation, "action disabled by local policy")
@@ -295,7 +298,7 @@ func (a *Agent) executeCommand(command instruction.Command) (commandResult, erro
 	switch payload := command.Payload().(type) {
 	case instruction.DisplayCommand:
 		if payload.Operation == instruction.DisplayMute || payload.Operation == instruction.DisplayVolumeUp || payload.Operation == instruction.DisplayVolumeDown {
-			details, err := a.controlAudio(string(payload.Operation))
+			details, err := a.controlAudio(payload.Operation)
 			return commandResult{details: details}, err
 		}
 		if a.displayController != nil {
@@ -307,9 +310,6 @@ func (a *Agent) executeCommand(command instruction.Command) (commandResult, erro
 			a.cecProbeDue.Store(true)
 		}
 		return commandResult{details: details}, err
-	case instruction.DisplayVolumeCommand:
-		details, err := a.controlAudioVolume(payload.Level)
-		return commandResult{details: details, value: strconv.Itoa(int(payload.Level))}, err
 	case instruction.SoundCommand:
 		return commandResult{}, a.playSound(string(payload.Profile))
 	case instruction.SerialCommand:

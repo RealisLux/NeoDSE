@@ -72,6 +72,9 @@ func (store *Store) CreateCommand(ctx context.Context, tenant, eventID, source s
 
 // queueCommands records only metadata. A broadcast rejects offline targets at admission.
 func queueCommands(ctx context.Context, tx *sql.Tx, tenant, eventID, source string, targets []string, command instruction.Command, now, expiresAt time.Time, online func(string) bool) ([]PendingCommand, error) {
+	if command.Type() == instruction.CommandLegacyDisplayVolume {
+		return nil, errorsInvalid("absolute volume control was removed")
+	}
 	if len(targets) == 0 || eventID == "" || !expiresAt.After(now) {
 		return nil, errorsInvalid("command metadata is incomplete")
 	}
@@ -208,7 +211,7 @@ func validateReceipt(eventID string, receipt Receipt) error {
 		return errorsInvalid("receipt status is invalid")
 	}
 	switch instruction.CommandType(receipt.Operation) {
-	case "desired_state", instruction.CommandDisplay, instruction.CommandDisplayVolume, instruction.CommandSound, instruction.CommandSerial, instruction.CommandBanner, instruction.CommandBorder,
+	case "desired_state", instruction.CommandDisplay, instruction.CommandSound, instruction.CommandSerial, instruction.CommandBanner, instruction.CommandBorder,
 		instruction.CommandReload, instruction.CommandRestart, instruction.CommandReboot, instruction.CommandShutdown:
 		return nil
 	default:
