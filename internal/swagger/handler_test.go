@@ -1,4 +1,4 @@
-// File purpose: Verifies security headers, and OpenAPI references.
+// File purpose: Verifies the embedded OpenAPI contract and its HTTP response headers.
 // Copyright (c) 2026 RealisLux
 // SPDX-License-Identifier: MIT
 // Project: https://github.com/RealisLux/NeoDSE
@@ -15,7 +15,6 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
-// TestOpenAPISpecificationParses verifies open api specification parses.
 func TestOpenAPISpecificationParses(t *testing.T) {
 	var document struct {
 		OpenAPI string `yaml:"openapi"`
@@ -44,37 +43,22 @@ func TestOpenAPISpecificationParses(t *testing.T) {
 		}
 	}
 
-	for _, response := range []struct {
-		path   string
-		method string
-		status string
-	}{
-		{path: "/api/v1/tenants/{tenantId}/agents/{agentId}/proxy/revoke", method: "post", status: "202"},
-		{path: "/api/v1/tenants/{tenantId}/agents/{agentId}/proxy/revoke", method: "post", status: "204"},
-		{path: "/api/v1/tenants/{tenantId}/agents/{agentId}/proxy/revoke", method: "post", status: "404"},
-		{path: "/api/v1/tenants/{tenantId}/agents/{agentId}/proxy/revoke", method: "post", status: "500"},
-		{path: "/api/v1/tenants/{tenantId}/agents/broadcast/playlist", method: "put", status: "400"},
-		{path: "/api/v1/tenants/{tenantId}/agents/{agentId}/display/stream", method: "get", status: "200"},
-		{path: "/api/v1/tenants/{tenantId}/agents/{agentId}/display/stream", method: "get", status: "503"},
-		{path: "/api/v1/tenants/{tenantId}/agents/{agentId}/display/stream", method: "get", status: "504"},
-	} {
-		operation, ok := document.Paths[response.path][response.method].(map[string]any)
-		if !ok {
-			t.Errorf("OpenAPI specification does not document %s %s", response.method, response.path)
-			continue
-		}
-		responses, ok := operation["responses"].(map[string]any)
-		if !ok {
-			t.Errorf("OpenAPI specification does not document responses for %s %s", response.method, response.path)
-			continue
-		}
-		if _, ok := responses[response.status]; !ok {
-			t.Errorf("OpenAPI specification does not document %s for %s %s", response.status, response.method, response.path)
+	const base = "/api/v1/tenants/{tenantId}/agents/"
+	check := func(method, path string, statuses ...string) {
+		t.Helper()
+		operation, _ := document.Paths[base+path][method].(map[string]any)
+		responses, _ := operation["responses"].(map[string]any)
+		for _, status := range statuses {
+			if responses[status] == nil {
+				t.Errorf("missing %s response for %s %s", status, method, base+path)
+			}
 		}
 	}
+	check("post", "{agentId}/proxy/revoke", "202", "204", "404", "500")
+	check("put", "broadcast/playlist", "400")
+	check("get", "{agentId}/display/stream", "200", "503", "504")
 }
 
-// TestPlaylistStartExamplesDoNotScheduleFuturePlayback verifies playlist start examples do not schedule future playback.
 func TestPlaylistStartExamplesDoNotScheduleFuturePlayback(t *testing.T) {
 	var document struct {
 		Components struct {
@@ -86,16 +70,8 @@ func TestPlaylistStartExamplesDoNotScheduleFuturePlayback(t *testing.T) {
 	if err := yaml.Unmarshal(openAPISpec, &document); err != nil {
 		t.Fatalf("parse embedded OpenAPI specification: %v", err)
 	}
-	for _, schema := range []string{"PlaylistRequest"} {
-		startAt, ok := document.Components.Schemas[schema].Properties["start_at"]
-		if !ok {
-			t.Fatalf("%s has no start_at property", schema)
-		}
-		example, exists := startAt["example"]
-		value, numeric := example.(int)
-		if !exists || !numeric || value != 0 {
-			t.Errorf("%s start_at example must be the immediate value 0", schema)
-		}
+	if startAt := document.Components.Schemas["PlaylistRequest"].Properties["start_at"]; startAt["example"] != 0 {
+		t.Error("PlaylistRequest start_at example must be the immediate value 0")
 	}
 	syncStartAt := document.Components.Schemas["SyncRequest"].Properties["start_at"]
 	if syncStartAt["example"] != "2026-09-21T15:00" {
@@ -164,42 +140,65 @@ func TestAgentStateSchemaDocumentsReportedFields(t *testing.T) {
 	}
 }
 
-// TestOpenAPIReferencesAndAuthenticatedOperations verifies open api references and authenticated operations.
-func TestOpenAPIReferencesAndAuthenticatedOperations(t *testing.T) {
-	var document map[string]any
-	if err := yaml.Unmarshal(openAPISpec, &document); err != nil {
-		t.Fatal(err)
+// Unquoted commas in flow mappings can silently create extra YAML fields.
+func checkResponses(t *testing.T, where string, responses map[string]any) {
+	t.Helper()
+	if len(responses) == 0 {
+		t.Errorf("%s has no responses", where)
 	}
-
-	var walk func(any)
-	walk = func(value any) {
-		switch typed := value.(type) {
-		case map[string]any:
-			for key, child := range typed {
-				if key == "$ref" {
-					ref, ok := child.(string)
-					if !ok || !openAPIReferenceExists(document, ref) {
-						t.Errorf("unresolved OpenAPI reference %v", child)
-					}
+	for status, raw := range responses {
+		response, _ := raw.(map[string]any)
+		description, _ := response["description"].(string)
+		if description == "" && response["$ref"] == nil {
+			t.Errorf("%s %s needs a description or reference", where, status)
+		}
+		for key := range response {
+			switch key {
+			case "$ref", "description", "content", "headers", "links":
+			default:
+				if !strings.HasPrefix(key, "x-") {
+					t.Errorf("%s %s has an unexpected response field %q", where, status, key)
 				}
-				walk(child)
-			}
-		case []any:
-			for _, child := range typed {
-				walk(child)
 			}
 		}
 	}
-	walk(document)
+}
 
+func TestOpenAPIReferencesAndAuthenticatedOperations(t *testing.T) {
+	var root yaml.Node
+	if err := yaml.Unmarshal(openAPISpec, &root); err != nil {
+		t.Fatal(err)
+	}
+	var document map[string]any
+	if err := root.Decode(&document); err != nil {
+		t.Fatal(err)
+	}
+
+	// Inspect scalar spelling before decoding loses YAML quoting.
+	var walk func(*yaml.Node)
+	walk = func(node *yaml.Node) {
+		if node.Kind == yaml.ScalarNode && node.Style == 0 && (node.Value == "on" || node.Value == "off") {
+			t.Errorf("line %d: quote %q to avoid a YAML 1.1 boolean", node.Line, node.Value)
+		}
+		for i, child := range node.Content {
+			if node.Kind == yaml.MappingNode && i%2 == 0 && child.Value == "$ref" {
+				if ref := node.Content[i+1].Value; !openAPIReferenceExists(document, ref) {
+					t.Errorf("line %d: unresolved OpenAPI reference %q", child.Line, ref)
+				}
+			}
+			walk(child)
+		}
+	}
+	walk(&root)
+
+	components, _ := document["components"].(map[string]any)
+	shared, _ := components["responses"].(map[string]any)
+	checkResponses(t, "components", shared)
 	paths, ok := document["paths"].(map[string]any)
 	if !ok {
 		t.Fatal("OpenAPI paths are unavailable")
 	}
 	for path, rawPath := range paths {
-		if !strings.HasPrefix(path, "/api/") {
-			continue
-		}
 		pathItem, ok := rawPath.(map[string]any)
 		if !ok {
 			t.Errorf("invalid path item %s", path)
@@ -210,14 +209,10 @@ func TestOpenAPIReferencesAndAuthenticatedOperations(t *testing.T) {
 			if !exists {
 				continue
 			}
-			operation, ok := rawOperation.(map[string]any)
-			if !ok {
-				t.Errorf("invalid operation %s %s", method, path)
-				continue
-			}
-			responses, ok := operation["responses"].(map[string]any)
-			if !ok {
-				t.Errorf("operation %s %s has no responses", method, path)
+			operation, _ := rawOperation.(map[string]any)
+			responses, _ := operation["responses"].(map[string]any)
+			checkResponses(t, method+" "+path, responses)
+			if !strings.HasPrefix(path, "/api/") {
 				continue
 			}
 			if _, ok := responses["401"]; !ok && !(path == "/api/v1/auth/session" && method == "get") {
@@ -225,14 +220,11 @@ func TestOpenAPIReferencesAndAuthenticatedOperations(t *testing.T) {
 			}
 			// Tenant discovery and storage checks precede every scoped route.
 			if strings.Contains(path, "{tenantId}") {
-				for _, status := range []string{"404", "503"} {
+				for _, status := range []string{"403", "404", "503"} {
 					if _, ok := responses[status]; !ok {
 						t.Errorf("tenant operation %s %s does not document %s", method, path, status)
 					}
 				}
-			}
-			if _, ok := responses["403"]; !ok && strings.Contains(path, "{agentId}") {
-				t.Errorf("agent operation %s %s does not document 403", method, path)
 			}
 		}
 	}

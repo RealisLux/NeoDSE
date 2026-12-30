@@ -572,57 +572,81 @@ func hasCanonicalCHeader(source []byte) bool {
 		lines[copyrightIndex+4] == ""
 }
 
-// TestClientPreinstallOptionalGroups verifies missing hardware groups are optional
-// while failures to add an existing group still abort installation.
-func TestClientPreinstallOptionalGroups(t *testing.T) {
+// TestPreinstallServiceGroups checks reuse and rejection before account or PAM changes.
+func TestPreinstallServiceGroups(t *testing.T) {
 	if _, err := exec.LookPath("bash"); err != nil {
 		t.Skip("bash is required for package script checks")
 	}
-	for _, scenario := range []string{"missing-render", "missing-all", "usermod-fails", "id-fails"} {
-		t.Run(scenario, func(t *testing.T) {
+	const groups = `neodse-ipc:x:901:neodse-agent
+neodse-agent:x:902:neodse-agent
+neodse-server:x:903:
+neodse-proxy:x:904:neodse-proxy`
+	const users = `neodse-ui:x:901:901::/nonexistent:/usr/sbin/nologin
+neodse-agent:x:902:902::/nonexistent:/usr/sbin/nologin
+neodse-server:x:903:903::/var/lib/neodse:/usr/sbin/nologin
+neodse-proxy:x:904:904::/nonexistent:/usr/sbin/nologin`
+	check := func(pkg, scenario, groupRecords, userRecords string, reject bool) {
+		t.Run(pkg+"/"+scenario, func(t *testing.T) {
 			cmd := exec.Command("bash", "-c", `
 getent() {
-    case "$1:$2" in
-        group:neodse-ipc) printf 'neodse-ipc:x:901:\n' ;;
-        group:neodse-agent) printf 'neodse-agent:x:902:\n' ;;
-        passwd:neodse-agent) printf 'neodse-agent:x:902:902::/nonexistent:/usr/sbin/nologin\n' ;;
-        passwd:neodse-ui) printf 'neodse-ui:x:901:901::/nonexistent:/usr/sbin/nologin\n' ;;
-        group:render) return 2 ;;
-        group:video|group:audio|group:dialout)
-            [[ "$SCENARIO" != missing-all ]] || return 2
-            printf '%s:x:44:\n' "$2" ;;
-        *) return 2 ;;
-    esac
+    local records=$GROUP_RECORDS
+    [[ $1 != passwd ]] || records=$USER_RECORDS
+    if [[ $# == 1 ]]; then
+        printf '%s\n' "$records"
+        [[ $SCENARIO != "$1-enumeration-fails" ]]
+        return
+    fi
+    [[ $SCENARIO != "$1-lookup-fails" ]] || return 1
+    grep "^$2:" <<< "$records" || return 2
 }
 id() {
-    [[ "$SCENARIO" != id-fails ]] || return 1
+    [[ $SCENARIO != id-fails ]] || return 1
     case "$2" in
-        neodse-agent) printf 'neodse-agent\n' ;;
-        neodse-ui) printf 'neodse-ipc\n' ;;
-        *) return 1 ;;
+        neodse-agent) echo "neodse-agent neodse-ipc video audio dialout" ;;
+        neodse-ui) echo "neodse-ipc video" ;;
+        *) echo "$2" ;;
     esac
 }
-# Account creation must never reach the host during this fixture.
-dpkg-divert() { return 0; }
-groupadd() { return 99; }
-useradd() { return 99; }
+# No mutating command may reach the host.
+dpkg-divert() { echo "change PAM"; }
+groupadd() { echo "change group"; return 99; }
+useradd() { echo "change account"; return 99; }
 usermod() {
-    [[ "$3" != neodse-agent || "$2" == neodse-ipc ]] || return 99
-    [[ "$SCENARIO" != usermod-fails || "$2" != video ]]
+    echo "change membership $*"
+    [[ $3 != neodse-agent || $2 == neodse-ipc ]] || return 99
+    [[ $SCENARIO != usermod-fails || $2 != video ]]
 }
 source "$1"
-`, "preinstall-test", filepath.Join(repositoryRoot(t), "scripts", "preinstall-agent.sh"))
-			cmd.Env = append(os.Environ(), "SCENARIO="+scenario)
+`, "preinstall-test", filepath.Join(repositoryRoot(t), "scripts", "preinstall-"+pkg+".sh"))
+			cmd.Env = append(os.Environ(), "SCENARIO="+scenario, "GROUP_RECORDS="+groupRecords, "USER_RECORDS="+userRecords)
 			output, err := cmd.CombinedOutput()
-			if scenario == "usermod-fails" || scenario == "id-fails" {
-				if err == nil {
-					t.Fatal("installation ignored group membership failure")
+			if (err != nil) != reject {
+				t.Fatalf("preinstall: %v\n%s", err, output)
+			}
+			if reject && scenario != "usermod-fails" {
+				if strings.Contains(string(output), "change ") || !strings.Contains(string(output), "before retrying") {
+					t.Fatalf("want an actionable rejection before host changes:\n%s", output)
 				}
-			} else if err != nil {
-				t.Fatalf("optional groups prevented installation: %v\n%s", err, output)
 			}
 		})
 	}
+	for _, pkg := range []string{"agent", "server"} {
+		check(pkg, "reinstall", groups, users, false)
+		for _, scenario := range []string{"group-lookup-fails", "passwd-lookup-fails", "group-enumeration-fails", "passwd-enumeration-fails", "id-fails"} {
+			check(pkg, scenario, groups, users, true)
+		}
+	}
+	for gid, pkg := range map[string]string{"901": "agent", "902": "agent", "903": "server", "904": "server"} {
+		check(pkg, "member-"+gid, strings.Replace(groups, ":"+gid+":", ":"+gid+":other,", 1), users, true)
+		check(pkg, "primary-"+gid, groups, users+"\nother:x:1000:"+gid+"::/home/other:/bin/bash", true)
+		check(pkg, "duplicate-"+gid, groups+"\nother:x:"+gid+":", users, true)
+	}
+	check("agent", "missing-ipc", "neodse-agent:x:902:other", users, true)
+	check("server", "missing-server", "neodse-proxy:x:904:other", users, true)
+	// Shared hardware groups may be missing, but joining an existing one must succeed.
+	const video = groups + "\nvideo:x:44:other,neodse-ui"
+	check("agent", "missing-render", video, users, false)
+	check("agent", "usermod-fails", video, users, true)
 }
 
 // TestPackageActivation leaves enrollment and administrator disablement intact on reinstall.

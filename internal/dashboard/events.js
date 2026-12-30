@@ -20,7 +20,7 @@ export const terminalOutcome = (outcome) =>
     "rejected",
   ].includes(outcome.status);
 
-const durableContent = (path) => path === "playlist" || path === "playlist/sync";
+export const durableContent = (path) => path === "playlist" || path === "playlist/sync";
 
 function outcomeLabel(status, path) {
   if (status === "accepted") {
@@ -109,7 +109,7 @@ export function canOperate(capabilities, path) {
     return capabilities.has("system");
   if (/^display\//.test(path)) return capabilities.has("cec");
   if (/^(sound\/|serial$|banner$|border$)/.test(path)) return capabilities.has("alert");
-  return /^(playlist|playlist\/reload|playlist\/sync)$/.test(path) && capabilities.has("content");
+  return (durableContent(path) || path === "playlist/reload") && capabilities.has("content");
 }
 
 // Keep activity scoped to one tenant session. Targets can change while deliveries settle.

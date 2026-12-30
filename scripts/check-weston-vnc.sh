@@ -83,12 +83,21 @@ expect_setup_failure() {
 }
 chmod 0644 "${identity}/server.key"
 expect_setup_failure
+chmod 0400 "${identity}/server.key"
+chmod 0444 "${identity}/server.crt"
+chmod 0711 "${identity}"
+bash "${tls_setup}"
+[[ ${key_hash} == "$(sha256sum "${identity}/server.key")" ]]
 chmod 0600 "${identity}/server.key"
-chmod 0666 "${identity}/server.crt"
-expect_setup_failure
+for mode in 0666 0600 0640 0604; do
+    chmod "$mode" "${identity}/server.crt"
+    expect_setup_failure
+done
 chmod 0644 "${identity}/server.crt"
-chmod 0777 "${identity}"
-expect_setup_failure
+for mode in 0777 0700 0750 0701; do
+    chmod "$mode" "${identity}"
+    expect_setup_failure
+done
 chmod 0755 "${identity}"
 mv "${identity}/server.crt" "${fixture}/saved.crt"
 ln -s "${fixture}/saved.crt" "${identity}/server.crt"

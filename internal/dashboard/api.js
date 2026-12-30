@@ -101,7 +101,7 @@ export function createAPI(fetcher = fetch, onUnauthorized = () => {}) {
 
   async function browserSession(method, data) {
     // Logout must finish even as the local session is discarded.
-    const signal = method === "POST" ? session.signal : undefined;
+    const signal = method === "DELETE" ? undefined : session.signal;
     const response = await fetcher("/api/v1/auth/session", {
       signal,
       method, mode: "same-origin",

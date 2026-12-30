@@ -25,12 +25,15 @@ jobs:
   release-policy:
     runs-on: ubuntu-26.04
     timeout-minutes: 10
+    outputs:
+      tag-object: ${{ steps.policy.outputs.tag-object }}
     permissions:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: { fetch-depth: 0 }
+        with: { fetch-depth: 0, persist-credentials: false }
       - name: Verify release tag identity and signature
+        id: policy
         if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -50,25 +53,28 @@ jobs:
             release_kind=production
           fi
 
-          git fetch --no-tags origin "+refs/heads/${release_branch}:refs/remotes/origin/${release_branch}"
+          # The full checkout includes both branch tips and the annotated tag.
           release_commit=$(git rev-parse --verify "${GITHUB_REF}^{commit}")
           branch_commit=$(git rev-parse --verify "refs/remotes/origin/${release_branch}^{commit}")
-          if [[ "${release_commit}" != "${branch_commit}" ]]; then
+          if [[ "${branch_commit}" != "${release_commit}" || "${release_commit}" != "$(git rev-parse --verify HEAD)" ]]; then
             echo "::error::The ${release_kind} tag must point directly to the current ${release_branch} commit."
             exit 1
           fi
 
-          tag_object=$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${GITHUB_REF_NAME}" --jq 'select(.object.type == "tag") | .object.sha')
-          if [[ -z "${tag_object}" ]]; then
+          tag_object=$(git rev-parse --verify "${GITHUB_REF}^{tag}")
+          remote=$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${GITHUB_REF_NAME}" --jq 'select(.object.type == "tag") | .object.sha')
+          if [[ "${tag_object}" != "${remote}" ]]; then
             echo "::error::The ${release_kind} tag must be an annotated, cryptographically signed tag."
             exit 1
           fi
 
-          verified_commit=$(gh api "repos/${GITHUB_REPOSITORY}/git/tags/${tag_object}" --jq 'select(.object.type == "commit" and .verification.verified == true) | .object.sha')
-          if [[ "${verified_commit}" != "${release_commit}" ]]; then
-            echo '::error::GitHub must verify the tag signature, and the tag must point directly to the release commit.'
+          signed=$(gh api "repos/${GITHUB_REPOSITORY}/git/tags/${tag_object}" \
+            --jq 'select(.object.type == "commit" and .verification.verified == true) | .tag + " " + .object.sha')
+          if [[ "${signed}" != "${GITHUB_REF_NAME} ${release_commit}" ]]; then
+            echo '::error::The signed tag name and direct commit must match this release.'
             exit 1
           fi
+          echo "tag-object=${tag_object}" >> "${GITHUB_OUTPUT}"
 
   packages:
     needs: [release-policy, quality-gate, codeql]
@@ -114,7 +120,7 @@ jobs:
       - name: Install RPM build prerequisites
         if: matrix.format == 'rpm'
         shell: /bin/sh -e {0}
-        run: dnf install -y bash git-core ca-certificates curl-minimal make tar gzip binutils file python3 bsdtar shadow-utils selinux-policy-devel policycoreutils-devel rpm && dnf clean all
+        run: dnf install -y bash git-core ca-certificates curl-minimal make tar gzip binutils diffutils file python3 bsdtar shadow-utils selinux-policy-devel policycoreutils-devel rpm && dnf clean all
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { fetch-depth: 0, persist-credentials: false }
       - name: Configure container Git trust and verify checkout
@@ -150,11 +156,40 @@ jobs:
             --component "${{ matrix.component }}" --format "${{ matrix.format }}" \
             --target "${{ matrix.target }}"
           test -f "dist/${{ steps.asset.outputs.name }}"
+      - name: Extract package payload for hardening and dependency checks
+        run: bash scripts/stage-package-sbom.sh build/package-sbom "dist/${{ steps.asset.outputs.name }}"
+      - name: Verify packaged binaries against their builds
+        run: |
+          payload="build/package-sbom/${{ steps.asset.outputs.name }}/payload"
+          case "${{ matrix.component }}" in
+            client) binaries=(usr/bin/neodse-agent usr/bin/neodse-ui usr/lib/neodse/neodse-vnc-auth) ;;
+            server) binaries=(usr/bin/neodse-server usr/bin/neodse-proxy) ;;
+            *) exit 1 ;;
+          esac
+          for path in "${binaries[@]}"; do
+            binary="${payload}/${path}"
+            name="${path##*/}"
+            [[ -f "${binary}" && ! -L "${binary}" && "$(stat -c %a "${binary}")" == 755 ]]
+            cmp "build/${name}" "${binary}"
+            file "${binary}"
+            readelf -W -h "${binary}" | grep 'Type:.*DYN' > /dev/null
+            readelf -W -l "${binary}" | grep GNU_RELRO > /dev/null
+            readelf -W -l "${binary}" | grep 'GNU_STACK.*RW ' > /dev/null
+            if [[ "${name}" == neodse-ui ]]; then
+              readelf -W -s "${binary}" | grep __stack_chk_fail > /dev/null
+            fi
+            version=$("${binary}" --version)
+            [[ "${version}" == "${name} ${{ steps.asset.outputs.version }}" ]]
+          done
       - name: Test package install, reinstall and removal (no live services)
         run: |
           verify_service_files() {
-            local file
-            for file in /usr/lib/systemd/system/neodse-*.service "$@"; do
+            local file dir=/usr/lib/systemd/system
+            local -a units=("$dir"/neodse-{server,proxy}.service)
+            if [[ "${{ matrix.component }}" == client ]]; then
+              units=("$dir"/neodse-{agent,ui,weston,diagnostics@}.service "$dir/neodse-diagnostics.socket")
+            fi
+            for file in "${units[@]}" "$@"; do
               test "$(stat -c '%u:%g:%a' "$file")" = 0:0:644
             done
           }
@@ -162,9 +197,13 @@ jobs:
           trap 'status=$?; if [[ -f /var/log/apt/term.log ]]; then tail -n 200 /var/log/apt/term.log; fi; exit "${status}"' ERR
           package="dist/${{ steps.asset.outputs.name }}"
           if [[ "${{ matrix.format }}" == deb ]]; then
+            # Minimal images can omit documentation, including the packaged notices.
+            echo 'path-include=/usr/share/doc/neodse-*/*' > /etc/dpkg/dpkg.cfg.d/zz-neodse-test
             apt-get install -y "./${package}"
             apt-get install -y --reinstall "./${package}"
-            dpkg --verify "neodse-${{ matrix.component }}"
+            # dpkg can report missing or modified files and still exit successfully.
+            dpkg --verify "neodse-${{ matrix.component }}" | tee build/dpkg-verify.log
+            test ! -s build/dpkg-verify.log
             verify_service_files
             dpkg --purge "neodse-${{ matrix.component }}"
             if dpkg-query --show "neodse-${{ matrix.component }}" >/dev/null 2>&1; then
@@ -180,26 +219,6 @@ jobs:
               exit 1
             fi
           fi
-      - name: Verify binary hardening and version metadata
-        run: |
-          case "${{ matrix.component }}" in
-            client) binaries=(build/neodse-agent build/neodse-ui build/neodse-vnc-auth) ;;
-            server) binaries=(build/neodse-server build/neodse-proxy) ;;
-            *) echo 'Unknown package component' >&2; exit 1 ;;
-          esac
-          for binary in "${binaries[@]}"; do
-            test -x "${binary}"
-            file "${binary}"
-            readelf -W -h "${binary}" | grep 'Type:.*DYN' > /dev/null
-            readelf -W -l "${binary}" | grep GNU_RELRO > /dev/null
-            readelf -W -l "${binary}" | grep 'GNU_STACK.*RW ' > /dev/null
-            if [[ "${binary}" == *neodse-ui ]]; then
-              readelf -W -s "${binary}" | grep __stack_chk_fail > /dev/null
-            fi
-            "${binary}" --version | grep -F "${{ steps.asset.outputs.version }}"
-          done
-      - name: Extract package payload for binary dependency discovery
-        run: bash scripts/stage-package-sbom.sh build/package-sbom "dist/${{ steps.asset.outputs.name }}"
       - name: Select scan identity and target distribution
         id: scan
         run: |
@@ -301,4 +320,5 @@ jobs:
       - name: Publish release after every asset is present
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG_OBJECT: ${{ needs.release-policy.outputs.tag-object }}
         run: bash scripts/publish-release.sh

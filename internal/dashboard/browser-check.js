@@ -6,7 +6,7 @@
 (() => {
   const originalFetch = window.fetch;
   const requests = [];
-  let lastSettingsEdit, diagnosticsSignal, playlistRequest;
+  let lastSettingsEdit, diagnosticsSignal, playlistRequest, sessionActivity;
   const serialBodies = [];
   const holds = new Map();
   let degraded = false;
@@ -29,8 +29,8 @@
     });
 
   // Browser checks accept destructive-operation confirmations deterministically.
-  let confirmation;
-  window.confirm = (message) => { confirmation = message; return true; };
+  let confirmation, accept = true;
+  window.confirm = (message) => { confirmation = message; return accept; };
 
   // The fetch stub models authorization, fleet state, and command outcomes.
   window.fetch = async (path, options = {}) => {
@@ -46,6 +46,7 @@
       hold.called = true;
       hold.signal = options.signal;
       hold.version = options.headers["X-NeoDSE-Version"];
+      hold.csrf = options.headers["X-NeoDSE-CSRF"];
       return hold.promise; // Deliberately ignore abort to test response invalidation.
     }
     if (path === "/api/v1/auth/session") {
@@ -106,8 +107,10 @@
       if (tenant.roles.some(role => fixture[role])) tenant.capabilities.push("targets", "groups");
       if (controller || tenant.roles.includes("tenant_admin")) tenant.capabilities.push("members");
     }
-    if (path === "/api/v1/session")
+    if (path === "/api/v1/session") {
+      sessionActivity = options.headers["X-NeoDSE-Activity"];
       return json({ service_account_id: "account-" + login, profile: profile(login), global_roles, tenants });
+    }
     if (path === "/api/v1/tenants") return json(tenants);
     if (path === "/api/v1/service-accounts" && options.method === "POST") {
       savedAccount = JSON.parse(options.body);
@@ -266,8 +269,7 @@
     return entry;
   };
 
-  // login establishes a fresh dashboard session for a requested role.
-  const login = async (role = "admin") => {
+  const startLogin = async (role) => {
     $("logout").click();
     await until(() => !$("connect").disabled, "login ready");
     $("provider").value = "local";
@@ -275,6 +277,10 @@
     $("provider").dispatchEvent(new Event("change"));
     $("password").value = "fixture-password";
     $("connect").click();
+  };
+
+  const login = async (role = "admin") => {
+    await startLogin(role);
     await until(() => !$("dashboard").classList.contains("hidden"), "login");
   };
 
@@ -335,6 +341,19 @@
         await until(() => !$("dashboard").classList.contains("hidden"), "sign in");
         assert(!$("new-password").value && !$("confirm-password").value, "new password retained");
         $("logout").click();
+      });
+      await test("failed identity verification revokes the issued session and warns on revocation failure", async () => {
+        const identity = hold("GET /api/v1/session");
+        await startLogin("viewer");
+        await until(() => identity.called, "session check");
+        const ending = hold("DELETE /api/v1/auth/session");
+        identity.release({ message: "unavailable" }, 503);
+        await until(() => ending.called, "failed login revocation");
+        assert(ending.csrf === "session-viewer" && $("dashboard").classList.contains("hidden"),
+          "failed identity retained access or used the wrong session");
+        ending.release({ message: "unavailable" }, 503);
+        await until(() => !$("connect").disabled, "revocation result");
+        assert($("toast").textContent.includes("Could not confirm server logout"), "missing logout warning");
       });
       await test("local profile password validation, retry, cancellation and sign-out", async () => {
         await login("viewer");
@@ -436,6 +455,83 @@
         $("totp-verify").click();
         await until(() => !$("profile-dialog").open && $("profile-status").textContent === "Off", "disabled");
       });
+      await test("first enrollment monitors session expiry before revealing the workspace", async () => {
+        const original = window.setInterval;
+        let poll;
+        window.setInterval = (fn, ms) => {
+          if (ms === 30000) poll = fn;
+          return original(fn, ms);
+        };
+        try {
+          const first = hold("POST /api/v1/auth/session");
+          await startLogin("viewer");
+          first.release({ challenge: "pending", totp_secret: "first-key", qr: "data:image/png;base64," }, 202);
+          await until(() => $("totp-secret").value === "first-key", "first enrollment");
+          $("totp-code").value = "012345";
+          $("totp-verify").click();
+          await until(() => $("recovery-code").value === "backup" && poll, "recovery monitoring");
+          const before = requests.length;
+          document.dispatchEvent(new Event("pointerdown"));
+          await poll();
+          assert(!sessionActivity, "recovery monitoring extended the idle timeout");
+          assert($("dashboard").classList.contains("hidden") &&
+            requests.slice(before).join() === "GET /api/v1/session", "workspace opened before acknowledgement");
+          unauthorized = true;
+          await poll();
+          assert(!$("profile-dialog").open && !$("recovery-code").value && !$("totp-secret").value,
+            "expired session retained recovery data");
+        } finally {
+          unauthorized = enrolled = false;
+          window.setInterval = original;
+        }
+      });
+      await test("leaving the page clears verification and discards late responses", async () => {
+        await login("viewer");
+        $("profile").click();
+        $("profile-password").value = "fixture-password";
+        $("profile-enroll").click();
+        await until(() => $("totp-secret").value, "setup key");
+        const pending = hold("POST /api/v1/auth/session");
+        $("totp-code").value = "012345";
+        $("totp-verify").click();
+        await until(() => pending.called, "pending verification");
+        window.dispatchEvent(new Event("pagehide"));
+        pending.release({ csrf: "stale", recovery_code: "late secret" });
+        await until(() => !$("connect").disabled, "page cleanup");
+        assert(pending.signal.aborted && !$("profile-dialog").open && !$("totp-secret").value &&
+          !$("totp-qr").hasAttribute("src") && !$("recovery-code").value, "page exit retained credentials");
+      });
+      await test("an expired verification cannot restore secrets or leave a new session open", async () => {
+        await login("viewer");
+        const original = window.setTimeout;
+        let expire;
+        window.setTimeout = (fn, ms, ...args) => {
+          if (ms === 300000) expire = fn;
+          return original(fn, ms, ...args);
+        };
+        try {
+          $("profile").click();
+          $("profile-password").value = "fixture-password";
+          $("profile-enroll").click();
+          await until(() => expire && $("totp-secret").value, "setup key and expiry timer");
+        } finally {
+          window.setTimeout = original;
+        }
+        const pending = hold("POST /api/v1/auth/session");
+        $("totp-code").value = "012345";
+        $("totp-verify").click();
+        await until(() => pending.called, "pending verification");
+        expire();
+        assert(!$("profile-dialog").open && !$("totp-secret").value &&
+          !$("totp-qr").hasAttribute("src"), "verification expired with a setup key still visible");
+        const ending = hold("DELETE /api/v1/auth/session");
+        pending.release({ csrf: "late-session", recovery_code: "late secret" });
+        await until(() => ending.called, "late session revocation");
+        ending.release({});
+        await until(() => !$("connect").disabled, "revoked session");
+        assert(ending.csrf === "late-session" && !$("recovery-code").value &&
+          $("dashboard").classList.contains("hidden"), "late verification restored access");
+      });
       await test("tenant switching clears private state and cancels old requests", async () => {
         const start = requests.length;
         await login("unassigned");
@@ -455,6 +551,15 @@
         $("target-broadcast").click();
         await until(() => !$("playlist-editor").disabled, "broadcast state");
         $("urls").value = "https://private.example/";
+        $("urls").dispatchEvent(new Event("input", { bubbles: true }));
+        accept = false;
+        try {
+          choose("lab");
+          assert(confirmation.includes("Discard unsaved") && $("tenant-picker").value === "demo" &&
+            $("urls").value === "https://private.example/", "cancelled tenant switch lost draft");
+        } finally {
+          accept = true;
+        }
         const pending = hold("PUT /api/v1/tenants/demo/agents/broadcast/playlist");
         $("publish").click();
         await until(() => pending.called, "tenant broadcast");
@@ -626,6 +731,13 @@
         panel.querySelector("form").requestSubmit();
         await until(() => panel.textContent.includes("hall-pi · v1.2"), "review display");
         assert(panel.textContent.includes("Production") && panel.querySelector("select").options.length === 3 && panel.querySelectorAll("select")[1].options[1].textContent === "Lobby", "tenant destinations");
+        const [target, group] = panel.querySelectorAll("select");
+        for (const replacement of [true, false]) {
+          target.value = replacement ? "alpha" : "";
+          target.dispatchEvent(new Event("change"));
+          assert(group.disabled === replacement && Boolean(group.getClientRects().length) !== replacement,
+            "replacement exposed a group choice or new enrollment hid it");
+        }
         panel.querySelector("input").value = "Hall";
         panel.querySelector("form").requestSubmit();
         await until(() => panel.textContent.includes("Hall (hall-pi)"), "approval result");
@@ -933,6 +1045,61 @@
         assert(!label.textContent, "stale start time after loading a playlist without one");
         playlistRequest = null;
       });
+      await test("sync and restore protect drafts on cancellation and failure", async () => {
+        await login("content_manager");
+        await select("alpha");
+        const draft = "https://draft.example/";
+        $("urls").value = draft;
+        $("urls").dispatchEvent(new Event("input", { bubbles: true }));
+        $("sync-playback-at").value = "2030-03-17T17:47";
+        const path = "/api/v1/tenants/demo/agents/alpha/playlist";
+        for (const [id, key] of [["sync-playback", "POST " + path + "/sync"], ["restore-content", "DELETE " + path]]) {
+          const pending = hold(key);
+          accept = false;
+          try {
+            $(id).click();
+            assert(confirmation.includes("Discard unsaved") && !pending.called && $("urls").value === draft,
+              "cancel discarded draft or submitted " + id);
+          } finally {
+            accept = true;
+          }
+          $(id).click();
+          await until(() => pending.called, id);
+          assert(pending.version === "test-11" && $("playlist-editor").disabled &&
+            $("sync-playback").disabled && $("restore-content").disabled, "write lost version or allowed edits");
+          pending.release({ message: "unavailable" }, 503);
+          await until(() => !$("publish").disabled, "failed " + id);
+          assert($("urls").value === draft, "failed " + id + " lost the draft");
+        }
+        const refreshed = hold("GET /api/v1/tenants/demo/agents/alpha/state");
+        $("sync-playback").click();
+        await until(() => refreshed.called, "refresh after synchronization");
+        assert($("playlist-editor").disabled && $("urls").value === draft, "draft changed before refresh");
+        refreshed.release({ generation: "test", revision: 12, content: {
+          mode: "playlist", urls: ["https://saved.example/"], start_at: 1800000000,
+        } });
+        await until(() => !$("publish").disabled, "synchronized playlist");
+        assert($("urls").value === "https://saved.example/" && $("playlist-start").textContent,
+          "confirmed synchronization did not load the new playlist");
+      });
+      await test("reselecting a display isolates its next playlist write", async () => {
+        await login("content_manager");
+        await select("alpha");
+        const path = "DELETE /api/v1/tenants/demo/agents/alpha/playlist";
+        const old = hold(path);
+        $("restore-content").click();
+        await until(() => old.called, "initial restore");
+        await select("beta");
+        await select("alpha");
+        const current = hold(path);
+        $("restore-content").click();
+        await until(() => current.called, "current restore");
+        old.release({ event_id: "old-restore" }, 202);
+        await until(() => $("activity").textContent.includes("old-restore"), "previous delivery");
+        assert($("playlist-editor").disabled, "late response enabled the new editor");
+        current.release({ event_id: "new-restore" }, 202);
+        await until(() => !$("playlist-editor").disabled, "restored editor");
+      });
       await test("playlist details render controller values as text", async () => {
         await login();
         const state = hold("GET /api/v1/tenants/demo/agents/alpha/state");
@@ -1012,19 +1179,43 @@
         );
         degraded = false;
       });
-      await test("failed fleet refresh cannot retain ready status", async () => {
-        await login();
-        agentsUnavailable = true;
+      await test("inventory failures preserve authenticated retry and logout, with operations unavailable", async () => {
+        try {
+          agentsUnavailable = true;
+          await login();
+          await until(() => $("server").textContent === "Degraded", "initial inventory failure");
+          assert($("account-name").textContent === "admin" && $("logout").getClientRects().length &&
+            $("refresh").getClientRects().length && $("current-target").disabled, "no authenticated retry");
+          agentsUnavailable = false;
+          $("refresh").click();
+          await until(() => !$("current-target").disabled, "inventory retry");
+          await select("alpha");
+          agentsUnavailable = true;
+          $("refresh").click();
+          await until(() => $("connection-label").textContent === "Connection failed", "failed fleet refresh");
+          assert($("server").textContent === "Degraded" && $("publish").disabled && $("reload-content").disabled &&
+            $("live-preview").disabled && $("send-banner").disabled && $("save-schedule").disabled,
+            "stale readiness or operations survived API failure");
+        } finally {
+          agentsUnavailable = false;
+        }
+      });
+      await test("a temporary session lookup failure preserves drafts until refresh succeeds", async () => {
+        await login("content_manager");
+        await select("alpha");
+        const draft = "https://unsaved.example/";
+        $("urls").value = draft;
+        $("urls").dispatchEvent(new Event("input", { bubbles: true }));
+        const check = hold("GET /api/v1/session");
         $("refresh").click();
-        await until(
-          () => $("connection-label").textContent === "Connection failed",
-          "failed fleet refresh",
-        );
-        assert(
-          $("server").textContent === "Degraded",
-          "stale ready status survived API failure",
-        );
-        agentsUnavailable = false;
+        await until(() => check.called, "session check");
+        check.release({ message: "unavailable" }, 503);
+        await until(() => $("connection-label").textContent === "Connection failed", "interrupted refresh");
+        assert(!$("dashboard").classList.contains("hidden") && $("publish").disabled &&
+          $("urls").value === draft, "interrupted refresh lost draft or left controls active");
+        $("refresh").click();
+        await until(() => !$("publish").disabled, "refresh retry");
+        assert($("urls").value === draft, "successful refresh overwrote draft");
       });
       await test("old power measurements are not presented as current", async () => {
         await login();
@@ -1207,7 +1398,14 @@
           "offline reboot enabled",
         );
         assert($("send-banner").disabled, "offline banner enabled");
+        assert($("reload-content").disabled && !$("publish").disabled && !$("sync-playback").disabled,
+          "offline target should allow saved playlist changes only");
+        $("target-broadcast").click();
+        await until(() => !$("publish").disabled, "offline broadcast");
+        assert($("reload-content").disabled, "reload enabled for offline broadcast");
         offline = false;
+        $("refresh").click();
+        await until(() => !$("reload-content").disabled, "reload enabled after reconnect");
       });
       await test("live viewing follows the selected display's connectivity", async () => {
         try {

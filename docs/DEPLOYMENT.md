@@ -38,6 +38,19 @@ credentials separate and follow the fresh installation steps below.
   and [host hardening responsibilities](../SECURITY.md#host-hardening-out-of-scope).
   Keep security updates enabled, including WebKitGTK on the display.
 
+### Service groups
+
+On both fresh installs and upgrades, the packages check any existing NeoDSE
+groups before adding service accounts. Each group needs a unique system GID.
+`neodse-server`, `neodse-proxy` and `neodse-agent` are reserved for the
+account of the same name. Only `neodse-ui` (primary) and `neodse-agent`
+(supplementary) may belong to `neodse-ipc`. Hardware groups remain shared.
+
+If installation stops, check `getent group GROUP` and the primary GIDs in
+`getent passwd`. Have the host administrator resolve unrelated memberships
+or duplicate GIDs and verify that account lookups work before retrying.
+The installer leaves conflicting memberships unchanged.
+
 ## Packages
 
 Use a [native build](DEVELOPMENT.md#build-packages) from this checkout or

@@ -104,6 +104,10 @@ sudo python3 scripts/check-renderer-lifecycle.py --output build/renderer-lifecyc
   build/neodse-ui build/sanitized/neodse-ui-sanitize
 ```
 
+Run the renderer lifecycle check with Python assertions enabled on a host
+without an existing `/run/neodse`. It creates and removes its own runtime
+directory and refuses to use a live display's directory.
+
 The Go suite exercises the agent, controller handlers, device enrollment,
 content streams and renderer IPC over local sockets. Its integration test uses
 fixtures for the renderer and upstream proxy. The release test report requires
@@ -202,7 +206,7 @@ RHEL, Rocky Linux, AlmaLinux and CentOS Stream are supported build bases.
 SELinux policies are compiled against the target's development files.
 
 ```bash
-sudo dnf install -y git-core ca-certificates make curl python3 tar gzip \
+sudo dnf install -y git-core ca-certificates make curl python3 tar gzip bsdtar rpm \
   selinux-policy-devel policycoreutils-devel
 go env GOARCH  # must report amd64
 make package-local VERSION=1.1.0 COMPONENT=server FORMAT=rpm
@@ -443,7 +447,7 @@ string. Do not remove or weaken a guard just to make the check pass.
 - **Append database changes** to [the migrations directory](../internal/store/migrations/).
   Keep `0001_initial.sql` and every released migration unchanged. Give the
   next SQL file a consecutive four-digit prefix, for example
-  `0002_add_display_label.sql`. The build embeds these files automatically.
+  `0003_add_display_label.sql`. The build embeds these files automatically.
   The [runner](../internal/store/migrations.go) owns the transaction and
   `schema_migrations`. Leave transaction control, `application_id` and
   `user_version` out of new files. Preserve foreign keys and STRICT tables.

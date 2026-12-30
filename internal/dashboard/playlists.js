@@ -29,7 +29,7 @@ export function createPlaylistEditor({ command, notify, refreshState, confirmati
   let scheduledStart = 0;
   let version = "unloaded";
   let label = "";
-  let target = null, dirty = false, busy = false, drag, mixed = false, loaded = false;
+  let target = null, dirty = false, pending = null, drag, mixed = false, loaded = false, available = false;
   const pages = () => Array.from(rows.children);
 
   function clockValue() {
@@ -82,6 +82,7 @@ export function createPlaylistEditor({ command, notify, refreshState, confirmati
   }
 
   function move(row, to) {
+    if (editor.disabled) return;
     const from = pages().indexOf(row);
     if (to < 0 || to >= rows.children.length || from === to) return;
     rows.insertBefore(row, rows.children[to + (to > from ? 1 : 0)] || null);
@@ -199,36 +200,76 @@ export function createPlaylistEditor({ command, notify, refreshState, confirmati
     timing();
   }
 
-  function scope(next) {
+  function scope(next, ready = true) {
+    available = ready;
     if (next !== target) {
       target = next;
       version = "unloaded";
       label = "";
-      busy = mixed = loaded = false;
+      pending = null;
+      mixed = loaded = false;
+      $("sync-playback-at").value = "";
       show();
     }
-    editor.disabled = !target || busy || !loaded;
+    updateControls();
+  }
+
+  function updateControls() {
+    editor.disabled = !available || !target || Boolean(pending) || !loaded;
     publish.disabled = editor.disabled;
     publish.textContent = label ? "Publish to " + label : "Publish";
     $("sync-playback").disabled = $("sync-playback-at").disabled = editor.disabled;
-    document.querySelector('[data-action="playlist"]').disabled = editor.disabled;
+    $("restore-content").disabled = editor.disabled;
     $("playlist-note").textContent = mixed ? "Playlists differ. Publishing replaces them across the selected scope." :
       target ? "Publishing saves content for offline displays too." : "Select a target with content management access.";
   }
 
   function loadDisplay(state, force = false) {
     if (!target) return;
-    loaded = true;
-    mixed = state.mixed_content;
-    if (force || (!dirty && !busy && !editor.contains(document.activeElement))) {
+    if (!loaded || force || (!dirty && !pending && !editor.contains(document.activeElement))) {
+      loaded = true;
+      mixed = state.mixed_content;
       version = state.content_version || state.generation + "-" + state.revision;
       label = confirmationTarget(state);
       show(state.content);
     }
-    scope(target);
+    updateControls();
   }
 
-  publish.onclick = async () => {
+  function confirmDiscard(question = "") {
+    if (dirty) question += (question ? "\n\n" : "") + "Discard unsaved playlist changes for " + label + "?";
+    return !question || confirm(question);
+  }
+
+  // A target can be selected again before its previous write settles.
+  async function mutate(path, method, body) {
+    const mutation = {};
+    pending = mutation;
+    updateControls();
+    try {
+      if (await command(path, { method, body: JSON.stringify(body) }) && pending === mutation) {
+        loaded = false;
+        await refreshState();
+      }
+    } finally {
+      if (pending === mutation) {
+        pending = null;
+        updateControls();
+      }
+    }
+  }
+
+  $("sync-playback").onclick = () => {
+    const start = $("sync-playback-at").value;
+    if (!start) return notify("Choose a synchronization time.", true);
+    if (confirmDiscard("Synchronize playback for " + label + "?"))
+      mutate("playlist/sync", "POST", { start_at: start });
+  };
+  $("restore-content").onclick = () => {
+    if (confirmDiscard("Restore the waiting screen for " + label + "?"))
+      mutate("playlist", "DELETE");
+  };
+  publish.onclick = () => {
     if (editor.disabled) return;
     const draft = content();
     if (!draft) return;
@@ -240,21 +281,8 @@ export function createPlaylistEditor({ command, notify, refreshState, confirmati
     }
     if (!confirm("Replace content and web permissions on " + label +
       "?\n\nAllowed web origins\n" + [...origins].join("\n"))) return;
-    const current = target;
-    busy = true;
-    scope(target);
-    try {
-      if (await command("playlist", { method: "PUT", body: JSON.stringify(draft) }) && current === target) {
-        dirty = false;
-        await refreshState();
-      }
-    } finally {
-      if (current === target) {
-        busy = false;
-        scope(target);
-      }
-    }
+    mutate("playlist", "PUT", draft);
   };
   show();
-  return { scope, loadDisplay, version: () => version, target: () => label };
+  return { scope, loadDisplay, confirmDiscard, version: () => version, target: () => label };
 }

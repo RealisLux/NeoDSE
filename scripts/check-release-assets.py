@@ -48,8 +48,11 @@ def verify_published_assets(document, version, directory):
 
 def digest(path):
     """Hash large packages with bounded memory."""
+    checksum = hashlib.sha256()
     with path.open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
+        while chunk := stream.read(1024 * 1024):
+            checksum.update(chunk)
+    return checksum.hexdigest()
 
 
 def verify_checksums(path, expected, hashes):
@@ -84,6 +87,15 @@ def read_evidence(path):
     return document
 
 
+def native_version(version, rpm):
+    """Match nFPM's prerelease separator and Syft's RPM epoch and release."""
+    core, plus, metadata = version.partition("+")
+    core = core.replace("-", "~", 1)
+    if rpm:
+        return "0:" + core.replace("-", "_") + plus + metadata + "-1"
+    return core + plus + metadata
+
+
 def verify_evidence(directory, package, package_digest):
     """Bind SPDX evidence to its archive and reject invalid or high-risk scan results."""
     sbom = read_evidence(directory / f"{package}.spdx.json")
@@ -94,11 +106,10 @@ def verify_evidence(directory, package, package_digest):
             or any(not isinstance(item, dict) or not isinstance(item.get("name"), str)
                    or not item["name"] for item in packages)):
         raise ValueError(f"Invalid SPDX package evidence: {package}")
-    component = package.split("_", 1)[0].removeprefix("NeoDSE-")
-    if not any(item.get("name") == f"neodse-{component}"
-               and isinstance(item.get("versionInfo"), str) and item["versionInfo"]
-               for item in packages):
-        raise ValueError(f"SPDX omits the expected NeoDSE component: {package}")
+    component, release, target, arch = package.split("_")
+    versions = [item.get("versionInfo") for item in packages if item["name"] == component.lower()]
+    if versions != [native_version(release, arch.endswith(".rpm"))]:
+        raise ValueError(f"SPDX component or version differs from the release: {package}")
     # Staging includes the original archive alongside its extracted payload.
     # Bind the dependency evidence to that exact archive, not just its component.
     files = sbom.get("files")
@@ -145,7 +156,6 @@ def verify_evidence(directory, package, package_digest):
             or configuration.get("ignore-wontfix") != ""
             or configuration.get("exclude") != []):
         raise ValueError(f"Filtered or incomplete vulnerability scan: {package}")
-    target = package.rsplit("_", 2)[1]
     expected_distro = {"debian13": ("debian", "13"),
                        "ubuntu26.04": ("ubuntu", "26.04"),
                        "el9": ("rockylinux", "9"),
@@ -160,7 +170,9 @@ def verify_evidence(directory, package, package_digest):
     for field in (descriptor.get("timestamp"), status.get("built")):
         if not isinstance(field, str):
             raise ValueError(f"Missing scanner/database timestamp: {package}")
-        timestamp = datetime.fromisoformat(field)
+        # Python 3.9 on EL9 needs a numeric offset and fixed fractional precision.
+        field = re.sub(r"\.(\d{1,9})(?=Z|[+-])", lambda m: "." + m[1][:6].ljust(6, "0"), field)
+        timestamp = datetime.fromisoformat(field.replace("Z", "+00:00"))
         if (timestamp.utcoffset() is None or timestamp < now - timedelta(days=5)
                 or timestamp > now + timedelta(minutes=5)):
             raise ValueError(f"Stale or invalid scanner/database timestamp: {package}")

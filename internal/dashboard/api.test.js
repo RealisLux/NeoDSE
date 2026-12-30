@@ -70,6 +70,28 @@ test("logout discards a late authenticator setup response", async () => {
   await assert.rejects(pending, { name: "AbortError" });
 });
 
+test("session cleanup cancels discovery and recovery replies but preserves revocation", async () => {
+  const pending = new Map();
+  const api = createAPI((url, options) => new Promise(resolve => {
+    assert.equal(url, "/api/v1/auth/session");
+    assert.equal(options.headers["X-NeoDSE-CSRF"], "previous");
+    pending.set(options.method, resolve);
+  }));
+  api.setSession("previous");
+  const discovery = api.browserSession("GET");
+  const factor = api.browserSession("POST", { challenge: "old", code: "123456" });
+  const logout = api.browserSession("DELETE");
+  api.setSession("");
+  pending.get("GET")(Response.json({ csrf: "expired" }));
+  pending.get("POST")(Response.json({ recovery_code: "stale" }));
+  pending.get("DELETE")(new Response(null, { status: 204 }));
+  await Promise.all([
+    assert.rejects(discovery, { name: "AbortError" }),
+    assert.rejects(factor, { name: "AbortError" }),
+    logout,
+  ]);
+});
+
 test("HTTP failures expose structured messages without dropping authentication", async () => {
   const api = createAPI(async (_, options) => {
     assert.equal(options.mode, "same-origin");

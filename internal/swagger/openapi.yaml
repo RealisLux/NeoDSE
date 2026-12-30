@@ -6,7 +6,7 @@ info:
   description: |
     Manage display content, hardware actions and service accounts through the NeoDSE HTTPS API.
 
-    Select **Authorize** and enter a service-account bearer token. Discover accessible tenants with
+    For automation, send `Authorization: Bearer <token>`. Discover accessible tenants with
     `GET /api/v1/session`. Every display action, broadcast and event lookup requires one
     tenant ID. Controller admins manage global accounts and tenants. Administrative roles grant no operational access.
     An inaccessible tenant or mismatched resource returns 404. Insufficient roles return 403.
@@ -22,10 +22,12 @@ info:
       `superseded by revision N`, and a publication of the same content becomes `accepted`.
     - Banners, borders, sounds, hardware and host actions require an online, authenticated agent.
       A single offline target returns `409 agent_offline`; broadcasts record failures per target.
-    - A `202` response means the request was accepted. Use its `event_id` with
+    - A command response of `202` with an `event_id` confirms acceptance. Use that ID with
       `GET /api/v1/tenants/{tenantId}/events/{eventId}` to check results. An `uncertain` delivery may have
       executed and is never automatically retried. A command that reaches its display after
-      its expiry is not executed; the display reports it as `expired`.
+      its expiry is not executed. The display reports it as `expired`.
+    - Browser sign-in returns `202` with a challenge when verification is pending.
+      Proxy revocation can return `202` with an empty body. Neither produces a delivery event.
 
     **Request format**
 
@@ -191,7 +193,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/DisplaySettings' }
         '400': { description: Invalid settings or sound }
-        '409': { description: Stale edit, assigned sound, duplicate upload or full library }
+        '409': { description: Settings changed since the last read }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -230,7 +232,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/DisplaySettings' }
         '400': { description: Invalid settings or sound }
-        '409': { description: Stale edit, assigned sound, duplicate upload or full library }
+        '409': { description: Settings changed since the last read }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -269,7 +271,7 @@ paths:
               schema: { $ref: '#/components/schemas/SoundItem' }
         '413': { description: Request exceeds 3 MiB }
         '400': { description: Invalid settings or sound }
-        '409': { description: Stale edit, assigned sound, duplicate upload or full library }
+        '409': { description: "Duplicate sound, duplicate name or full library" }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -299,7 +301,7 @@ paths:
       responses:
         '204':
           description: Delete an unassigned sound
-        '409': { description: Stale edit, assigned sound, duplicate upload or full library }
+        '409': { description: Sound is still assigned }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -325,7 +327,7 @@ paths:
         '400': { description: Invalid request }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { description: Enrollment disabled or tenant_admin required }
-        '404': { description: Unknown tenant, display or active pairing }
+        '404': { description: Unknown tenant or unavailable pairing }
         '409': { description: Conflicting enrollment }
         '429': { description: Too many pairing attempts }
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
@@ -350,7 +352,7 @@ paths:
         '400': { description: Invalid request }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { description: Enrollment disabled or tenant_admin required }
-        '404': { description: Unknown tenant, display or active pairing }
+        '404': { description: "Unknown tenant, display or active pairing" }
         '409': { description: Conflicting enrollment }
         '429': { description: Too many pairing attempts }
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
@@ -583,8 +585,9 @@ paths:
                 type: array
                 items: { $ref: '#/components/schemas/AgentState' }
         '401': { $ref: '#/components/responses/Unauthorized' }
-        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+        '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
   /api/v1/tenants/{tenantId}/agents/{agentId}:
     parameters: [ { $ref: '#/components/parameters/TenantID' } ]
     delete:
@@ -887,7 +890,7 @@ paths:
         exists. Revocation survives playback synchronization, reload and reconnect;
         publishing a playlist explicitly authorizes its destinations again.
       parameters: [ { $ref: '#/components/parameters/AgentID' } ]
-      responses: { '202': { description: Proxy policy deletion accepted }, '204': { description: Agent already has no proxy policy }, '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '404': { description: Agent not found, content: { application/json: { schema: { $ref: '#/components/schemas/APIError' } } } }, '500': { description: Proxy policy revocation could not be persisted, content: { application/json: { schema: { $ref: '#/components/schemas/APIError' } } } }, '503': { $ref: '#/components/responses/ServiceUnavailable' } }
+      responses: { '202': { description: Proxy policy deletion accepted with no response body }, '204': { description: Agent already has no proxy policy }, '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '404': { description: Agent not found, content: { application/json: { schema: { $ref: '#/components/schemas/APIError' } } } }, '500': { description: Proxy policy revocation could not be persisted, content: { application/json: { schema: { $ref: '#/components/schemas/APIError' } } } }, '503': { $ref: '#/components/responses/ServiceUnavailable' } }
   /api/v1/tenants/{tenantId}/agents/{agentId}/display/status:
     parameters: [ { $ref: '#/components/parameters/TenantID' } ]
     get:
@@ -934,7 +937,7 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
-        '409': { description: Display offline, session changed or viewer already active }
+        '409': { description: "Display offline, session changed or viewer already active" }
         '500': { description: Streaming is unavailable }
         '503': { description: Display journal unavailable }
         '504': { description: Display did not start diagnostics in time }
@@ -999,7 +1002,7 @@ paths:
         - name: operation
           in: path
           required: true
-          schema: { type: string, enum: [on, off, active, mute, volup, voldown] }
+          schema: { type: string, enum: ['on', 'off', active, mute, volup, voldown] }
       responses: { '202': { $ref: '#/components/responses/QueuedEvent' }, '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '404': { $ref: '#/components/responses/NotFound' }, '409': { $ref: '#/components/responses/AgentOffline' }, '503': { $ref: '#/components/responses/ServiceUnavailable' } }
   /api/v1/tenants/{tenantId}/agents/{agentId}/sound/{profile}:
     parameters: [ { $ref: '#/components/parameters/TenantID' } ]
@@ -1162,7 +1165,7 @@ paths:
         - name: operation
           in: path
           required: true
-          schema: { type: string, enum: [on, off, active, mute, volup, voldown] }
+          schema: { type: string, enum: ['on', 'off', active, mute, volup, voldown] }
       responses: { '400': { description: Invalid scope or empty command target }, '409': { description: Stale group revision }, '202': { $ref: '#/components/responses/QueuedEvent' }, '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '404': { $ref: '#/components/responses/NotFound' }, '503': { $ref: '#/components/responses/ServiceUnavailable' } }
   /api/v1/tenants/{tenantId}/groups/{groupId}/sound/{profile}:
     parameters: [ { $ref: '#/components/parameters/TenantID' }, { $ref: '#/components/parameters/GroupID' }, { $ref: '#/components/parameters/GroupRevision' } ]
@@ -1304,7 +1307,7 @@ paths:
         - name: operation
           in: path
           required: true
-          schema: { type: string, enum: [on, off, active, mute, volup, voldown] }
+          schema: { type: string, enum: ['on', 'off', active, mute, volup, voldown] }
       responses: { '400': { description: Invalid scope or empty command target }, '202': { $ref: '#/components/responses/QueuedEvent' }, '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '404': { $ref: '#/components/responses/NotFound' }, '503': { $ref: '#/components/responses/ServiceUnavailable' } }
   /api/v1/tenants/{tenantId}/agents/broadcast/sound/{profile}:
     parameters: [ { $ref: '#/components/parameters/TenantID' } ]
@@ -1560,6 +1563,7 @@ paths:
                   status: { type: string, enum: [ready, degraded] }
                   database: { type: boolean }
         '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
 components:
@@ -2054,7 +2058,7 @@ components:
       required: [command]
       properties:
         command: { type: string, enum: [beacon, buzzer, relay, info, status] }
-        state: { type: string, enum: [on, off, blink], description: 'Required for beacon, buzzer and relay; blink is beacon-only' }
+        state: { type: string, enum: ['on', 'off', blink], description: 'Required for beacon, buzzer and relay; blink is beacon-only' }
         period_ms: { type: integer, minimum: 100, maximum: 60000, description: Required only for beacon blink }
         relay_id: { type: integer, minimum: 1, maximum: 32, description: Required only for relay }
     BannerRequest:
@@ -2114,6 +2118,6 @@ components:
       properties:
         agent_id: { type: string }
         enabled: { type: boolean }
-        power_status: { type: string, enum: [on, standby, transitioning, unknown] }
+        power_status: { type: string, enum: ['on', standby, transitioning, unknown] }
         output: { type: string, maxLength: 768 }
         checked_at: { type: string, description: Empty when no probe has completed }

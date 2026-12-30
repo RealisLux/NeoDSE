@@ -31,13 +31,22 @@ var releaseFixturePackages = []string{
 	"NeoDSE-server_1.0.0-rc.1_el9_amd64.rpm", "NeoDSE-server_1.0.0-rc.1_el10_amd64.rpm",
 }
 
+func fixturePackagesForVersion(version string) []string {
+	packages := make([]string, len(releaseFixturePackages))
+	for index, name := range releaseFixturePackages {
+		packages[index] = strings.Replace(name, releaseFixtureVersion, version, 1)
+	}
+	return packages
+}
+
 // TestReleasePublicationFailsClosed exercises publication with a local GitHub CLI fixture.
 func TestReleasePublicationFailsClosed(t *testing.T) {
 	for _, scenario := range []string{
-		"draft", "create", "published", "lookup failure", "upload failure",
+		"draft", "stable draft", "create", "published", "lookup failure", "upload failure",
 		"missing evidence", "corrupt evidence", "wrong target", "partial manifest",
 		"manifest includes reports", "duplicate manifest", "wrong package checksum",
 		"invalid sbom", "unbound sbom", "wrong sbom checksum", "wrong sbom component",
+		"wrong sbom version", "wrong rpm version",
 		"high vulnerability", "ignored high vulnerability", "ignored critical vulnerability",
 		"invalid ignored matches", "invalid ignored severity", "placeholder scan",
 		"stale scan", "future scan", "invalid database", "unfixed excluded",
@@ -47,6 +56,8 @@ func TestReleasePublicationFailsClosed(t *testing.T) {
 		"swapped scan reports", "wrong scan source", "wrong scan source type", "missing scan source",
 		"remote extra asset", "remote missing asset", "remote duplicate asset", "remote unfinished asset",
 		"remote malformed assets", "remote asset lookup failure", "remote missing digest", "remote wrong digest",
+		"remote draft channel", "remote draft name", "remote channel changed",
+		"remote moved before creation", "remote moved before upload", "remote moved before publication",
 	} {
 		t.Run(scenario, func(t *testing.T) {
 			directory := t.TempDir()
@@ -54,7 +65,12 @@ func TestReleasePublicationFailsClosed(t *testing.T) {
 			if err := os.Mkdir(assets, 0o700); err != nil {
 				t.Fatal(err)
 			}
-			writeReleaseFixture(t, assets, scenario, releaseFixtureVersion)
+			version, prerelease := releaseFixtureVersion, "true"
+			if scenario == "stable draft" {
+				version, prerelease = "1.0.0+build-7", "false"
+			}
+			packages := fixturePackagesForVersion(version)
+			writeReleaseFixture(t, assets, scenario, version)
 			var remoteAssets []map[string]string
 			addAsset := func(name string) {
 				data, err := os.ReadFile(filepath.Join(assets, name))
@@ -69,7 +85,7 @@ func TestReleasePublicationFailsClosed(t *testing.T) {
 					"name": name, "state": "uploaded", "digest": fmt.Sprintf("sha256:%x", sha256.Sum256(data)),
 				})
 			}
-			for _, name := range releaseFixturePackages {
+			for _, name := range packages {
 				for _, suffix := range []string{"", ".sha256"} {
 					addAsset(name + suffix)
 				}
@@ -103,6 +119,14 @@ func TestReleasePublicationFailsClosed(t *testing.T) {
 set -euo pipefail
 printf '%s\n' "$*" >> calls
 case "$1 $2" in
+ "api repos/test/repo/git/ref/tags/$GITHUB_REF_NAME")
+  if [[ "$GH_TEST_CASE" == "remote moved before creation" || "$GH_TEST_CASE" == "remote moved before upload" ||
+        ("$GH_TEST_CASE" == "remote moved before publication" && -f uploaded) ]]; then
+   echo changed
+  else
+   echo original
+  fi
+  ;;
  "release view")
   if [[ "$*" == *"--json assets"* ]]; then
    [[ "$GH_TEST_CASE" != "remote asset lookup failure" ]] || exit 1
@@ -110,14 +134,20 @@ case "$1 $2" in
    exit 0
   fi
   [[ "$GH_TEST_CASE" != "lookup failure" ]] || exit 1
-  [[ "$GH_TEST_CASE" != create || -f created ]] || exit 1
-  if [[ "$GH_TEST_CASE" == published ]]; then echo false; else echo true; fi
+  case "$GH_TEST_CASE" in
+   "create"|"remote moved before creation") [[ -f created ]] || exit 1 ;;
+   "published") echo "false true $GITHUB_REF_NAME"; exit ;;
+   "stable draft"|"remote draft channel") echo "true false $GITHUB_REF_NAME"; exit ;;
+   "remote channel changed") if [[ -f uploaded ]]; then echo "true false $GITHUB_REF_NAME"; exit; fi ;;
+   "remote draft name") echo "true true v9.9.9-rc.1"; exit ;;
+  esac
+  echo "true true $GITHUB_REF_NAME"
   ;;
  "release create")
   [[ "$GH_TEST_CASE" != "lookup failure" ]] || exit 1
   touch created
   ;;
- "release upload") [[ "$GH_TEST_CASE" != "upload failure" ]] ;;
+ "release upload") [[ "$GH_TEST_CASE" != "upload failure" ]] && touch uploaded ;;
  "release edit") ;;
  *) exit 99 ;;
 esac
@@ -127,9 +157,10 @@ esac
 			}
 			command := exec.Command("bash", filepath.Join(repositoryRoot(t), "scripts", "publish-release.sh"))
 			command.Dir = directory
-			command.Env = append(os.Environ(), "PATH="+directory+string(os.PathListSeparator)+os.Getenv("PATH"), "GITHUB_REF_NAME=v"+releaseFixtureVersion, "GH_TEST_CASE="+scenario)
+			command.Env = append(os.Environ(), "PATH="+directory+string(os.PathListSeparator)+os.Getenv("PATH"),
+				"GITHUB_REF_NAME=v"+version, "GH_TEST_CASE="+scenario, "GITHUB_REPOSITORY=test/repo", "RELEASE_TAG_OBJECT=original")
 			output, err := command.CombinedOutput()
-			wantSuccess := scenario == "draft" || scenario == "create"
+			wantSuccess := scenario == "draft" || scenario == "stable draft" || scenario == "create"
 			if (err == nil) != wantSuccess {
 				t.Fatalf("publication success=%t, want=%t: %s", err == nil, wantSuccess, output)
 			}
@@ -149,10 +180,10 @@ esac
 						continue
 					}
 					arguments := strings.Fields(line)
-					if len(arguments) != 4+2*len(releaseFixturePackages)+1 {
+					if len(arguments) != 4+2*len(packages)+1 {
 						t.Fatalf("unexpected published asset count: %s", line)
 					}
-					for _, name := range releaseFixturePackages {
+					for _, name := range packages {
 						for _, suffix := range []string{"", ".sha256"} {
 							if !strings.Contains(line, "release-assets/"+name+suffix+" ") {
 								t.Fatalf("published package or checksum missing: %s%s", name, suffix)
@@ -164,11 +195,18 @@ esac
 					}
 				}
 			}
-			if scenario == "create" && !strings.Contains(string(calls), "--prerelease") {
-				t.Fatal("release candidate was not created as a prerelease")
+			if wantSuccess && !strings.Contains(string(calls), "--prerelease="+prerelease) {
+				t.Fatal("release channel does not match the tag")
 			}
-			if (scenario == "published" || scenario == "lookup failure") && strings.Contains(string(calls), "release upload") {
-				t.Fatalf("unsafe upload: %s", calls)
+			switch scenario {
+			case "remote moved before creation", "remote moved before upload", "remote draft channel", "remote draft name", "published":
+				if strings.Contains(string(calls), "release create") || strings.Contains(string(calls), "release upload") {
+					t.Fatalf("unsafe draft modification: %s", calls)
+				}
+			case "lookup failure":
+				if strings.Contains(string(calls), "release upload") {
+					t.Fatalf("unsafe upload: %s", calls)
+				}
 			}
 		})
 	}
@@ -178,11 +216,8 @@ esac
 func writeReleaseFixture(t *testing.T, directory, scenario, version string) {
 	t.Helper()
 	files := make(map[string][]byte)
-	packages := make([]string, len(releaseFixturePackages))
-	for index, name := range releaseFixturePackages {
-		packages[index] = strings.Replace(name, releaseFixtureVersion, version, 1)
-	}
-	stamp := time.Now().UTC().Format(time.RFC3339)
+	packages := fixturePackagesForVersion(version)
+	stamp := time.Now().UTC().Format(time.RFC3339Nano)
 	newReport := func(identity string) string {
 		return fmt.Sprintf(`{"source":{"type":"directory","target":%q},"descriptor":{"name":"grype","version":"0.117.0","timestamp":%q,"configuration":{"only-fixed":false,"only-notfixed":false,"ignore-wontfix":"","exclude":[]},"db":{"status":{"valid":true,"built":%q}}},"distro":{"name":"debian","version":"13"},"matches":[]}`, identity, stamp, stamp)
 	}
@@ -192,7 +227,17 @@ func writeReleaseFixture(t *testing.T, directory, scenario, version string) {
 		files[name] = payload
 		files[name+".sha256"] = fmt.Appendf(nil, "%x  %s\n", sha256.Sum256(payload), name)
 		component := strings.Split(strings.Split(name, "_")[0], "-")[1]
-		files[name+".spdx.json"] = fmt.Appendf(nil, `{"spdxVersion":"SPDX-2.3","SPDXID":"SPDXRef-DOCUMENT","name":%q,"packages":[{"name":"neodse-%s","versionInfo":%q}],"files":[{"fileName":%q,"checksums":[{"algorithm":"SHA256","checksumValue":"%x"}]}]}`, identity, component, version, name+"/"+name, sha256.Sum256(payload))
+		core, _, _ := strings.Cut(version, "+")
+		nativeVersion := strings.Replace(core, "-", "~", 1) + version[len(core):]
+		if strings.HasSuffix(name, ".rpm") {
+			nativeVersion = "0:" + strings.ReplaceAll(nativeVersion[:len(core)], "-", "_") + version[len(core):] + "-1"
+			if scenario == "wrong rpm version" {
+				nativeVersion = version
+			}
+		} else if scenario == "wrong sbom version" {
+			nativeVersion = "0.9.0"
+		}
+		files[name+".spdx.json"] = fmt.Appendf(nil, `{"spdxVersion":"SPDX-2.3","SPDXID":"SPDXRef-DOCUMENT","name":%q,"packages":[{"name":"neodse-%s","versionInfo":%q}],"files":[{"fileName":%q,"checksums":[{"algorithm":"SHA256","checksumValue":"%x"}]}]}`, identity, component, nativeVersion, name+"/"+name, sha256.Sum256(payload))
 		packageReport := newReport(identity)
 		if strings.Contains(name, "_ubuntu26.04_") {
 			packageReport = strings.Replace(packageReport, `"name":"debian","version":"13"`, `"name":"ubuntu","version":"26.04"`, 1)
@@ -404,10 +449,12 @@ func TestServerPreinstallLeavesStateDirectoryToPackage(t *testing.T) {
 	command := exec.Command("bash", "-c", `
 declare -A groups=() users=()
 getent() {
-    case "$1" in
-        group) [[ -n ${groups[$2]:-} ]] && printf '%s:x:%s:\n' "$2" "${groups[$2]}" ;;
-        passwd) [[ -n ${users[$2]:-} ]] && printf '%s\n' "${users[$2]}" ;;
-        *) return 2 ;;
+    case "$1:${2-}" in
+        group:) for name in "${!groups[@]}"; do getent group "$name"; done ;;
+        passwd:) printf 'root:x:0:0::/root:/bin/bash\n' ;;
+        group:*) [[ -n ${groups[$2]:-} ]] || return 2; printf '%s:x:%s:\n' "$2" "${groups[$2]}" ;;
+        passwd:*) [[ -n ${users[$2]:-} ]] || return 2; printf '%s\n' "${users[$2]}" ;;
+        *) return 1 ;;
     esac
 }
 groupadd() { groups[$2]=$((900 + ${#groups[@]})); }
@@ -563,11 +610,14 @@ func TestSBOMChecksPrivateHelper(t *testing.T) {
 	}
 	directory := t.TempDir()
 	staging := filepath.Join(directory, "staging")
-	helper := filepath.Join(staging, "client", "payload", "usr", "lib", "neodse", "neodse-vnc-auth")
+	helper := filepath.Join(staging, releaseFixturePackages[0], "payload", "usr", "lib", "neodse", "neodse-vnc-auth")
 	if err := os.MkdirAll(filepath.Dir(helper), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(helper, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(directory, "dpkg-deb"), []byte("#!/bin/sh\necho \"$ARCHIVE_INFO\"\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	fakeGo := filepath.Join(directory, "go")
@@ -575,9 +625,16 @@ func TestSBOMChecksPrivateHelper(t *testing.T) {
 		t.Fatal(err)
 	}
 	report := filepath.Join(directory, "sbom.json")
-	for _, complete := range []bool{false, true} {
-		data := `{"packages":[{"name":"stdlib","versionInfo":"go1.27.1"}`
-		if complete {
+	const archive = "neodse-client 1.0.0~rc.1 amd64"
+	for _, tc := range []struct{ metadata, wantError string }{
+		{archive, ""},
+		{archive, "example.com/helper"},
+		{"neodse-client 0.9.0 amd64", "neodse-client 0.9.0"},
+		{"neodse-client 1.0.0~rc.1 arm64", "Archive identity differs"},
+		{"neodse-server 1.0.0~rc.1 amd64", "Archive identity differs"},
+	} {
+		data := `{"packages":[{"name":"neodse-client","versionInfo":"1.0.0~rc.1"},{"name":"stdlib","versionInfo":"go1.27.1"}`
+		if tc.wantError != "example.com/helper" {
 			data += `,{"name":"example.com/helper","versionInfo":"v1.0.0"}`
 		}
 		data += `]}`
@@ -585,13 +642,10 @@ func TestSBOMChecksPrivateHelper(t *testing.T) {
 			t.Fatal(err)
 		}
 		command := exec.Command(python, filepath.Join(repositoryRoot(t), "scripts", "check-package-sbom.py"), staging, report)
-		command.Env = append(os.Environ(), "PATH="+directory+string(os.PathListSeparator)+os.Getenv("PATH"))
+		command.Env = append(os.Environ(), "PATH="+directory+string(os.PathListSeparator)+os.Getenv("PATH"), "ARCHIVE_INFO="+tc.metadata)
 		output, err := command.CombinedOutput()
-		if complete && err != nil {
-			t.Fatalf("complete helper SBOM rejected: %v\n%s", err, output)
-		}
-		if !complete && (err == nil || !strings.Contains(string(output), "example.com/helper")) {
-			t.Fatalf("missing helper dependency not detected: %v\n%s", err, output)
+		if (err == nil) != (tc.wantError == "") || !strings.Contains(string(output), tc.wantError) {
+			t.Fatalf("SBOM for %q: want %q, got %v\n%s", tc.metadata, tc.wantError, err, output)
 		}
 	}
 }

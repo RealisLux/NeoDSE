@@ -13,10 +13,10 @@ certificate=${identity}/server.crt
 
 fail() { printf 'VNC TLS identity: %s\n' "$*" >&2; exit 1; }
 trusted_file() {
-    local path=$1 maximum_mode=$2 mode
+    local path=$1 writable=$2 readonly=$3 mode
     [[ -f ${path} && ! -L ${path} && $(stat -c %u -- "${path}") == 0 ]] || fail "untrusted file ${path}"
     mode=$(stat -c %a -- "${path}")
-    (( (8#${mode} & ~maximum_mode) == 0 )) || fail "unsafe permissions on ${path}"
+    [[ $mode == "$writable" || $mode == "$readonly" ]] || fail "expected mode ${writable} or ${readonly} on ${path}"
 }
 
 if [[ ! -e ${identity} && ! -L ${identity} ]]; then
@@ -25,6 +25,8 @@ fi
 [[ -d ${identity} && ! -L ${identity} && $(stat -c %u -- "${identity}") == 0 ]] || fail 'untrusted identity directory'
 mode=$(stat -c %a -- "${identity}")
 (( (8#${mode} & 8#022) == 0 )) || fail 'identity directory is group/world writable'
+# Weston and the agent run under different unprivileged accounts.
+(( (8#${mode} & 8#011) == 8#011 )) || fail 'identity directory must be searchable by Weston and the agent'
 
 umask 0077
 # Serialize package/manual invocations without replacing the lock inode.
@@ -34,7 +36,7 @@ staging=$(mktemp -d "${identity}/.new.XXXXXX")
 trap 'rm -rf -- "${staging}"' EXIT
 
 if [[ -e ${key} || -L ${key} ]]; then
-    trusted_file "${key}" $((8#600))
+    trusted_file "${key}" 600 400
     openssl pkey -in "${key}" -check -noout >/dev/null
 else
     [[ ! -e ${certificate} && ! -L ${certificate} ]] || fail 'certificate exists without its private key; operator recovery is required'
@@ -45,7 +47,7 @@ else
 fi
 
 if [[ -e ${certificate} || -L ${certificate} ]]; then
-    trusted_file "${certificate}" $((8#644))
+    trusted_file "${certificate}" 644 444
     openssl x509 -in "${certificate}" -noout -pubkey >"${staging}/certificate.pub"
     openssl pkey -in "${key}" -pubout >"${staging}/key.pub"
     cmp --silent "${staging}/certificate.pub" "${staging}/key.pub" || fail 'certificate does not match its private key'

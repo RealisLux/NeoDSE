@@ -8,11 +8,7 @@ import { createDiagnostics } from "./diagnostics.js";
 import { showAdministration } from "./admin.js";
 import { createAPI, isCancelled } from "./api.js";
 import { createPreview, displayName, displayLabel, displayLabels } from "./display.js";
-import {
-  trackEvent, createActivity,
-  canOperate,
-  operationLabel,
-} from "./events.js";
+import { trackEvent, createActivity, canOperate, durableContent, operationLabel } from "./events.js";
 const apiClient = createAPI(undefined, () => {
   logout();
   notify("Authentication failed. Connect again.", true);
@@ -22,14 +18,16 @@ let tenants = [], tenant = null, controllerAdmin = false;
 let adminController;
 const tenantBase = () => `/api/v1/tenants/${encodeURIComponent(tenant.id)}`;
 let groups = [], group = null, mixedSchedule = false;
-const recipientCount = () => group ? group.members.length : agents.length;
+function onlineMembers(item) {
+  const members = new Set(item.members);
+  return agents.filter((a) => members.has(a.agent_id) && online(a)).length;
+}
+
 function targetSummary(item = group) {
   const count = item ? item.members.length : agents.length;
   const name = item ? item.name : tenant.name;
   const label = name + " · " + count + (count === 1 ? " display" : " displays");
-  if (!item) return label;
-  const members = new Set(item.members);
-  return label + " · " + agents.filter((a) => members.has(a.agent_id) && online(a)).length + " online";
+  return item ? label + " · " + onlineMembers(item) + " online" : label;
 }
 let labels = new Map();
 const confirmationTarget = () => broadcast ? targetSummary() : `${labels.get(selected.agent_id)} in ${tenant.name}`;
@@ -42,7 +40,7 @@ const publicationTarget = ({ displays, defaults }) => {
 };
 
 let capabilities = new Set();
-let connected = false, active = false,
+let connected = false, active = false, fleetReady = false,
   accountID = null,
   agents = [],
   selected = null,
@@ -73,7 +71,7 @@ const playlists = createPlaylistEditor({
 function syncDiagnostics() {
   const allowed = capabilities.has("support");
   $("diagnostics-nav").classList.toggle("hidden", !allowed);
-  const eligible = allowed && view === "diagnostics" && tenant && !broadcast && selected && online(selected) && pendingSelection === null;
+  const eligible = fleetReady && allowed && view === "diagnostics" && tenant && !broadcast && selected && online(selected) && pendingSelection === null;
   diagnostics(eligible ? tenantBase() + "/agents/" + encodeURIComponent(selected.agent_id) + "/diagnostics" : "",
     broadcast ? "Select a single display to read its logs." : "Select an online display.");
 }
@@ -290,6 +288,7 @@ function renderAgents() {
       if (selected?.agent_id === agent.agent_id && pendingSelection === null) {
         refreshVisibleDetails(agent.agent_id);
       } else {
+        if (!playlists.confirmDiscard()) return;
         select(agent);
       }
       if (targetDialog.open) targetDialog.close();
@@ -481,10 +480,10 @@ async function command(path, options = {}) {
   if (!endpoint) return null;
   const operation =
     operationLabel(path, options.method) || sentence(path.replaceAll("/", " "));
-  const durable = path === "playlist" || path === "playlist/sync";
+  const durable = durableContent(path);
   const target = durable ? playlists.target() : broadcast ? targetSummary() : labels.get(selected.agent_id);
   if (durable) options = { ...options, headers: { "X-NeoDSE-Version": playlists.version() } };
-  if (broadcast && !["playlist", "display/off", "restart", "reboot", "shutdown"].includes(path) &&
+  if (broadcast && !durable && !["display/off", "restart", "reboot", "shutdown"].includes(path) &&
       !confirm(operation + " for " + target + "?")) return null;
   const selection = apiClient.selection;
   const submission = { path, labels, base: tenantBase(), accountID, tenant: apiClient.tenant };
@@ -509,35 +508,28 @@ async function command(path, options = {}) {
 // setTargetControls applies scope, role, readiness, and connectivity constraints.
 function setTargetControls() {
   syncDiagnostics();
-  const ready = Boolean(tenant && (broadcast ? Boolean(group || agents.length || groups.length) : selected && pendingSelection === null));
+  const hasTarget = tenant && (broadcast ? group || agents.length || groups.length : selected && pendingSelection === null);
+  const ready = fleetReady && hasTarget;
+  const reachable = group ? onlineMembers(group) : broadcast ? agents.some(online) : online(selected);
   const canPreview = ready && !broadcast && online(selected) && capabilities.has("view");
   preview.configure(canPreview ? targetPath("display/stream") : "", labels.get(selected?.agent_id));
-  $("target-broadcast").disabled = !tenant || (!agents.length && !groups.length);
+  $("current-target").disabled = !fleetReady;
+  $("target-broadcast").disabled = !fleetReady || (!agents.length && !groups.length);
   $("broadcast-title").textContent = tenant ? targetSummary(null) : "";
   document
     .querySelectorAll(
-      "[data-action], [data-alert], [data-operation], [data-serial-command], #reload-content, #send-banner, #send-border",
+      "[data-action], [data-alert], [data-operation], [data-serial-command], #send-banner, #send-border",
     )
     .forEach((el) => {
       const action =
         el.dataset.action ||
         el.dataset.alert ||
         el.dataset.operation ||
-        (el.dataset.serialCommand ? "serial" : undefined) ||
-        (el.id === "reload-content"
-          ? "playlist"
-          : el.id === "send-border" ? "border" : "banner");
-      const requiresOnline =
-        /^(display\/|sound\/|serial$|banner$|border$|restart$|reboot$|shutdown$)/.test(
-          action,
-        );
-      el.disabled =
-        !ready ||
-        !canOperate(capabilities, action) ||
-        (broadcast && !group && el.hasAttribute("data-operation")) ||
-        (requiresOnline && (broadcast ? !recipientCount() : !online(selected)));
+        (el.dataset.serialCommand ? "serial" : el.id === "send-border" ? "border" : "banner");
+      el.disabled = !ready || !reachable || !canOperate(capabilities, action) ||
+        (broadcast && !group && el.hasAttribute("data-operation"));
     });
-  playlists.scope(ready && capabilities.has("content") ? targetPath("playlist") : null);
+  playlists.scope(hasTarget && capabilities.has("content") ? targetPath("playlist") : null, fleetReady);
   const scheduleDisabled =
     !ready || !scheduleReady || Boolean(scheduleMutation) || !capabilities.has("schedules");
   $("save-schedule").disabled = scheduleDisabled;
@@ -679,6 +671,7 @@ async function refreshVisibleDetails(agentID, options) {
 // Discard tenant-owned drafts, streams and command tracking before switching.
 function clearTenant() {
   apiClient.resetTenant();
+  fleetReady = false;
   targetDialog.close();
   tenant = null;
   group = null;
@@ -785,6 +778,10 @@ $("tenant-start").addEventListener("click", () => {
 });
 
 $("tenant-picker").addEventListener("change", () => {
+  if (!playlists.confirmDiscard()) {
+    $("tenant-picker").value = tenant?.id || "";
+    return;
+  }
   refreshController?.abort();
   clearTenant();
   tenant = tenants.find((item) => item.id === $("tenant-picker").value) || null;
@@ -800,18 +797,22 @@ async function refresh() {
   refreshController = new AbortController();
   const options = { signal: refreshController.signal };
   const revision = ++refreshRevision;
+  const initial = accountID === null;
+  const recovering = Boolean($("recovery-code").value);
+  let verified = false;
   try {
-    const headers = active ? { "X-NeoDSE-Activity": "1" } : {};
+    const headers = active && !recovering ? { "X-NeoDSE-Activity": "1" } : {};
     active = false;
     const session = await (await api("/api/v1/session", { ...options, headers })).json();
-    if (revision !== refreshRevision) return;
+    if (options.signal.aborted || revision !== refreshRevision) return;
     // Display IDs are meaningful only within the authenticated account.
-    if (accountID !== null && accountID !== session.service_account_id) {
-      logout();
-      notify("The account changed. Connect again.", true);
-      return;
-    }
-    const initial = accountID === null;
+    if (!session?.service_account_id || !session.profile?.username ||
+        !Array.isArray(session.global_roles) || !Array.isArray(session.tenants))
+      return revokeSession("Could not verify your identity. Connect again.");
+    if (!initial && accountID !== session.service_account_id)
+      return revokeSession("The account changed. Connect again.");
+    // During first enrollment, monitor expiry without opening the workspace.
+    if (initial && recovering) return;
     accountID = session.service_account_id;
     renderProfile(session);
     const previousAdmin = controllerAdmin;
@@ -839,6 +840,11 @@ async function refresh() {
     syncDiagnostics();
     renderWorkspace();
     setTargetControls();
+    verified = true;
+    if (initial) {
+      showSession(true);
+      $("view-title").focus();
+    }
     if (!tenant || !canView("fleet")) return true;
     const [agentRes, systemRes, groupRes] = await Promise.all([
       api(`${tenantBase()}/agents`, options),
@@ -848,10 +854,11 @@ async function refresh() {
     const [nextAgents, system, nextGroups] = await Promise.all([
       agentRes.json(), systemRes ? systemRes.json() : null, groupRes.json(),
     ]);
-    if (revision !== refreshRevision) return;
+    if (options.signal.aborted || revision !== refreshRevision) return;
     agents = nextAgents;
     labels = displayLabels(agents);
     groups = nextGroups;
+    fleetReady = true;
     if (group && !groups.some((item) => item.id === group.id && item.revision === group.revision)) {
       apiClient.resetTarget();
       group = selected = null;
@@ -886,7 +893,13 @@ async function refresh() {
     }
     return true;
   } catch (e) {
-    if (isCancelled(e) || revision !== refreshRevision) return;
+    if (isCancelled(e) || options.signal.aborted || revision !== refreshRevision) return;
+    // A transient polling failure must not discard an established workspace.
+    if (!verified && (initial || e.status === 403 || e instanceof SyntaxError))
+      return revokeSession("Could not verify your identity. Connect again.");
+    fleetReady = false;
+    targetDialog.close();
+    setTargetControls();
     $("connection-dot").className = "dot";
     $("connection-label").textContent = "Connection failed";
     $("server").textContent = "Degraded";
@@ -913,7 +926,7 @@ function showSession(connected) {
 const profileDialog = $("profile-dialog");
 const passwordForm = $("profile-password-form");
 let profile, requireTOTP = false;
-let challenge = "", challengeTimer, enrolledSession = "", profileAction = "";
+let challenge = "", challengeTimer, profileAction = "";
 
 function renderProfile(session) {
   profile = session.profile;
@@ -962,25 +975,23 @@ function connecting(busy) {
   ]) $(id).disabled = busy;
 }
 
-async function connect(csrf) {
-  accountID = tenant = null;
-  connected = true;
+function connect(csrf) {
   apiClient.setSession(csrf);
-  if (await refresh()) {
-    clearTimeout(toastTimer);
-    $("toast").className = "toast";
-    showSession(true);
-    $("view-title").focus();
-    clearInterval(refreshTimer);
-    refreshTimer = setInterval(refresh, visibleRefreshInterval);
-  } else if (connected) {
-    logout();
+  if (connected) {
+    // A factor change replaces the cookie while the workspace stays open.
+    refresh();
+    return;
   }
+  connected = true;
+  clearTimeout(toastTimer);
+  $("toast").className = "toast";
+  refreshTimer = setInterval(refresh, visibleRefreshInterval);
+  if (!$("recovery-code").value) return refresh();
 }
 
 function clearVerification() {
   clearTimeout(challengeTimer);
-  challenge = enrolledSession = profileAction = "";
+  challenge = profileAction = "";
   $("profile-password").value = $("profile-error").textContent = "";
   $("profile-heading").textContent = "My profile";
   passwordForm.reset();
@@ -1124,13 +1135,7 @@ async function signInStep(result) {
     return;
   }
   clearVerification();
-  if (connected) {
-    // The controller retires all prior cookies after a factor change.
-    apiClient.setSession(result.csrf);
-    refresh();
-  }
   if (result.recovery_code) {
-    if (!connected) enrolledSession = result.csrf;
     $("profile-settings").classList.add("hidden");
     $("close-profile").classList.add("hidden");
     $("profile-heading").textContent = "Save your recovery code";
@@ -1138,11 +1143,11 @@ async function signInStep(result) {
     $("recovery-code").value = result.recovery_code;
     if (!profileDialog.open) profileDialog.showModal();
     $("recovery-code").focus();
-    return;
+  } else {
+    profileDialog.close();
+    if (connected) notify("Two-step verification turned off.");
   }
-  profileDialog.close();
-  if (connected) notify("Two-step verification turned off.");
-  else await connect(result.csrf);
+  await connect(result.csrf);
 }
 
 $("totp-code").addEventListener("keydown", (event) => {
@@ -1155,11 +1160,21 @@ $("totp-verify").addEventListener("click", async () => {
     return;
   }
   $("totp-code").value = "";
+  const pending = challenge;
   connecting(true);
   try {
-    await signInStep(await apiClient.browserSession("POST", { challenge, code }));
+    const result = await apiClient.browserSession("POST", { challenge, code });
+    if (pending !== challenge) {
+      // A verification expiring in flight may still have issued a cookie.
+      if (result.csrf) {
+        apiClient.setSession(result.csrf);
+        await revokeSession("Verification expired. Try again.");
+      }
+      return;
+    }
+    await signInStep(result);
   } catch (error) {
-    if (isCancelled(error)) return;
+    if (isCancelled(error) || pending !== challenge) return;
     if (error.status === 400) {
       $("profile-error").textContent = sentence(error.message);
       $("totp-code").focus();
@@ -1172,13 +1187,12 @@ $("totp-verify").addEventListener("click", async () => {
   }
 });
 $("totp-saved").addEventListener("click", async () => {
-  const csrf = enrolledSession;
   profileDialog.close();
   clearVerification();
-  if (connected) return notify("Two-step verification enabled.");
+  if (accountID !== null) return notify("Two-step verification enabled.");
   connecting(true);
   try {
-    await connect(csrf);
+    await refresh();
   } finally {
     connecting(false);
   }
@@ -1194,7 +1208,7 @@ $("connect").addEventListener("click", async () => {
   try {
     await signInStep(await apiClient.browserSession("POST", { provider, username, password }));
   } catch (error) {
-    notify(error.message, true);
+    if (!isCancelled(error)) notify(error.message, true);
   } finally {
     connecting(false);
   }
@@ -1210,7 +1224,7 @@ $("change-password").onclick = async () => {
   try {
     await signInStep(await apiClient.browserSession("POST", { challenge: pending, new_password: password }));
   } catch (error) {
-    notify(error.message, true);
+    if (!isCancelled(error)) notify(error.message, true);
   } finally {
     connecting(false);
   }
@@ -1252,20 +1266,27 @@ function logout() {
   $("connection-dot").className = "dot";
   $("connection-label").textContent = "Not connected";
 }
-$("logout").addEventListener("click", async () => {
-  const ending = connected && apiClient.browserSession("DELETE");
+async function revokeSession(message) {
+  const ending = apiClient.browserSession("DELETE");
   logout();
-  if (!ending) return;
+  if (message) notify(message, true);
   connecting(true);
   try {
     await ending;
   } catch {
     notify("Could not confirm server logout. Close this browser and clear its site data.", true);
+    clearTimeout(toastTimer);
   } finally {
     connecting(false);
   }
+}
+$("logout").onclick = () => connected ? revokeSession() : logout();
+window.addEventListener("pagehide", logout);
+window.addEventListener("pageshow", (event) => {
+  if (event.persisted) location.reload();
 });
 $("target-single").addEventListener("click", async () => {
+  if (broadcast && !playlists.confirmDiscard()) return;
   displayPicker("single");
   $("search").focus();
   if (!broadcast) return;
@@ -1281,6 +1302,7 @@ $("target-broadcast").onclick = () => selectMany(null);
 
 async function selectMany(next) {
   if (!tenant || (!next && !agents.length && !groups.length)) return;
+  if ((!broadcast || next?.id !== group?.id) && !playlists.confirmDiscard()) return;
   apiClient.resetTarget();
   group = next;
   broadcast = true;
@@ -1291,35 +1313,11 @@ async function selectMany(next) {
   await Promise.all([preview.stop(), loadState()]);
 }
 
-$("reload-content").addEventListener("click", () =>
-  command("playlist/reload", { method: "POST" }),
-);
-$("sync-playback").addEventListener("click", () => {
-  const selectedTime = $("sync-playback-at").value;
-  if (!selectedTime)
-    return notify("Choose a synchronization time.", true);
-  command("playlist/sync", {
-    method: "POST",
-    body: JSON.stringify({ start_at: selectedTime }),
-  }).then((data) => data && loadState({}, true));
-});
 document.querySelectorAll("[data-action]").forEach((el) =>
   el.addEventListener("click", () => {
     const action = el.dataset.action;
-    if (action === "playlist" && !confirm("Restore the waiting screen for " + playlists.target() + "?")) return;
-    if (
-      action === "display/off" &&
-      !confirm(
-        `Power off ${confirmationTarget()}?`,
-      )
-    )
-      return;
-    command(action, { method: el.dataset.method || "POST" }).then(
-      (data) => {
-        if (!data || action !== "playlist") return;
-        loadState({}, true);
-      },
-    );
+    if (action === "display/off" && !confirm(`Power off ${confirmationTarget()}?`)) return;
+    command(action, { method: "POST" });
   }),
 );
 document
@@ -1416,5 +1414,7 @@ apiClient.browserSession("GET").then(async (state) => {
   }
   loginFields();
   if (state.csrf) await connect(state.csrf);
-}).catch(() => notify("Could not load sign-in methods. Reload to retry.", true))
+}).catch((error) => {
+  if (!isCancelled(error)) notify("Could not load sign-in methods. Reload to retry.", true);
+})
   .finally(() => connecting(false));

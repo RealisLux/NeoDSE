@@ -66,6 +66,10 @@ origin share the cookie. **Log out** revokes that session, and signing in
 again replaces it. A service token remains valid until rotated, disabled,
 expired or deleted. Avoid sharing browser profiles between operators.
 
+If display inventory fails to load after sign-in, use **Refresh** to retry or
+**Log out** to end the session. If logout cannot be confirmed, close the
+browser and clear its site data before another operator uses it.
+
 Switching tenants closes the live view and clears the target, broadcast mode,
 drafts, filters and local activity log. Previously accepted commands continue
 in their original tenant. An account without assignments can sign in and
@@ -280,7 +284,9 @@ Editing or republishing keeps that time, including a scheduled start in the
 future. Changing page order or durations can change which page is visible
 because displays calculate the current position from the saved start time.
 To change the start time, enter a date and time in the controller’s time zone
-and select **Synchronize playback**.
+and select **Synchronize playback**. Synchronization uses the saved playlist.
+Publish any edits you want to keep before synchronizing or restoring the
+waiting screen.
 
 ### Show the clock every hour
 
@@ -571,11 +577,15 @@ An agent is ready when its state is recent and `is_authenticated` is true.
 Controller readiness requires `/api/v1/tenants/{tenantId}/system/status` to report `status: ready` and
 `database: true`. Check each display’s authenticated heartbeat to verify connectivity.
 
-HTTP `202` returns an `event_id` and confirms that the controller recorded the
-operation. Execution may still fail. Saving content for a group without any
-current displays can return `204` with no delivery event. Closing or timing out the API request
-does not undo a committed operation, and broadcasts continue for their committed
-target set. Check outcomes and physical state before retrying a lost response.
+For a display command, HTTP `202` with an `event_id` confirms that the
+controller recorded the operation. Execution may still fail. Browser sign-in
+can return `202` with a verification challenge and proxy revocation can return
+`202` with an empty body. Neither creates a delivery event.
+
+Saving content for a group without current displays can return `204` with no
+delivery event. Closing or timing out the API request does not undo a committed
+operation, and broadcasts continue for their committed target set. Check
+outcomes and physical state before retrying a lost response.
 
 Look up the exact returned ID, or an agent's `last_event_id` (including scheduled
 occurrences):
@@ -853,6 +863,11 @@ Before upgrading to 1.1.0, review [authorized networks](CONFIGURATION.md#proxy)
 in `proxy.yaml` and any local egress configuration. A CIDR with host bits set
 prevents the affected service from starting. Confirm the intended network with
 its administrator before changing the entry.
+
+Check [service groups](DEPLOYMENT.md#service-groups) on each host. Record any
+display-level full-screen clock schedules before stopping the controller.
+Migration `0002` removes these legacy overrides. After the upgrade, [publish
+the schedules as playlist overlays](#show-the-clock-every-hour).
 
 1. [Back up](#back-up) through step 4. Leave services and other database
    writers stopped. Keep the original packages for rollback.

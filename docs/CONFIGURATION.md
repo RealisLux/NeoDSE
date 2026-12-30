@@ -269,11 +269,12 @@ PAM file on removal.
 <details>
 <summary>Manage the local VNC certificate on a display</summary>
 
-Installation creates a device-local TLS identity in `/var/lib/neodse-vnc`.
-Both files are root-owned: `server.key` uses mode `0600`, `server.crt` mode `0644`.
-The directory must be root-owned and not group/world writable. Systemd passes
-the key to Weston with `LoadCredential`. The agent trusts only this certificate
-for `127.0.0.1`; invalid or missing trust blocks capture. Keep the host clock correct.
+Installation creates a root-owned TLS identity in `/var/lib/neodse-vnc`
+(`0755`). Weston and the agent must be able to traverse this directory and
+read `server.crt` (`0644` or `0444`). Only root may write to the directory.
+Keep `server.key` private (`0600` or `0400`). Systemd passes it to Weston with
+`LoadCredential`. The agent trusts only this certificate for `127.0.0.1`.
+Invalid or missing trust blocks capture. Keep the host clock correct.
 
 The certificate lasts ten years. Manage its lifecycle as follows:
 

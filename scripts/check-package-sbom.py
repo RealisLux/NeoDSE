@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-# File purpose: Checks that the SBOM contains every dependency embedded in packaged Go binaries.
+# File purpose: Checks native package identity and embedded Go dependencies against the SBOM.
 # Copyright (c) 2026 RealisLux
 # SPDX-License-Identifier: MIT
 # Project: https://github.com/RealisLux/NeoDSE
 
-"""Require the SBOM to contain every dependency embedded in packaged Go binaries."""
+"""Require SPDX coverage of the native package and its linked Go dependencies."""
 
 import json
 from pathlib import Path
@@ -12,11 +12,29 @@ import subprocess
 import sys
 
 
+def verify_archive(archive, packages):
+    """Read the actual native version, including the RPM epoch and release."""
+    if archive.suffix == ".deb":
+        query = ["dpkg-deb", "--show", "--showformat=${Package} ${Version} ${Architecture}"]
+    elif archive.suffix == ".rpm":
+        query = ["rpm", "-qp", "--queryformat", "%{NAME} %{EPOCHNUM}:%{VERSION}-%{RELEASE} %{ARCH}"]
+    else:
+        raise SystemExit(f"Unsupported package: {archive}")
+    name, version, arch = subprocess.check_output([*query, archive], text=True).split()
+    component, _, _, target_arch = archive.stem.split("_")
+    if name != component.lower() or arch != ("x86_64" if archive.suffix == ".rpm" else target_arch):
+        raise SystemExit(f"Archive identity differs from the package target: {archive}")
+    if [p.get("versionInfo") for p in packages if p["name"] == name] != [version]:
+        raise SystemExit(f"SBOM must contain exactly one entry for {name} {version}")
+
+
 def main():
     if len(sys.argv) != 3:
         raise SystemExit("Usage: check-package-sbom.py STAGING_DIRECTORY SPDX_JSON")
     root, report = map(Path, sys.argv[1:])
     packages = json.loads(report.read_text())["packages"]
+    for stage in root.iterdir():
+        verify_archive(stage / stage.name, packages)
     found = {(p["name"], p.get("versionInfo")) for p in packages}
     binaries = sorted([
         *root.glob("*/payload/usr/bin/neodse-*"),

@@ -42,6 +42,11 @@ On the exact release commit:
 - Review dependencies, action/image pins, licenses, notices,
   package contents and SBOMs. Check that docs, provisioning, configuration,
   OpenAPI, service units and SELinux policy agree.
+- For each package, compare the extracted executables with the build outputs.
+  Check their modes, ELF hardening and exact version strings. Verify that the
+  SBOM component version matches the native package metadata, including the
+  RPM epoch and release. Check installed services and sockets for root
+  ownership and mode `0644`.
 - Generate SPDX evidence with `anchore/sbom-action` and scan that SBOM using
   `anchore/scan-action`. Keep their full commit pins and reviewed executable
   version inputs. Set `SYFT_SOURCE_NAME` to `sha256:` plus the package archive's
@@ -90,11 +95,15 @@ record commit, checksums, host/architecture, commands, results and reviewer:
 | EL9 / EL10, amd64 | Server install, fresh initialization, same-build restore and removal, native policy build, enforcing SELinux operation, denial review and package verification |
 
 Test the [upgrade and rollback procedure](OPERATIONS.md#upgrade-neodse) on
-plaintext and encrypted controllers. Verify that fresh databases run
+plaintext and encrypted controllers. Include a package reinstall and confirm
+that conflicting [service groups](DEPLOYMENT.md#service-groups) stop the
+upgrade without changing memberships. Verify that fresh databases run
 [`0001_initial.sql`](../internal/store/migrations/0001_initial.sql) and existing
 `NDSE` databases record that baseline without recreating tables. Check that
 startup or unlock applies pending migrations atomically before serving and
-that a second start preserves data.
+that a second start preserves data. Verify that migration `0002` retires
+display-level full-screen clock settings and that republishing the overlay
+restores the intended schedule.
 Check rejection of unmarked 1.0.x and pre-refactor `NDSG` databases without
 modifying them. Verify recovery from a failed migration.
 
@@ -150,8 +159,11 @@ personal repositories, the workflow skips this gate and attestations.
 6. Install verified packages on clean hosts and repeat readiness, enrollment,
    display, proxy and removal smoke tests.
 
-The workflow creates or resumes a draft, verifies and uploads assets, then checks
-that it contains exactly the 21 expected, fully uploaded assets. Each digest reported
+The signed tag name and direct commit must match the release ref and checkout.
+The workflow rechecks the verified tag object before creating a draft, uploading
+assets and publishing. A resumed draft must match the tag and prerelease status.
+The workflow checks that the draft contains exactly the 21 expected, fully
+uploaded assets. Each digest reported
 by GitHub must match the SHA-256 of the corresponding local file before publication.
 Lookup/API failures stop uploads, and existing published releases are rejected.
 If a release fails, keep the draft and fix it through normal review. After

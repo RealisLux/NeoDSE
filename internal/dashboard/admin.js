@@ -154,7 +154,8 @@ export async function showAdministration(root, view, tenant, accountID, controll
         const name = input(review, "Friendly name (optional)", pending.friendly_name);
         name.maxLength = 32;
         target.addEventListener("change", () => {
-          groupLabel.hidden = Boolean(target.value);
+          group.disabled = Boolean(target.value);
+          groupLabel.classList.toggle("hidden", group.disabled);
           name.value = displays.find((item) => item.agent_id === target.value)?.friendly_name || pending.friendly_name || "";
         });
         review.append(element("button", "Approve enrollment", "button"), button("Use another code", enrollment));

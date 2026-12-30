@@ -144,7 +144,7 @@ def render():
         ("DELETE", agent + "/playlist", "Clear the saved playlist and restore the waiting screen"),
         ("POST", agent + "/playlist/sync", "Update saved playlist timing"),
         ("POST", agent + "/playlist/reload", "Reload active pages without changing playback timing"),
-        ("POST", agent + "/proxy/revoke", "Revoke content-proxy permissions"),
+        ("POST", agent + "/proxy/revoke", "Revoke proxy access · 202 or 204 without an event"),
     ])
     y = card(24, y, "SCHEDULING", "schedule_manager · Read and edit weekly power schedules", "Schedules", [
         ("GET", agent + "/schedule", "Read the optional weekly screen-power schedule"),
@@ -237,7 +237,7 @@ def render():
         ("Check tenant ownership", "Verify single-agent targets exist.", "Select targets within this tenant."),
         ("Validate and dispatch", "Save desired content or queue actions."),
         ("Deliver to displays", "Transient actions need online agents.", "Saved content can wait for reconnect."),
-        ("Accepted asynchronous work", "202 + event_id", "Acceptance does not confirm execution."),
+        ("Command accepted", "202 + event_id", "Acceptance does not confirm execution."),
         ("Retrieve outcomes", "GET /tenants/{tenantId}/events/{eventId}", "Check delivery state and agent receipts."),
     ]
     step_icons = ("monitor", "document", "shield", "accounts", "gear",
@@ -271,7 +271,7 @@ def render():
                 text(952, 1546, "Offline displays receive the latest playlist on reconnect.", 16),
                 text(952, 1582, "Alerts and device actions require an online display.", 16),
                 text(952, 1618, "A broadcast reports each target’s outcome.", 16),
-                text(952, 1654, "After HTTP 202, poll the event for execution results.", 16),
+                text(952, 1654, "When a command returns an event_id, poll for results.", 16),
                 text(952, 1690, "Check uncertain deliveries before retrying.", 16),
                 rect(932, 1744, 536, 196, "#f8fafc", "#cbd5e1"),
                 text(952, 1778, "MEMBERSHIP CHANGES", 21, "#475569", 700),
@@ -282,7 +282,7 @@ def render():
     out.extend((rect(932, 1950, 536, 150, "#f8fafc", "#475569"),
                 text(952, 1982, "DASHBOARD SIGN-IN", 21, "#475569", 700),
                 text(952, 2014, "/auth/session", 18, mono=True),
-                text(952, 2046, "GET methods and resume · POST sign in", 17),
+                text(952, 2046, "GET methods and resume · POST sign in (202 challenge)", 17),
                 text(952, 2078, "DELETE revoke browser session", 17)))
     out.extend((rect(932, 2118, 536, 382, "#eef2ff", COLORS["Groups"]),
                 icon("monitor", 952, 2137, COLORS["Groups"]),

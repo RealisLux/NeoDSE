@@ -61,7 +61,7 @@ func TestReleaseMatrixMatchesAssetValidator(t *testing.T) {
 // TestReleaseAssetVersions accepts stable/prerelease/build versions and rejects unsafe or ambiguous names.
 func TestReleaseAssetVersions(t *testing.T) {
 	validator := filepath.Join(repositoryRoot(t), "scripts", "check-release-assets.py")
-	for _, version := range []string{"1.0.0", releaseFixtureVersion, "1.0.0+build.7", "1.0.0-rc.1+build.7"} {
+	for _, version := range []string{"1.0.0", releaseFixtureVersion, "1.0.0+build-7", "1.0.0-rc-test.1+build-7"} {
 		t.Run(version, func(t *testing.T) {
 			directory := t.TempDir()
 			writeReleaseFixture(t, directory, "draft", version)
@@ -82,27 +82,128 @@ func TestReleaseAssetVersions(t *testing.T) {
 	}
 }
 
-// TestReleaseWorkflowAssetNames runs the workflow selection script against tag and manual-build identities.
-func TestReleaseWorkflowAssetNames(t *testing.T) {
-	source, err := os.ReadFile(filepath.Join(repositoryRoot(t), ".github", "workflows", "release.yml"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var workflow struct {
-		Jobs map[string]struct{ Steps []struct{ Name, Run string } }
-	}
-	if err := yaml.Unmarshal(source, &workflow); err != nil {
-		t.Fatal(err)
-	}
-	var script string
-	for _, step := range workflow.Jobs["packages"].Steps {
-		if step.Name == "Select version and asset name" {
-			script = step.Run
+func releaseScript(t *testing.T, job, name string) string {
+	t.Helper()
+	for _, step := range securitySteps(t, "release.yml", job) {
+		if step.Name == name && step.Run != "" {
+			return step.Run
 		}
 	}
-	if script == "" {
-		t.Fatal("package version selection is missing")
+	t.Fatalf("missing release step %q", name)
+	return ""
+}
+
+// TestReleaseTagPolicy binds the signed tag to the checkout and the expected branch.
+func TestReleaseTagPolicy(t *testing.T) {
+	script := releaseScript(t, "release-policy", "Verify release tag identity and signature")
+	const fixture = `
+git() {
+    case "$3" in
+        "$GITHUB_REF^{tag}") echo object ;;
+        "$GITHUB_REF^{commit}"|"refs/remotes/origin/$BRANCH^{commit}"|HEAD) echo commit ;;
+        *) echo other ;;
+    esac
+}
+gh() {
+    case "$2" in
+        */git/ref/tags/*) echo "$REMOTE" ;;
+        */git/tags/object) echo "$SIGNED" ;;
+        *) exit 1 ;;
+    esac
+}
+`
+	for _, tc := range []struct {
+		tag, branch, object, signed string
+		pass                        bool
+	}{
+		{"v1.1.0", "main", "object", "v1.1.0 commit", true},
+		{"v1.1.0+build-1", "main", "object", "v1.1.0+build-1 commit", true},
+		{"v1.1.0-rc.1", "dev", "object", "v1.1.0-rc.1 commit", true},
+		{"v1.1.0", "dev", "object", "v1.1.0 commit", false},
+		{"v1.1.0-rc.1", "main", "object", "v1.1.0-rc.1 commit", false},
+		{"v1.1.0", "main", "other", "v1.1.0 commit", false},
+		{"v1.1.0", "main", "object", "", false},
+		{"v1.1.0", "main", "object", "v1.0.0 commit", false},
+		{"v1.1.0", "main", "object", "v1.1.0 other", false},
+	} {
+		output := filepath.Join(t.TempDir(), "outputs")
+		cmd := exec.Command("bash", "-euo", "pipefail", "-c", fixture+script)
+		cmd.Dir = repositoryRoot(t)
+		cmd.Env = append(os.Environ(), "GITHUB_REF=refs/tags/"+tc.tag, "GITHUB_REF_NAME="+tc.tag,
+			"GITHUB_REPOSITORY=test/repo", "GITHUB_OUTPUT="+output, "BRANCH="+tc.branch, "REMOTE="+tc.object, "SIGNED="+tc.signed)
+		log, err := cmd.CombinedOutput()
+		data, _ := os.ReadFile(output)
+		if (err == nil) != tc.pass || (string(data) == "tag-object=object\n") != tc.pass {
+			t.Errorf("policy for %+v: %v, output %q, log %s", tc, err, data, log)
+		}
 	}
+}
+
+// TestReleasePackagedBinaries exercises the workflow with executable stand-ins.
+// The substituted file still prints the correct version, so only a byte comparison catches it.
+func TestReleasePackagedBinaries(t *testing.T) {
+	script := releaseScript(t, "packages", "Verify packaged binaries against their builds")
+	const fixture = `
+for path; do
+    name=${path##*/}
+    install -Dm755 /dev/stdin "build/$name" <<'EOF'
+#!/bin/sh
+test "$1" = --version || exit 1
+case "$SCENARIO" in
+    wrong-name) echo "other 1.1.0" ;;
+    wrong-version) echo "${0##*/} 1.1.01" ;;
+    *) echo "${0##*/} 1.1.0" ;;
+esac
+EOF
+    [[ "$SCENARIO" != "$name" ]] || continue
+    target="build/package-sbom/sample/payload/$path"
+    install -Dm755 "build/$name" "$target"
+    case "$SCENARIO" in
+        substitute) echo '# changed' >> "$target" ;;
+        mode) chmod 777 "$target" ;;
+        symlink) ln -sf "$PWD/build/$name" "$target" ;;
+    esac
+done
+file() { :; }
+cmp() { [[ $(<"$1") == "$(<"$2")" ]]; }
+readelf() {
+    [[ "$3" == build/package-sbom/sample/payload/* ]] || return 1
+    case "$2" in
+        -h) echo 'Type: DYN' ;;
+        -l) echo 'GNU_STACK RW '; if [[ $SCENARIO != no-relro ]]; then echo GNU_RELRO; fi ;;
+        -s) if [[ $SCENARIO != no-canary ]]; then echo __stack_chk_fail; fi ;;
+    esac
+}
+`
+	for component, paths := range map[string][]string{
+		"client": {"usr/bin/neodse-agent", "usr/bin/neodse-ui", "usr/lib/neodse/neodse-vnc-auth"},
+		"server": {"usr/bin/neodse-server", "usr/bin/neodse-proxy"},
+	} {
+		step := strings.NewReplacer("${{ matrix.component }}", component, "${{ steps.asset.outputs.name }}", "sample",
+			"${{ steps.asset.outputs.version }}", "1.1.0").Replace(script)
+		scenarios := []string{"valid", "substitute", "mode", "symlink", "wrong-name", "wrong-version", "no-relro"}
+		if component == "client" {
+			scenarios = append(scenarios, "no-canary")
+		}
+		for _, path := range paths {
+			scenarios = append(scenarios, filepath.Base(path))
+		}
+		for _, scenario := range scenarios {
+			t.Run(component+"/"+scenario, func(t *testing.T) {
+				cmd := exec.Command("bash", append([]string{"-euo", "pipefail", "-c", fixture + step, "check"}, paths...)...)
+				cmd.Dir = t.TempDir()
+				cmd.Env = append(os.Environ(), "SCENARIO="+scenario)
+				if output, err := cmd.CombinedOutput(); (err == nil) != (scenario == "valid") {
+					t.Fatalf("packaged binaries: %v\n%s", err, output)
+				}
+			})
+		}
+	}
+}
+
+// TestReleaseWorkflowAssetNames runs the workflow selection script against tag and manual-build identities.
+func TestReleaseWorkflowAssetNames(t *testing.T) {
+	script := releaseScript(t, "packages", "Select version and asset name")
 	for _, component := range []string{"client", "server"} {
 		for _, format := range []string{"deb", "rpm"} {
 			selected := strings.NewReplacer("${{ matrix.component }}", component, "${{ matrix.format }}", format,

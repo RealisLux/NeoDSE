@@ -453,58 +453,19 @@ The route map shows capabilities, authorization and asynchronous results;
 
 ## Source layout
 
-The tables cover every tracked top-level directory, root file, Go command and
-internal package. Tests sit beside the code; renderer tests are in `ui/tests/`.
-For individual files, including nested assets, run
-`git ls-files`. Generated `build/` and `dist/` outputs are ignored.
+Use this map to find the code responsible for a change. Run `git ls-files`
+for the full inventory. Tests sit beside the code or in `ui/tests/` for the renderer.
 
-| Directory | Responsibility |
+| Area | Where to look |
 | --- | --- |
-| `.github/` | CI, release and CodeQL workflows and Dependabot |
-| `assets/` | Display logos, animation frames and notification sounds |
-| `cmd/` | Go program entry points, listed below |
-| `config/` | Runtime directory definitions for systemd-tmpfiles |
-| `docs/` | Deployment, firewall, operations, configuration, architecture, development, release and security-exception guides |
-| `internal/` | Go implementation, tests, embedded dashboard and API documentation, listed below |
-| `packaging/` | Client/server nFPM package manifests |
-| `pam/` | Weston remote-access PAM service configuration |
-| `scripts/` | Build/release validators, package lifecycle hooks, display runtime helpers and demo rendering |
-| `selinux/` | Enterprise Linux server policy and file contexts |
-| `systemd/` | Server, proxy, agent, renderer and Weston service units |
-| `udev/` | Display hotplug rule that starts the compositor when a monitor is connected after boot |
-| `ui/` | C renderer, browser policy, Unix IPC, overlays and native tests |
+| Service startup | `cmd/` contains the controller, proxy, agent and VNC authentication entry points. |
+| Control and delivery | `internal/server` authorizes requests and coordinates displays. `internal/agent` applies commands and `internal/proxy` mediates content access. |
+| Shared contracts | `internal/wire`, `internal/protocol` and `internal/wsconn` define messages and transport. `internal/settings` validates display settings. |
+| Identity and storage | `internal/auth` handles dashboard authentication, `internal/device` handles device credentials and `internal/store` owns SQLite and migrations. |
+| Operator interface | `internal/dashboard` contains the embedded web client and browser checks. `internal/swagger` serves the OpenAPI contract. |
+| Display interface | `ui/` contains the GTK/WebKit renderer, IPC and overlay logic. `assets/` supplies display resources and demo artwork. |
+| Host integration | `systemd/`, `config/`, `pam/`, `selinux/` and `udev/` define service, socket and host policies. |
+| Build and release | `Makefile`, `scripts/` and `packaging/` build and install packages. `internal/quality` tests repository and release contracts used by `.github/workflows/`. |
 
-| Go code | Responsibility |
-| --- | --- |
-| `cmd/neodse-server`, `cmd/neodse-proxy`, `cmd/neodse-agent` | Service entry points |
-| `cmd/neodse-vnc-auth` | One-use VNC/PAM credential validation helper |
-| `internal/server`, `internal/proxy`, `internal/agent` | Controller, content proxy and display services |
-| `internal/config`, `internal/identity`, `internal/instruction` | Configuration, agent identity and command validation |
-| `internal/protocol`, `internal/keyderivation`, `internal/replay` | Authenticated sessions, key separation and replay protection |
-| `internal/store` | SQLite storage, database encryption, schema migrations, transactions and retention |
-| `internal/storekey` | Database key generation and passphrase-sealed keyslots |
-| `internal/provisioning` | Atomic configuration and enrollment |
-| `internal/destination`, `internal/proxyauth` | Destination policy and the proxy's controller credential |
-| `internal/netlimit` | Shared total and per-source TCP connection admission before protocol parsing |
-| `internal/relay` | Bidirectional TCP forwarding and idle deadlines for the agent and proxy |
-| `internal/regularfile`, `internal/strictjson` | Checked file reads and single-value JSON decoding at service boundaries |
-| `internal/dashboard`, `internal/swagger` | Embedded web dashboard, JavaScript/browser tests, and the offline OpenAPI contract |
-| `internal/cec` | Linux HDMI-CEC control |
-| `internal/peercred` | Kernel-authenticated Unix socket peers of the unlock and VNC credential sockets |
-| `internal/webasset`, `internal/cli`, `internal/logging` | Embedded web assets, service startup and version reporting, and logging |
-| `internal/wire` | Shared routing, authorization, display and VNC credential contracts and protocol limits |
-| `internal/quality` | Repository, packaging and release contract tests |
-
-| Root files | Responsibility |
-| --- | --- |
-| `README.md`, `CONTRIBUTING.md`, `SECURITY.md` | Project overview, contribution policy and security model/reporting |
-| `LICENSE`, `NOTICE` | MIT terms, attribution and operational notice |
-| `Makefile` | Build and verification entry points |
-| `go.mod`, `go.sum` | Runtime module versions and checksums |
-| `.clang-format`, `.editorconfig`, `.gitattributes`, `.gitignore` | Formatting, text-file conventions and generated-file exclusions |
-| `neodse-architecture.svg`, `neodse-api-routes.svg`, `neodse-overview.svg` | Architecture, API and example operational-flow diagrams |
-| `neodse-display-management.gif`, `neodse-logo.png`, `neodse-logo-mono.png` | Example demonstration and project logos |
-
-UI callbacks are cancelled before shutdown; hidden waiting screens stop animation
-timers. See [development](DEVELOPMENT.md) for change rules and
+See [development](DEVELOPMENT.md) for change rules and
 [security](../SECURITY.md) for trust assumptions.
